@@ -1,0 +1,28 @@
+# 运行数据与日志
+data/
+*.log
+*.sqlite
+*.sqlite-*
+*.bak*
+*.bak-*
+*.tmp
+
+# 凭据与密钥
+credentials/
+.env
+.env.*
+*.key
+*.pem
+*.pub
+*.auth.json
+*-pool.cn.json
+*.db
+
+# 临时/截图/中间产物
+acq.png
+bal.png
+shot*.png
+.tmp/
+__pycache__/
+*.pyc
+node_modules/

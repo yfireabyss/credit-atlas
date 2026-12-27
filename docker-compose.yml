@@ -1,0 +1,45 @@
+services:
+  credit-mcp:
+    build: .
+    image: credit-mcp:1.0
+    container_name: credit-mcp
+    restart: unless-stopped
+    # 以宿主用户身份运行：写入凭据后文件属主不变，宿主仍可读写
+    user: "${PUID:-0}:${PGID:-0}"
+    ports:
+      # 只绑定 192.168 内网地址：物理网卡 192.168.1.5 + VPN 192.168.188.11
+      # Tailscale(100.91.x) 与其它外网网卡不监听 3100
+      - "192.168.1.5:3100:3100"
+      - "192.168.188.11:3100:3100"
+    environment:
+      PORT: "3100"
+      DATA_DIR: /app/data
+      POLL_MS: "600000"          # 10 分钟（实测一轮 ~14 秒）
+      DAYS: "30"
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
+      # 不再依赖本机 DSH —— 所有数据直连平台官方接口
+      TRAE_POOL: /app/credentials/.trae-auth.cn.json
+      WB_VAULT: /app/credentials/workbuddy-vault/cn
+      MM_POOL: /app/credentials/.minimax-code-pool.json
+      MM_AUTH: /app/credentials/.minimaxcode-auth.json
+      CRED_DIR: /app/credentials
+      # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
+      TOKEN_DIR: /app/data/tokens
+      # 刷新权归本机（唯一刷新方）；容器只读消费，避免两处轮换互相踢掉
+      ALLOW_SELF_REFRESH: ${ALLOW_SELF_REFRESH:-0}
+      CRED_SYNC_URL: ${CRED_SYNC_URL:-}
+      CRED_SYNC_TOKEN: ${CRED_SYNC_TOKEN:-}
+      USERS_FILE: /app/data/users.json
+      KEYS_FILE: /app/data/apikeys.json
+      AUDIT_FILE: /app/data/audit.log
+      # 容器以 root 运行以便可写挂载的凭据文件；如需降权可设 PUID/PGID
+      PUID: ${PUID:-0}
+      PGID: ${PGID:-0}
+    volumes:
+      - ./data:/app/data
+      # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
+      # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
+      # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
+      - ${HOME}/.dsh/credentials:/app/credentials
