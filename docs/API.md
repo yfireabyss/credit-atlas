@@ -187,7 +187,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 `GET /v1/models` 的每条模型除基础字段外还会返回：
 
 - `name` / `display_name`：模型展示名，自动附带当前生效的促销标签后缀（如 `Hy4.1 flash · 限时免费`、`DeepSeek-V4.1-Flash · 夜间折扣`、`GLM-5.4 · 订阅优先`；0 倍率显示 `· 免费`）；`base_name` 为不带后缀的原名。
-- `badges`：当前生效的标签数组，元素含 `id`、`label`（如 限时免费 / 限时折扣 / 夜间折扣 / 订阅优先 / 免费）、`kind`、`source`（promotion/tier/rate）、`running`、可选 `discount_multiplier` 与 `text`。
+- `badges`：当前生效的标签数组，元素含 `id`、`label`（如 免费 / 限时免费 / 限时折扣 / 夜间折扣 / 订阅优先）、`kind`、`source`（promotion/tier/rate）、`running`、可选 `discount_multiplier` 与 `text`。**0 倍率免费模型一定有「免费」标识**：无免费促销时加 `label:"免费"` 并排在 `badges` 最前，`name` 显示为 `Hy4 flash · 免费`；若同时命中「限时免费」等促销，则沿用促销标签（`Hy4.1 flash · 限时免费`），不重复叠加；付费模型不带该标签。
 - `promotion`：当前主标签（优先级最高者）；`discount_multiplier`：当前生效的折后倍率（仅正在进行的促销才给，常驻标签不给）。
 - `reasoning`：模型声明的思考能力 `{supported:true,efforts:[{id,label}],default_effort,allow_off}`；不支持思考的模型不返回该字段。`reasoning_effort` 为同内容的精简别名（efforts 为 id 数组）。
 - 标签与思考能力随「模型与路由 → 刷新实时费率」从 WorkBuddy `/v3/config` 的 `modelPromotions` / `modelTiers` / `models[].reasoning` 写入目录，按当前时刻解析（限时活动过期自动消失、夜间折扣仅夜间给折扣倍率）。
