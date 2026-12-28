@@ -1,12 +1,12 @@
 # Credit Atlas — 统一账号、积分与模型网关
 
-Debian 容器化服务：账号级并发采集三平台（WorkBuddy / Trae / MiniMax）积分消耗，
+Debian 容器化服务：账号级并发采集两平台（WorkBuddy / Trae）积分消耗，
 SQLite WAL 存储，提供 REST API、MCP 协议与带鉴权的移动端自适应 Web 管理界面。
 
 在原有积分看板之上，新增 **Credit Atlas 控制台**：
 
 - 账号池：三平台账号启停、优先级、权重、签到与凭据状态；
-- 签到中心：WorkBuddy / Trae / MiniMax 手动签到与到账核验，自动签到默认关闭；
+- 签到中心：WorkBuddy / Trae 手动签到与到账核验，自动签到默认关闭；
 - 凭据与设备：稳定派生的每账号设备身份、自定义硬件码、会话轮换、单写入者保护；
 - 模型与路由：OpenAI 兼容上游、OFM / OmniRoute 适配、连通性测试与故障切换；
 - 访问密钥：独立 `cp_...` 虚拟 Key，支持速率限制、token 预算、吊销；
@@ -96,7 +96,6 @@ CRED_SYNC_URL=
 |---|---:|---:|---:|
 | WorkBuddy | 5555 行 / 426.83 | 426.83 | **0** |
 | Trae | 175 行 / 57.8436 | 57.8436 | **0** |
-| MiniMax | 账本逐笔 | 账本逐笔 | 一致 |
 
 ### 关键修复记录（数据曾偏小 ~50%）
 1. **时区口径**：所有日期一律按 **CST(UTC+8)**。早期用 `toISOString()` 得到 UTC 日期，
@@ -157,15 +156,15 @@ MCP 端点**必须**鉴权（`Authorization: Bearer <API Key>`，SSE 也支持 `
 # 先校验新 token 是否可用
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   http://192.168.188.11:3100/api/credentials/verify \
-  -d '{"platform":"MiniMax","accessToken":"<新 token>"}'
+  -d '{"platform":"Trae","accessToken":"<新 token>"}'
 
 # 确认可用后写回
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   http://192.168.188.11:3100/api/credentials/update \
-  -d '{"platform":"MiniMax","label":"15263730795","accessToken":"<新 token>","refreshToken":"<新 refresh>","expiresAtMs":1796860801818}'
+  -d '{"platform":"WorkBuddy","account":"152****3762","accessToken":"<新 token>"}'
 ```
 
-平台支持：`MiniMax`（按 label/accountId）、`WorkBuddy`（按 account/accountId）、`Trae`（按 account/accountId，会同步同账号的旧条目）。
+平台支持：`WorkBuddy`（按 account/accountId）、`Trae`（按 account/accountId，会同步同账号的旧条目）。
 
 > 实现注意：凭据必须以**目录**方式挂载。单个文件 bind mount 不支持 `rename`，
 > 原子写入会报 `EBUSY`。容器以宿主 uid 运行（`PUID/PGID`），保证写出的文件属主不变。
@@ -252,7 +251,6 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 账号来自凭据目录，不在网页里填账号密码：
 
-- **MiniMax**：控制台「账号池 → 添加账号 → 获取设备码」，浏览器确认授权后点「检查登录状态」，新账号写入本服务 MiniMax 账号池。
 - **WorkBuddy / Trae**：登录桌面 App（或插件登录）后，本机凭据变化由 `cred_hub_watch` 自动推送到 t430 中转库并分发到挂载目录；控制台点「立即同步账号池」立即重扫。
 - 手动刷新：`POST /api/platform/credentials/sync`。
 

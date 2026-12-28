@@ -80,11 +80,7 @@ function withSessionLabels(rows) {
   const g = new Map();
   for (const r of rows) {
     const m = (map[r.platform] || {})[r.session];
-    // MiniMax 的调用次数统计行（官方无逐次调用记录，由 DSH 会话日志统计）
-    let display = m || r.account || r.platform;
-    if (typeof r.session === 'string' && r.session.startsWith('dsh-mm-calls-')) {
-      display = 'MiniMax DSH 调用统计';
-    }
+    const display = m || r.account || r.platform;
     let e = g.get(display);
     if (!e) {
       e = { platform: r.platform, display, account: r.account,
@@ -102,7 +98,6 @@ function withSessionLabels(rows) {
     .map(e => ({ ...e, credit: Math.round(e.credit * 100) / 100 }))
     .sort((a, b) => b.credit - a.credit);
 }
-import { startDeviceLogin, pollDeviceLogin } from './lib/login.js';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
@@ -140,8 +135,6 @@ function loadEfficiency() {
 const cfg = {
   traePool: process.env.TRAE_POOL || path.join(CRED_DIR, '.trae-auth.cn.json'),
   wbVault: process.env.WB_VAULT || path.join(CRED_DIR, 'workbuddy-vault/cn'),
-  mmPool: process.env.MM_POOL || path.join(CRED_DIR, '.minimax-code-pool.json'),
-  mmAuth: process.env.MM_AUTH || path.join(CRED_DIR, '.minimaxcode-auth.json'),
   days: DAYS,
 };
 
@@ -182,7 +175,7 @@ async function pollOnce() {
   try {
     // 采集前准备凭据。
     // 2026-12-09 方案 D：默认「从本机只读同步」，绝不自行刷新——
-    // MiniMax / Trae 的 refreshToken 一次性轮换，两处各自刷新会互相踢。
+    // Trae 的 refreshToken 一次性轮换，两处各自刷新会互相踢。
     // 只有显式设置 ALLOW_SELF_REFRESH=1 时才保留旧的自行刷新行为。
     try {
       refreshReport = await prepareCredentials();
@@ -210,16 +203,6 @@ async function pollOnce() {
     );
     store.writeRows(rows, started);
     store.writeBalances(balances, started);
-    // MiniMax 的时间分摊：官方只有包级累计消耗，用 balances 的相邻两轮差分
-    // 推出「这段时间消耗了多少」，才能落到真实的时间段上（也能回溯当天早些时候）。
-    try {
-      // 当天日期用 store 内部的 CST 口径换算，避免依赖局部作用域的 cstDate
-      const mmToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      const n = store.deriveMiniMaxDeltas(started, mmToday);
-      if (n) console.log(`[minimax] 从余额差分推导出 ${n} 条时间分摊增量`);
-    } catch (e) {
-      console.error('[minimax] 余额差分推导失败', String(e).slice(0, 160));
-    }
     // 本轮有余额数据的平台才做全量同步（清旧写新），采集失败的平台保留旧行
     const activePlatforms = [...new Set(balances.map(b => b.platform))];
     store.writeExpireLots(expireLots, started, activePlatforms);
@@ -344,7 +327,7 @@ async function handleApi(req, res, url) {
     const yCalls = yRows.reduce((a, b) => a + (b.calls || 0), 0);
 
     const byPlatform = [];
-    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
+    for (const plat of ['WorkBuddy', 'Trae']) {
       const rows = q(today, { platform: plat });
       byPlatform.push({
         platform: plat,
@@ -352,8 +335,6 @@ async function handleApi(req, res, url) {
         calls: rows.reduce((a, b) => a + (b.calls || 0), 0),
       });
     }
-    // MiniMax 现在按「轮间差分增量行」记录，每行带真实 ts（轮询时刻，
-    // 精度 = 轮询间隔约 10 分钟），因此可以参与小时/分钟分布。
     const HOUR_EXCLUDE = [];
     const byHour = store.query({ group: 'hour', from: today, to: today, limit: 48, excludePlatforms: HOUR_EXCLUDE })
       .map(r => ({ hour: parseInt(String(r.key).split(' ').pop(), 10),
@@ -367,8 +348,7 @@ async function handleApi(req, res, url) {
     const rolling24hTotal = Math.round(
       rolling24h.reduce((a, b) => a + b.credit, 0) * 100) / 100;
 
-    // 今日时段分布按平台拆分：每个小时给 WorkBuddy/Trae/MiniMax 各自的消耗，
-    // 前端用三平台颜色堆叠显示。
+    // 今日时段分布按平台拆分：每个小时给 WorkBuddy/Trae 各自的消耗。
     const byHourPlatform = store.query({ group: 'hourPlatform', from: today, to: today, limit: 24 * 8, excludePlatforms: HOUR_EXCLUDE })
       .map(r => {
         const parts = String(r.key).split(' ');
@@ -394,7 +374,7 @@ async function handleApi(req, res, url) {
       .sort((a, b) => (a.hour - b.hour) || (a.minute - b.minute));
 
     // 30 分钟区间的明细：时段分布的最小分辨区间。
-    // key 形如 '2026-12-11 14:30/MiniMax'
+    // key 形如 '2026-12-11 14:30/Trae'
     const byHalfHourPlatform = store.query({ group: 'halfHourPlatform', from: today, to: today, limit: 48 * 8, excludePlatforms: HOUR_EXCLUDE })
       .map(r => {
         const tail = (String(r.key).split(' ').pop() || '').split('/');
@@ -422,7 +402,7 @@ async function handleApi(req, res, url) {
     const grantedByDay = new Map();
     for (const r of grantedRows) {
       const d = cstDate(r.granted_at_ms);
-      const cur = grantedByDay.get(d) ?? { WorkBuddy: 0, Trae: 0, MiniMax: 0, total: 0 };
+      const cur = grantedByDay.get(d) ?? { WorkBuddy: 0, Trae: 0, total: 0 };
       const v = Number(r.granted) || 0;
       cur[r.platform] = (cur[r.platform] || 0) + v;
       cur.total += v;
@@ -432,19 +412,18 @@ async function handleApi(req, res, url) {
     const trend = [];
     for (let i = trendDays - 1; i >= 0; i--) {
       const d = cstDate(Date.now() - i * 86400000);
-      const rec = { date: d, total: 0, calls: 0, WorkBuddy: 0, Trae: 0, MiniMax: 0,
-                    granted: 0, gWorkBuddy: 0, gTrae: 0, gMiniMax: 0 };
-      for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
+      const rec = { date: d, total: 0, calls: 0, WorkBuddy: 0, Trae: 0,
+                    granted: 0, gWorkBuddy: 0, gTrae: 0 };
+      for (const plat of ['WorkBuddy', 'Trae']) {
         const rows = q(d, { platform: plat });
         rec[plat] = Math.round(rows.reduce((a, b) => a + (b.credit || 0), 0) * 100) / 100;
       }
-      rec.total = Math.round((rec.WorkBuddy + rec.Trae + rec.MiniMax) * 100) / 100;
+      rec.total = Math.round((rec.WorkBuddy + rec.Trae) * 100) / 100;
       rec.calls = q(d).reduce((a, b) => a + (b.calls || 0), 0);
       const g = grantedByDay.get(d);
       if (g) {
         rec.gWorkBuddy = Math.round(g.WorkBuddy * 100) / 100;
         rec.gTrae = Math.round(g.Trae * 100) / 100;
-        rec.gMiniMax = Math.round(g.MiniMax * 100) / 100;
         rec.granted = Math.round(g.total * 100) / 100;
       }
       trend.push(rec);
@@ -456,7 +435,7 @@ async function handleApi(req, res, url) {
 
     // 今日 vs 昨日（分平台）
     const compare = [];
-    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
+    for (const plat of ['WorkBuddy', 'Trae']) {
       const t = q(today, { platform: plat }).reduce((a, b) => a + (b.credit || 0), 0);
       const y = q(yday, { platform: plat }).reduce((a, b) => a + (b.credit || 0), 0);
       compare.push({ platform: plat,
@@ -494,7 +473,7 @@ async function handleApi(req, res, url) {
     const gToday = sumBy(todayGranted, 'platform');
     const gYest = sumBy(yGranted, 'platform');
     const acquire = [];
-    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
+    for (const plat of ['WorkBuddy', 'Trae']) {
       const g = Math.round((gToday[plat] || 0) * 100) / 100;
       const gy = Math.round((gYest[plat] || 0) * 100) / 100;
       const used = Math.round((byPlatform.find(x => x.platform === plat)?.credit || 0) * 100) / 100;
@@ -517,14 +496,13 @@ async function handleApi(req, res, url) {
 
     // ---- 等效能力（会员口径换算，系数全部来自受控实测）----
     // 余额区要回答的是「这个平台还剩多少等效能力」，
-    // 而不是「按日均消耗还能用几天」——用户是三平台接力跑的，
+    // 而不是「按日均消耗还能用几天」——用户是多平台接力跑的，
     // 单平台的日均消耗不构成任何承诺。
     // 这里给出：剩余积分 → 折合 DeepSeek 官方等值（元） + 折合可交付 token。
     const equivalent = coeffs.equivalentView(balanceByPlatform);
     // ---- 近 30 天（720 小时）滚动窗口 ----
     // 日均 = 窗口内总消耗 ÷ 窗口内该平台的「活跃天数」（当天有消耗的天数）：
-    // 服务上线不足 30 天时若直接除以 30 会严重低估消耗速度（如 MiniMax 仅
-    // 有 2 天数据）。窗口随时间滑动，每小时都有新数据进入，结果随之滚动更新。
+    // 服务上线不足 30 天时若直接除以 30 会严重低估消耗速度。窗口随时间滑动，每小时都有新数据进入。
     const winDays = trend.length;                       // 窗口日历天数（默认 30）
     const winActive = trend.filter(t => t.total > 0).length;
     const burnWin = trend.reduce((a, b) => a + b.total, 0);
@@ -532,7 +510,7 @@ async function handleApi(req, res, url) {
     const runwayDays = dailyBurn > 0 ? Math.round(balanceTotal / dailyBurn) : null;
 
     // ---- 分平台：同一 30 天窗口内各自活跃天数的日均 ----
-    const PLATS = ['WorkBuddy', 'Trae', 'MiniMax'];
+    const PLATS = ['WorkBuddy', 'Trae'];
     const perPlatform = {};
     for (const plat of PLATS) {
       const bal = balanceByPlatform[plat] || 0;
@@ -569,20 +547,16 @@ async function handleApi(req, res, url) {
             ? Math.round(pp.dailyBurn / c.credit_per_million_tokens * 100) / 100 : null,
         }];
       })),
-      officialMiniMax: eff.officialMiniMax || null,
     } : null;
 
     // ---- 720 小时滚动窗口实测系数（直接聚合，不用逐日中位数）----
-    // 消耗侧 = usage.credit 毛消耗：WorkBuddy/Trae 是官方账单付费行，
-    //   MiniMax 是余额差分还原（消耗 = 期初 − 期末 + 期间发放），
+    // 消耗侧 = usage.credit 毛消耗：WorkBuddy/Trae 是官方账单付费行；
     //   发放/签到从不进入 credit，只走 granted_lots（新积分不参与系数）。
     // token 侧 = token-hourly.json（各主机 session 日志按小时聚合）。
     // 窗口 = [max(now−720h, 最早消耗小时, 最早token小时), now]：
     //   数据不足 720 小时按实际跨度算，攒满后自动固定为 720 小时。
     // 计费口径按 analyze_efficiency.py 的逐日 CV 判定固化：
-    //   Trae/WorkBuddy 计缓存读取（WorkBuddy B 口径 CV 0.24 最优；
-    //   Trae 实测 cache=0，A≡B），MiniMax 不计缓存（实测缓存不扣积分，
-    //   2.8B 缓存计入会把单价稀释 40 倍）。
+    //   Trae/WorkBuddy 计缓存读取（WorkBuddy B 口径 CV 0.24 最优；Trae 实测 cache=0，A≡B）。
     const th = loadTokenHourly();
     const winRates = {};
     let winInfo = { windowHours: 0, start: null, source: 'none', generatedAt: th?.generatedAt || null };
@@ -624,7 +598,7 @@ async function handleApi(req, res, url) {
         const cr = creditBy[plat] || 0;
         const t = tokBy[plat];
         if (!(cr > 0.01) || !t) continue;
-        const withCache = plat !== 'MiniMax';
+        const withCache = true;
         const billable = t.i + t.o + (withCache ? t.k : 0);
         if (!(billable > 0)) continue;
         winRates[plat] = {
@@ -721,26 +695,6 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, r);
   }
 
-  // 账号独立登录（device code）：让本服务获得与本机互不干扰的独立 grant
-  if (p === '/api/login/minimax/start' && req.method === 'POST') {
-    if (!needWrite('login.minimax.start')) return sendJson(res, 403, { error: '需要 write 权限' });
-    const body = await readBody(req);
-    try {
-      const r = await startDeviceLogin(String(body.label || ''));
-      auth.audit({ actor: id.actor, kind: id.kind, action: 'login.minimax.start', ok: true, ip: clientIp(req) });
-      return sendJson(res, 200, r);
-    } catch (e) {
-      return sendJson(res, 500, { error: String(e.message || e).slice(0, 160) });
-    }
-  }
-  if (p === '/api/login/minimax/poll' && req.method === 'POST') {
-    if (!needWrite('login.minimax.poll')) return sendJson(res, 403, { error: '需要 write 权限' });
-    const body = await readBody(req);
-    const r = await pollDeviceLogin(String(body.sessionId || ''));
-    auth.audit({ actor: id.actor, kind: id.kind, action: 'login.minimax.poll', ok: r.state === 'signed-in', ip: clientIp(req) });
-    return sendJson(res, 200, r);
-  }
-
   // 凭据到期概览：哪些账号快过期了
   if (p === '/api/credentials/expiry') {
     const now = Date.now();
@@ -771,8 +725,7 @@ async function handleApi(req, res, url) {
     if (!needWrite('credentials.update')) return sendJson(res, 403, { error: '需要 write 权限' });
     const body = await readBody(req);
     let r;
-    if (body.platform === 'MiniMax') r = creds.updateMiniMaxCredential(body);
-    else if (body.platform === 'WorkBuddy') r = creds.updateWorkBuddyCredential(body);
+    if (body.platform === 'WorkBuddy') r = creds.updateWorkBuddyCredential(body);
     else if (body.platform === 'Trae') r = creds.updateTraeCredential(body);
     else r = { ok: false, error: '不支持的平台' };
     auth.audit({ actor: id.actor, kind: id.kind, action: 'credentials.update', ok: !!r.ok, ip: clientIp(req),
@@ -846,7 +799,7 @@ function mcpTools() {
       inputSchema: { type: 'object', properties: {} } },
     { name: 'update_credential', description: '更新某账号的凭据（签到方式变更/token 刷新后写回）',
       inputSchema: { type: 'object', required: ['platform', 'accessToken'], properties: {
-        platform: { type: 'string', enum: ['MiniMax', 'WorkBuddy', 'Trae'] },
+        platform: { type: 'string', enum: ['WorkBuddy', 'Trae'] },
         account: { type: 'string' }, accountId: { type: 'string' },
         accessToken: { type: 'string' }, refreshToken: { type: 'string' },
         expiresAtMs: { type: 'number' },
@@ -867,8 +820,7 @@ function callTool(name, args = {}, identity) {
     case 'update_credential': {
       if (!identity.scopes.includes('write')) return { error: '需要 write 权限' };
       let r;
-      if (args.platform === 'MiniMax') r = creds.updateMiniMaxCredential(args);
-      else if (args.platform === 'WorkBuddy') r = creds.updateWorkBuddyCredential(args);
+      if (args.platform === 'WorkBuddy') r = creds.updateWorkBuddyCredential(args);
       else if (args.platform === 'Trae') r = creds.updateTraeCredential(args);
       else r = { ok: false, error: '不支持的平台' };
       auth.audit({ actor: identity.actor, kind: identity.kind, action: 'update_credential',

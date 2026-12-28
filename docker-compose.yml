@@ -22,8 +22,6 @@ services:
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       TRAE_POOL: /app/credentials/.trae-auth.cn.json
       WB_VAULT: /app/credentials/workbuddy-vault/cn
-      MM_POOL: /app/credentials/.minimax-code-pool.json
-      MM_AUTH: /app/credentials/.minimaxcode-auth.json
       CRED_DIR: /app/credentials
       # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
       TOKEN_DIR: /app/data/tokens
