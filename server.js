@@ -118,6 +118,26 @@ const platform = new PlatformService({
   credentials: creds,
   refreshAllCredentials,
   checkinHandler: checkinAccount,
+  // 轮换策略「按积分包到期时间优先 / 按余额优先」需要积分与到期数据：从账本库最新余额 + 30 天内到期积分包计算
+  balanceLookup: () => {
+    try {
+      // 以「仍有剩余额度的到期积分包」为准（store.expiring 已按 expire_lots 聚合 amount>0 的包并按到期时间升序）
+      const balances = store.latestBalances();
+      const lots = store.expiring(36500);
+      const nearestByKey = new Map();
+      for (const lot of lots) {
+        const key = `${lot.platform}\u0000${lot.account}`;
+        if (!nearestByKey.has(key)) nearestByKey.set(key, Number(lot.nearest_expiry_ms) || null);
+      }
+      return balances.map(b => {
+        const key = `${b.platform}\u0000${b.account}`;
+        return {
+          platform: b.platform, account: b.account, account_id: b.account_id, balance: Number(b.balance) || 0,
+          nearest_expiry_ms: nearestByKey.get(key) || null,
+        };
+      });
+    } catch { return []; }
+  },
   audit: (event) => auth.audit({ actor: 'platform', kind: 'platform', action: event.action, ok: event.ok, detail: event.detail }),
 }).start();
 
