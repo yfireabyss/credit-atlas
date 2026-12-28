@@ -1,5 +1,7 @@
 # Credit Atlas 平台架构
 
+> 本文描述当前部署架构（2026-12-28 起：两平台 WorkBuddy / Trae，移除 MiniMax 平台支持与外部凭据同步）。
+
 ## 边界
 
 服务保留原有积分采集与 MCP，新增账号控制面和 OpenAI 兼容网关。管理控制台、
@@ -20,17 +22,15 @@ OpenAI 客户端 ───┴─ relay 虚拟 Key（独立哈希、限额、预�
        外部 OpenAI      OFM       OmniRoute / 其它兼容网关
             │
             ▼
- WorkBuddy / Trae / MiniMax 凭据目录（明文永不进 API）
+ WorkBuddy / Trae 凭据目录（明文永不进 API）
 ```
 
-## 单写入者
+## 账号与凭据（单写入者）
 
-每个平台的 refresh token 只能有一个写入者。当前部署沿用 `ALLOW_SELF_REFRESH=0`，
-由 dev 的 DSH 插件刷新，t430 消费同步副本。平台内自动刷新默认关闭；只有停止其它
-写入者、并确认 `CRED_SYNC_URL` 不再覆盖本地文件后，才可开启。
-
-签到同样是写操作。平台内自动签到默认关闭，启用前需关闭 DSH 插件和独立脚本中的
-同账号自动签到。手动签到先查状态，MiniMax 额外核对额度账本。
+- 本服务不提供任何外部凭据同步；账号由用户在本控制台「账号管理」手动添加、续期、删除，凭据写入挂载的 `/app/credentials` 目录。
+- Trae 的 refresh token 为一次性轮换：刷新后新值立即原子写回；同一账号不要在别处同时刷新，否则旧 refresh token 作废。
+- 自动签到 / 自动续期默认关闭；在「签到与轮换」页启用前需确认本服务为唯一写入者。
+- 手动签到先查状态、已领取不重复写入；仅 WorkBuddy / Trae 支持签到。
 
 ## 设备身份
 
@@ -40,11 +40,25 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 网关
 
-- `GET /v1/models`：聚合启用上游的模型目录。
-- `POST /v1/chat/completions`、`POST /v1/responses`：转发并支持 SSE/流式响应。
+- 固定对外供应商名称：**Credit Atlas**（模型列表 `owned_by` 与接入文档一致）。
+- `GET /v1/models`：优先返回已暴露的合并模型目录与三档自动模式；未暴露任何目录模型时回退为聚合健康上游的模型清单。
+- `POST /v1/chat/completions`、`POST /v1/responses`：OpenAI 格式转发，支持 SSE/流式响应。
+- `POST /v1/messages`、`POST /v1/messages/count_tokens`：Anthropic Messages 格式，请求转换为 OpenAI 形状后复用同一套模型调度与账号轮换，响应/流式事件转换回 Anthropic 形状。
+- 模型调度：平台模型目录（WorkBuddy / Trae 绑定）→ 按模型轮换策略与账号轮换策略选号 → WorkBuddy 可走账号直连，其它走配置的聚合网关/上游。
 - 只在响应正文尚未交付时切换上游；流式响应一旦开始，不拼接第二个上游。
 - 请求正文只用于当次转发，不写日志；请求记录只保存模型、状态、时延和 token 数。
 - 转发 Key 为 `cp_...`，只存 SHA-256，明文只在创建时展示一次。
+
+## 控制台
+
+`lib/console.js` 为服务端内嵌单文件 HTML/CSS/JS 控制台，页面按职责拆分：运行总览、用量分析、请求与审计、账号管理、签到与轮换、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期仅在账号管理，签到/轮换规则仅在签到与轮换，设备身份仅在凭证与设备）。
+
+旧版积分看板保留在 `lib/webui.js`（`/?legacy=1`），仅用于兼容查看。
+
+## 历史兼容
+
+- MiniMax 平台支持已整体移除；`lib/store.js` 在读取与写入层统一过滤历史 `MiniMax` 行，旧数据不再进入任何统计。
+- 已移除外部凭据同步模块 `lib/sync.js` 及 `CRED_SYNC_URL` / `CRED_SYNC_TOKEN` / `ALLOW_SELF_REFRESH` 配置。
 
 ## 部署
 

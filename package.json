@@ -1,7 +1,7 @@
 {
   "name": "credit-mcp",
   "version": "1.0.0",
-  "description": "积分查询 MCP 服务：三平台并发采集、SQLite 存储、按维度查询、Web 管理界面",
+  "description": "Credit Atlas：WorkBuddy / Trae 两平台积分采集与账号管理、OpenAI/Anthropic 双格式模型网关、MCP 服务与 Web 管理控制台",
   "type": "module",
   "main": "server.js",
   "engines": {

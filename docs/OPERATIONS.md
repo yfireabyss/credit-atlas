@@ -1,0 +1,74 @@
+# 运维手册
+
+## 进程与端口
+
+- 服务进程：`node server.js`（容器内由 `Dockerfile` 的 `CMD ["node","server.js"]` 启动）。
+- 默认端口：`3100`（环境变量 `PORT`）。
+- 健康检查：`GET /health` 返回 `{ok:true, lastPoll, errors, platform}`；Dockerfile 内置 `HEALTHCHECK` 每 30 秒访问一次。
+- 生产 Compose 只绑定 `192.168.188.11:3100` 与 `192.168.1.5:3100`，不监听 `0.0.0.0`。
+
+## 目录与数据
+
+| 路径（容器内） | 宿主路径 | 内容 |
+|---|---|---|
+| `/app/data` | `~/credit-mcp/data/` | `usage.sqlite`、`platform.json`、`platform.sqlite`、`secret.key`、`users.json`、`apikeys.json`、`audit.log`、`sessions.json`、`efficiency.json`、`tokens/`、`session-map.json` |
+| `/app/credentials` | `~/.dsh/credentials/` | Trae 池 `.trae-auth.cn.json`、WorkBuddy vault `workbuddy-vault/cn/*.json`（必须以目录方式挂载） |
+
+数据库表：`usage`（逐次消耗）、`balances`（每轮余额快照）、`expire_lots`（到期明细）、`granted_lots`（发放明细）、`poll_log`（轮询历史）、`requests`（网关请求，`platform.sqlite`）。
+
+## 定时任务
+
+| 任务 | 默认 | 说明 |
+|---|---|---|
+| 积分采集 | 每 10 分钟（`POLL_MS=600000`），启动后延迟约 3 秒首轮 | 采集 WorkBuddy/Trae 用量、余额、到期、发放 |
+| 自动签到 | 关闭（`checkinEnabled=false`） | 启用后在「签到与轮换」页打开并确认唯一写入者 |
+| 自动续期 | 关闭（`refreshEnabled=false`） | 启用后按 `refreshIntervalMs` 刷新临近过期凭据 |
+| 实时费率刷新 | 每 6 小时（`rateRefreshIntervalMs=21600000`），启动后延迟 5 秒 | 从 WorkBuddy/Trae 目录拉取 `creditMultiplier` |
+| 看板自动刷新 | 旧看板页面每小时 | 前端行为，非服务端任务 |
+
+## 常用操作
+
+```bash
+cd ~/credit-mcp
+docker compose ps
+docker compose logs -f --tail=200
+docker compose restart
+docker compose up -d --build
+curl -s http://192.168.188.11:3100/health
+```
+
+- 立即采集：控制台「用量分析」或「系统设置」的「立即采集」，或 `POST /api/poll/now`（写权限）。
+- 立即刷新费率：`POST /api/platform/rates/refresh`。
+- 查看轮询错误：`GET /api/poll/history`、`/health` 的 `errors` 字段与容器日志中的 `[poll error]`。
+
+## 账号与凭据维护
+
+- 添加账号：控制台「账号管理 → 添加账号」手动填写 accessToken（可选 refreshToken）。
+- 续期：账号行内「续期」或 `POST /api/platform/accounts/:id/renew`。
+- 删除：账号行内「删除」或 `DELETE /api/platform/accounts/:id`。
+- 本服务**不提供外部凭据同步**，所有账号变更都在控制台或接口完成。
+- 凭据文件权限为 `0600`；容器以宿主 uid（`PUID/PGID`）运行，写入后属主保持不变。
+
+## 备份与恢复
+
+- 备份 `~/credit-mcp/data/` 整目录（重点是 `usage.sqlite`、`platform.json`、`secret.key`）与凭据目录 `~/.dsh/credentials/`。
+- `secret.key` 丢失会导致已加密的上游 API Key 无法解密，需重新填写上游 Key。
+- 恢复时保持目录属主为运行用户的 uid，再 `docker compose restart`。
+
+## 排障
+
+| 现象 | 排查 |
+|---|---|
+| 容器 unhealthy | 看 `docker compose logs`，确认 3100 端口被允许、`/health` 可访问 |
+| 轮询停止 | 检查日志中 `[poll]` 与 `[poll error]`，确认上游可达；看 `/health` 的 `lastPoll` 与 `errors` |
+| 模型请求 503 | 检查「模型与路由」：目录模型是否已暴露、平台绑定是否启用、上游是否健康；查看 `details.attempts` |
+| 账号续期 409 | 该账号凭据无 `refreshToken`，需重新导入带 refreshToken 的凭据 |
+| 容器无法写凭据 | 确认 `/app/credentials` 以目录方式挂载（不能单文件 bind mount，`rename` 会报 EBUSY） |
+| 登录失败 | 核对 `.env` 的 `ADMIN_USER` / `ADMIN_PASS`；首次启动会据此写入 `users.json` |
+
+## 升级
+
+1. 备份数据目录与凭据目录；
+2. 拉取代码后运行 `npm run check`；
+3. 构建并启动容器：`docker compose up -d --build`；
+4. 访问 `/health` 与页面确认正常；确认无异常后再清理旧备份。

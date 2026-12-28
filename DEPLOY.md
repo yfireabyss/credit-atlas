@@ -4,14 +4,14 @@
 
 - T430 已装 Docker + docker compose，本机 SSH 别名为 `t430`
 - 宝塔 API：`https://192.168.188.11:65534`，使用签名 API，不把密码或 token 写入仓库
-- T430 上要有对应凭据文件（Trae / WorkBuddy / MiniMax）
+- T430 上要有对应凭据文件（WorkBuddy / Trae）
 
 ## 当前生产路径
 
 项目与数据保留在 `~/credit-mcp`，凭据保留在 `~/.dsh/credentials`。
 宝塔文件 API 负责发布源码与触发构建，Docker 数据卷继续指向上述目录。
 
-发布前 `npm test && npm run check && docker build -t credit-atlas:test .`。
+发布前 `npm run check && docker build -t credit-atlas:test .`。
 发布后用 `/health`、容器健康状态和真实登录回归验收，不以面板“任务完成”替代验收。
 
 ## 1. 传源码到 T430
@@ -28,9 +28,8 @@ ssh user@<T430-IP> 'tar xzf ~/credit-mcp.tar.gz'
 
 ```bash
 mkdir -p ~/.dsh/workbuddy-vault/cn
-# 把三份凭据从本机拷到 T430（按实际路径）
+# 把凭据从本机拷到 T430（按实际路径；也可启动后在控制台「账号管理 → 添加账号」手动导入）
 scp ~/.dsh/.trae-auth.cn.json user@<T430-IP>:~/.dsh/
-scp ~/.dsh/.minimax-code-pool.json user@<T430-IP>:~/.dsh/
 scp -r ~/.dsh/workbuddy-vault/cn user@<T430-IP>:~/.dsh/workbuddy-vault/
 ```
 
@@ -61,7 +60,7 @@ curl http://<T430-IP>:3100/health
 {
   "mcpServers": {
     "credit": {
-      "url": "http://<T430-IP>:3100/mcp/sse"
+      "url": "http://<T430-IP>:3100/mcp/sse?key=<MCP API Key>"
     }
   }
 }
@@ -70,4 +69,4 @@ curl http://<T430-IP>:3100/health
 ## 访问边界
 
 仅 `192.168.188.11:3100` 与 `192.168.1.5:3100`，无公网端口、无公网反向代理。
-如未来开放公网，需另行配置 TLS、独立虚拟 Key、限流和管理面网段限制。
+如未来开放公网，需另行配置 TLS、独立虚拟 Key、限流和管理面网段限制；详见 [SECURITY.md](SECURITY.md)。

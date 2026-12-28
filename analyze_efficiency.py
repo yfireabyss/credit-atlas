@@ -70,7 +70,7 @@ def platform_of(provider):
     return None
 
 def collect_tokens():
-    # (platform, day, model) -> [calls, input, output, cacheRead]
+    # (platform, day, model) → [calls, input, output, cacheRead] 按平台/日期/模型聚合的用量明细
     agg = collections.defaultdict(lambda: [0, 0, 0, 0])
     paths = []
     for root in SESSION_ROOTS:

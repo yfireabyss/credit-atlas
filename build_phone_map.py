@@ -18,7 +18,7 @@ PHONE = re.compile(r'1[3-9]\d{9}')
 
 m = {}
 
-# 1) WorkBuddy vault
+# 1) 扫描 WorkBuddy vault 目录中的账号信息
 for f in sorted(glob.glob(VAULT + '/*.json')):
     try:
         d = json.load(open(f))

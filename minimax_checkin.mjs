@@ -11,14 +11,14 @@
  *   插件以为签成功了（还写了 lastClaimDay），平台根本没发。
  *
  * 完整要素（复刻自 MiniMax-AI/minimax-code 开源仓库
- * packages/tui/src/runtime/public-gateway.ts + packages/tui/src/checkin/http-gateway.ts）：
+ * packages/tui/src/runtime/public-gateway.ts + packages/tui/src/checkin/http-gateway.ts 的协议实现，以下为请求签名所需字段）：
  *   1. 域名    https://agent.minimaxi.com  （不是 agent.minimax.cn / code.minimax.cn）
  *   2. query   device_platform=browser-free 的一整套客户端指纹参数，其中 user_id 必填
  *   3. yy 头   md5(encodeURIComponent(pathWithQuery) + '_' + body + md5(nowMs) + 'ooui')
  *   4. x-timestamp  秒级时间戳
- *   5. x-signature  md5(second + 'I*7Cf%WZ#S&%1RlZJ&C2' + body)
- *   6. User-Agent  MiniMaxCode
- *   7. timezone_id=Asia/Shanghai
+ *   5. x-signature = md5(second + 'I*7Cf%WZ#S&%1RlZJ&C2' + body)（请求签名）
+ *   6. User-Agent 固定为 MiniMaxCode
+ *   7. timezone_id 固定为 Asia/Shanghai
  *
  * 用法： node minimax_checkin.mjs [--dry]
  * 退出码：0 = 至少一个账号签到成功或本来就已领；1 = 有账号失败

@@ -28,7 +28,7 @@ function displayName(platform, nick, uid) {
 const CST = 8 * 3600;
 const rows = [];
 
-// ---------- WorkBuddy ----------
+// ---------- WorkBuddy 发放记录回填 ----------
 function wbHeaders(d) {
   const base = (d.auth.domain || '').includes('.workbuddy.ai')
     ? 'https://www.workbuddy.ai' : 'https://www.codebuddy.cn';
@@ -72,7 +72,7 @@ async function backfillWorkBuddy() {
   }
 }
 
-// ---------- Trae ----------
+// ---------- Trae 发放记录回填 ----------
 function traeHeaders(cred) {
   const rid = randomUUID();
   return {
@@ -127,7 +127,7 @@ async function backfillTrae() {
   }
 }
 
-// ---------- MiniMax ----------
+// ---------- MiniMax 发放记录回填（历史脚本，平台支持已移除） ----------
 // 跟踪范围（用户决定，2026-12-12）：只跟号池里的 mcode-public 积分账号；
 // 纯 API-Key 账号不记录、不纳入本系统。
 async function backfillMiniMax() {

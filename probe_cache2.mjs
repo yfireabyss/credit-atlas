@@ -14,7 +14,7 @@ const log = (...a) => console.log(...a);
 const BASE = randomBytes(24000).toString('hex');       // ~24k token 前缀
 const TAIL = randomBytes(300).toString('hex');
 
-// ---------- WorkBuddy ----------
+// ---------- WorkBuddy 缓存计费探针（二） ----------
 async function wbTest() {
   const dir = path.join(CRED, 'workbuddy-vault/cn');
   const files = fs.readdirSync(dir).filter(x => x.endsWith('.json'));

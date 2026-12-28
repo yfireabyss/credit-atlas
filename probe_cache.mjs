@@ -13,7 +13,7 @@ const N = 20000;                       // 前缀 token 量（够触发缓存）
 const PREFIX = '请只回复数字0。以下是唯一标识内容，请忽略但保留长度：' + randomBytes(12000).toString('hex');
 const SUFFIX = randomBytes(200).toString('hex');
 
-// ---------- WorkBuddy ----------
+// ---------- WorkBuddy 缓存计费探针 ----------
 async function wbTest() {
   const dir = path.join(CRED, 'workbuddy-vault/cn');
   const files = fs.readdirSync(dir).filter(x => x.endsWith('.json'));
@@ -78,7 +78,7 @@ async function mmTest() {
   }
 }
 
-// ---------- Trae ----------
+// ---------- Trae 缓存计费探针 ----------
 async function traeTest() {
   const pool = JSON.parse(fs.readFileSync(path.join(CRED, '.trae-auth.cn.json'), 'utf8'));
   const c = pool.credentials[0];

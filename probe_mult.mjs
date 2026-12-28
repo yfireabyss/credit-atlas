@@ -61,7 +61,7 @@ async function postSSE(url, headers, body) {
 const CST = (ms) => new Date(ms + 8 * 3600e3).toISOString().replace('T', ' ').slice(0, 19);
 const results = [];
 
-// ============ WorkBuddy ============
+// ============ WorkBuddy 探针 ============
 function wbCtx(d) {
   const au = d.auth || {};
   const isAi = (au.domain || '').includes('.workbuddy.ai');
@@ -112,7 +112,7 @@ async function probeWorkBuddy(models) {
   }
 }
 
-// ============ Trae ============
+// ============ Trae 探针 ============
 function traeHeaders(c) {
   const t = randomUUID().replaceAll('-', '');
   return { Authorization: `Cloud-IDE-JWT ${c.accessToken}`, 'X-Ide-Token': c.accessToken,

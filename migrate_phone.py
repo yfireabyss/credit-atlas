@@ -48,7 +48,7 @@ def resolve(platform, account, account_id):
 db = sqlite3.connect(DB)
 cur = db.cursor()
 
-# ---------- usage ----------
+# ---------- usage 表使用手机号明细统计 ----------
 print('=== usage ===')
 rows = cur.execute('SELECT id, platform, account, account_id FROM usage').fetchall()
 plan = []
@@ -67,7 +67,7 @@ for rid, old, new in plan:
     cur.execute('UPDATE usage SET account=? WHERE id=?', (new, rid))
 print('  更新 %d/%d 行' % (len(plan), len(rows)))
 
-# ---------- balances / expire_lots / granted_lots ----------
+# ---------- balances / expire_lots / granted_lots 三张余额相关表 ----------
 for tbl in ('balances', 'expire_lots', 'granted_lots'):
     print('=== %s ===' % tbl)
     cols = [r[1] for r in cur.execute('PRAGMA table_info(%s)' % tbl)]

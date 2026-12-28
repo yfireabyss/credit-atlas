@@ -1,11 +1,29 @@
 # credit-mcp 变更记录
 
-## 2026-12-28 — Credit Atlas 统一控制面
+## 2026-12-28 — 移除 MiniMax 平台支持
 
-- 新增账号池、三平台签到、设备身份、加密上游、虚拟 Key、流式模型网关与审计。
+- 剔除 MiniMax 平台：移除采集、签到、凭据刷新、系数、设备登录与界面入口；历史库中的 MiniMax 行在读取/写入层统一过滤，不再进入任何统计。
+- `lib/store.js` 新增 `EXCLUDED_PLATFORMS` 过滤；`lib/platform.js` 加载状态时清理 MiniMax 账号、签到记录与轮换记录。
+- 模型目录保留 WorkBuddy / Trae 供应的 `minimax-*` 系列模型（属平台模型，不是 MiniMax 平台账号）。
+
+## 2026-12-28 — 移除凭据同步，改为手动账号管理；固定供应商名与 Anthropic 兼容
+
+- 删除 `lib/sync.js` 及 `CRED_SYNC_URL` / `CRED_SYNC_TOKEN` / `ALLOW_SELF_REFRESH` 配置；续期改由本服务直接调用平台刷新接口并原子写回。
+- 控制台新增手动账号管理：`POST /api/platform/accounts/import`、`POST /api/platform/accounts/:id/renew`、`DELETE /api/platform/accounts/:id`；续期失败给出明确原因。
+- 固定对外供应商名为 **Credit Atlas**（模型列表 `owned_by`、适配器、使用手册统一）。
+- 新增 `lib/anthropic.js`：`POST /v1/messages`、`POST /v1/messages/count_tokens`，支持流式、tool_use/tool_result、多模态图片与 Anthropic 错误体；固定接入参数增加一键复制。
+- 控制台栏目按职责拆分：账号管理、签到与轮换、凭证与设备，去除重复按钮与重复设置项。
+
+## 2026-12-28 — 修复即将到期口径
+
+- Trae 最近到期只统计仍有剩余额度的额度包；`store.expiring` / `expiringLots` 以 `expire_lots` 中 `amount > 0` 的包为准。
+- 总览「即将到期」按 7 天内到期的积分包计数并返回 `expiringSoonAmount`。
+
+## 2026-12-28 — Credit Atlas 统一控制面（历史记录，部分功能后续已调整）
+
+- 新增账号池、签到、设备身份、加密上游、虚拟 Key、流式模型网关与审计。
 - 原积分看板保留在 `/?legacy=1`；首页切换为响应式 Credit Atlas 控制台。
-- 管理登录继续使用 PBKDF2 账号密码；转发使用独立 `cp_...` Key。
-- 自动签到、自动刷新默认关闭，加入单写入者确认与只读同步保护。
+- 管理登录使用 PBKDF2 账号密码；转发使用独立 `cp_...` Key。
 - 生产仅内网/VPN 监听，不开放公网。
 
 ## 2026-12-23 — 修 localParts 的秒/毫秒混用（看板缺当前小时）
@@ -32,8 +50,6 @@
 
 **影响面**：所有 `hour` 列（今日分布、近 24 小时分布、分钟明细）。
 **验证**：重建后 `byHour` 出现 hour=18；`rolling24h` 标签 15:00~18:00 正确。
-
-**注意**：本项目不在 git 版本管理下，改动前请手工备份（`*.bak-*`）。
 
 ## 2026-12-23 — 修 MiniMax 差分推导的 hour 错位（同源问题）
 

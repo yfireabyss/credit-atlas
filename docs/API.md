@@ -1,0 +1,245 @@
+# API 参考
+
+本服务提供三类接口：
+
+1. **管理 REST API**（`/api/*`）：管理员会话或 MCP API Key 调用。
+2. **模型网关**（`/v1/*`）：虚拟 Key（`cp_...`）调用，支持 OpenAI 与 Anthropic 两种格式。
+3. **MCP 服务**（`/mcp/sse`、`/mcp/message`）：MCP API Key 或 `?key=` 调用。
+
+固定供应商名称：**Credit Atlas**（模型列表 `owned_by` 与接入文档统一使用该名称）。
+
+## 1. 鉴权
+
+| 身份 | 获取方式 | 请求头 | 用途 |
+|---|---|---|---|
+| 管理会话 | `POST /api/login`，返回 `token`（会话令牌） | `Authorization: Bearer <token>` / `X-API-Key` | 控制台与管理 REST API |
+| MCP API Key | `POST /api/keys`（管理会话调用） | `Authorization: Bearer ak_...` 或 `?key=ak_...`（SSE） | `/api/*`（按 scope）与 `/mcp/*` |
+| 虚拟 Key | `POST /api/platform/virtual-keys`（管理会话调用） | `Authorization: Bearer cp_...` 或 `x-api-key: cp_...` | `/v1/*` 模型网关 |
+
+- 写操作需要会话或 API Key 具有 `write` / 对应 scope；只读接口只要求有效身份。
+- 登出：`POST /api/logout`。
+
+## 2. 登录与会话
+
+### `POST /api/login`
+
+请求体：`{"user": "<管理员账号>", "pass": "<管理员密码>"}`，兼容 `u` / `p` 字段。
+
+响应：`{"token": "<会话令牌>", "user": {"name": "<管理员账号>"}}`（另有 `expiresAt` 等字段）。
+
+失败：`401`。
+
+### `POST /api/logout`
+
+注销当前会话令牌。
+
+## 3. 管理 REST API
+
+### 认证与凭据
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/credentials` | 凭据列表（脱敏，含平台、账号、到期时间、`refreshable`） |
+| `POST /api/credentials/verify` | 校验候选 token 是否可用（需 write） |
+| `POST /api/credentials/update` | 更新 WorkBuddy / Trae 凭据（需 write） |
+| `POST /api/credentials/refresh` | 触发全部凭据刷新（需 write） |
+
+凭据更新/校验请求体示例：
+
+```json
+{"platform":"WorkBuddy","account":"152****3762","accessToken":"<新 token>"}
+```
+
+### 账号管理
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/platform/accounts` | 账号列表（从本服务凭据目录重载，不进行外部同步） |
+| `POST /api/platform/accounts/import` | 手动导入账号（WorkBuddy / Trae），写入凭据目录并进入账号池 |
+| `POST /api/platform/accounts/:id/renew` | 立即续期该账号凭据；无 refreshToken 返回 `409` 与明确原因 |
+| `DELETE /api/platform/accounts/:id` | 删除账号并移除凭据文件 |
+| `PATCH /api/platform/accounts/:id` | 修改启停、优先级、权重、指定上游、是否允许自动签到 |
+| `POST /api/platform/accounts/:id/checkin` | 单账号签到 |
+| `POST /api/platform/accounts/:id/device` | 设置设备身份（派生 / 自定义） |
+| `POST /api/platform/accounts/:id/device/rotate` | 轮换设备 Session ID |
+| `GET /api/platform/account-rotation` | 查询轮换规则与运行态 |
+| `PATCH /api/platform/account-rotation` | 更新轮换规则（strategy、cooldownMs、failureThreshold、enabled） |
+| `POST /api/platform/account-rotation/reset` | 重置全部账号冷却与失败计数 |
+| `POST /api/platform/accounts/:id/rotation/reset` | 重置单个账号冷却与失败计数 |
+
+导入账号请求体（`POST /api/platform/accounts/import`）：
+
+```json
+{
+  "platform": "Trae",
+  "account": "Fireabyss",
+  "accessToken": "<accessToken>",
+  "accountId": "可选 UID",
+  "refreshToken": "可选 refreshToken",
+  "expiresAtMs": 1799128552751,
+  "host": "可选，Trae 默认 https://api.trae.cn",
+  "domain": "可选，WorkBuddy 默认 www.codebuddy.cn"
+}
+```
+
+### 签到
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/platform/checkins?limit=100` | 签到历史 |
+| `POST /api/platform/checkins/run` | 全部账号签到（可传账号 ID 限定单账号接口见上） |
+| `GET /api/checkins` | 旧版签到列表（兼容） |
+
+### 模型目录与路由
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/platform/models` | 模型目录（合并关系、暴露开关、轮换策略、运行态、自动模式） |
+| `PATCH /api/platform/models/:id` | 修改暴露（`exposed`）、轮换策略（`rotation.strategy/platformOrder/enabledPlatforms`）、平台绑定开关/优先级/权重 |
+| `POST /api/platform/models/bulk` | 批量暴露/收起（`{exposed:true/false, ids?:[...]}`） |
+| `POST /api/platform/models/import` | 导入完整目录条目（保留已配置暴露/轮换） |
+| `POST /api/platform/models/runtime/reset` | 清除模型运行态冷却与计数 |
+| `GET /api/platform/auto-modes` | 三档自动模式及候选 |
+| `GET /api/platform/rates` | 实时费率刷新状态 |
+| `POST /api/platform/rates/refresh` | 立即刷新平台实时费率 |
+| `GET /api/platform/workbuddy/direct` | WorkBuddy 直连状态（账号、设备盐、免费模型） |
+| `POST /api/platform/workbuddy/direct/test` | 用指定/首个可用 WorkBuddy 账号测试直连 |
+
+### 上游、网关与密钥
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/platform/upstreams` | 上游列表 |
+| `POST /api/platform/upstreams` | 新增上游（name、type、baseUrl、apiKey、models、priority、weight、enabled） |
+| `PATCH /api/platform/upstreams/:id` | 编辑上游 |
+| `DELETE /api/platform/upstreams/:id` | 删除上游 |
+| `POST /api/platform/upstreams/:id/test` | 连通测试 |
+| `GET /api/platform/model-gateway/local` | 探测可选外部聚合网关并列出其模型 |
+| `POST /api/platform/model-gateway/local` | 将外部网格模型登记为本服务上游 |
+| `GET /api/platform/virtual-keys` | 虚拟 Key 列表 |
+| `POST /api/platform/virtual-keys` | 创建虚拟 Key（name、scopes、rateLimit、budgetTokens），明文只返回一次 |
+| `DELETE /api/platform/virtual-keys/:id` | 回收虚拟 Key |
+| `DELETE /api/platform/virtual-keys/:id/permanent` | 永久删除虚拟 Key |
+| `GET /api/platform/gateway/requests?limit=100` | 网关请求记录（不保存 prompt） |
+| `GET /api/platform/audit?limit=100` | 平台操作审计 |
+| `GET /api/platform/overview` | 控制台总览数据 |
+| `GET /api/platform/settings` | 读取设置（含 `adapters`、`integrations`） |
+| `PATCH /api/platform/settings` | 更新设置 |
+
+### 旧版看板与统计接口
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/dashboard?days=30` | 看板总览（消耗、余额、趋势、到期、折算、`expiringSoon` 等） |
+| `GET /api/query?group=day&platform=&from=&to=` | 维度查询；`group` 支持 `day/hour/week/month/session/model/account` 等 |
+| `GET /api/balances` | 最新余额快照 |
+| `GET /api/expiring?days=30` | 即将到期账号（按仍有余额的到期积分包聚合） |
+| `GET /api/accounts` | 账号余额列表 |
+| `GET /api/poll/status` | 轮询状态 |
+| `GET /api/poll/history` | 轮询历史 |
+| `POST /api/poll/now` | 立即采集一次（需 write） |
+| `GET /api/audit?limit=100` | 操作审计 |
+| `GET /health` | 健康检查（无需鉴权） |
+
+### 管理 API Key（MCP）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/keys` | API Key 列表（脱敏） |
+| `POST /api/keys` | 创建 API Key（name、scopes: read / read,write），明文只返回一次 |
+| `DELETE /api/keys/:id` | 吊销 API Key |
+| `DELETE /api/keys/:id/permanent` | 永久删除 API Key |
+
+## 4. 模型网关（`/v1/*`）
+
+### 4.1 OpenAI 格式
+
+- `GET /v1/models`（别名 `GET /models`）
+- `POST /v1/chat/completions`
+- `POST /v1/responses`
+
+请求头：`Authorization: Bearer cp_...`。
+
+`GET /v1/models` 返回 `{"object":"list","data":[...]}`：
+
+- 最前为启用中的三档自动模式：`auto-free` → `auto-speed` → `auto-performance`；
+- 其后为已暴露模型，按实时 `credit_multiplier` 升序（0 倍率最前，无费率最后，同费率按 id 排序）；
+- 每条模型包含 `id`、`object`、`created`、`owned_by: "Credit Atlas"`、`name`、`platforms`、`available`，有数据时附带 `context_length`、`max_output_tokens`、`credit_multiplier`；
+- 自动模式额外带 `auto: true`、`autoMode`。
+
+调用示例：
+
+```bash
+curl http://192.168.188.11:3100/v1/chat/completions \
+  -H 'Authorization: Bearer cp_你的虚拟Key' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto-free","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+### 4.2 Anthropic 格式
+
+- `POST /v1/messages`
+- `POST /v1/messages/count_tokens`
+
+请求头：`x-api-key: cp_...` 或 `Authorization: Bearer cp_...`；可选 `anthropic-version`。
+
+支持的能力：
+
+- `system`（字符串或内容块）；
+- `messages` 中的文本、图片（base64 / URL）、`tool_use` / `tool_result`；
+- `tools` 与 `tool_choice`（auto / any / tool / none）；
+- 流式 `stream: true`：返回 `message_start` → `content_block_start/delta/stop` → `message_delta`（含 `stop_reason` 与 `output_tokens`）→ `message_stop`；
+- 非流式返回 `{"id","type":"message","role":"assistant","model","content":[...],"stop_reason","stop_sequence","usage"}`；
+- 错误响应统一为 `{"type":"error","error":{"type":"<错误码>","message":"..."}}`。
+
+调用示例：
+
+```bash
+curl http://192.168.188.11:3100/v1/messages \
+  -H 'x-api-key: cp_你的虚拟Key' \
+  -H 'anthropic-version: 2023-06-01' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto-free","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}'
+```
+
+### 4.3 错误码
+
+OpenAI 路径错误体：`{"error":{"message","type","code","details"}}`；Anthropic 路径为 Anthropic 形状。
+
+| HTTP | code | 含义 |
+|---|---|---|
+| 400 | `invalid_json` | 请求体不是有效 JSON |
+| 401 | `invalid_key` | 虚拟 Key 无效或已吊销 |
+| 403 | `gateway_disabled` / `insufficient_scope` / `auto_mode_disabled` | 网关关闭、Key 缺 relay scope、自动模式未启用 |
+| 404 | `model_not_found` / `not_found` | 模型未暴露或不存在 / 路径不支持 |
+| 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（DSH 网关 404 配置类错误） |
+| 413 | `body_too_large` | 请求体超过 10MB 限制 |
+| 429 | `rate_limited` / `budget_exceeded` / 上游 429 | 超过速率限制、token 预算耗尽或上游限流 |
+| 503 | `no_healthy_upstream` / `model_not_available` / `auto_mode_exhausted` / `all_accounts_exhausted` | 无可用上游、模型无平台绑定、自动模式候选全失败、全部账号失败 |
+| 500 | `upstream_error` | 未预期的内部或上游异常 |
+
+`503` 类错误（自动模式失败、全部账号失败）会在 `details.attempts` 列出每次尝试的 `platform/account/status/error/latencyMs`，并提供 `details.remediation` 自救建议。
+
+### 4.4 流式转发行为
+
+- 上游支持 SSE 时逐块转发，不缓存整段响应；
+- 只有在响应头/正文尚未写出时才切换下一个上游或账号；流式一旦开始不拼接第二个上游；
+- `chargeTokens` 按 `usage.prompt_tokens/input_tokens` 与 `completion_tokens/output_tokens` 统计并扣减虚拟 Key 预算（若配置）。
+
+## 5. MCP 服务
+
+- SSE 入口：`GET /mcp/sse`（`Authorization: Bearer ak_...` 或 `?key=ak_...`），返回 `event: endpoint` 指向 `/mcp/message?sessionId=...`；
+- 消息：`POST /mcp/message`（JSON-RPC 2.0；`initialize`、`tools/list`、`tools/call`、`ping`）；
+- 可用工具：
+  - `query_credits`（group、platform、account、model、from、to、limit）
+  - `get_balances`
+  - `get_expiring`（days）
+  - `get_poll_status`
+  - `list_credentials`
+  - `update_credential`（需 write scope；platform 仅支持 WorkBuddy / Trae）
+
+## 6. 通用限制与约定
+
+- 请求体最大 10MB；上游请求单次超时默认 30 秒（`PlatformService` 构造参数 `requestTimeoutMs`，服务端由环境变量/默认值控制）。
+- 端口默认 3100，所有时间按 CST（UTC+8）统计；日期格式 `YYYY-MM-DD`。
+- 响应头 `Cache-Control: no-store`（管理接口）或 `application/json; charset=utf-8`；`/v1/*` 支持 CORS 预检。

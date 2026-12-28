@@ -5,18 +5,38 @@ SQLite WAL 存储，提供 REST API、MCP 协议与带鉴权的移动端自适�
 
 在原有积分看板之上，新增 **Credit Atlas 控制台**：
 
-- 账号池：三平台账号启停、优先级、权重、签到与凭据状态；
-- 签到中心：WorkBuddy / Trae 手动签到与到账核验，自动签到默认关闭；
-- 凭据与设备：稳定派生的每账号设备身份、自定义硬件码、会话轮换、单写入者保护；
-- 模型与路由：OpenAI 与 Anthropic 双格式网关、上游适配、连通性测试与故障切换；固定供应商名称 **Credit Atlas**；
-- 访问密钥：独立 `cp_...` 虚拟 Key，支持速率限制、token 预算、吊销；
-- 模型网关：OpenAI 格式 `/v1/models`、`/v1/chat/completions`、`/v1/responses`，Anthropic 格式 `/v1/messages`、`/v1/messages/count_tokens`，支持流式转发与一键复制接入参数；
-- 用量审计：请求时延、状态与 token 统计，**不保存 prompt 正文**；
-- 原看板：控制台左下角或 `http://192.168.188.11:3100/?legacy=1`。
+- **运行总览**：账号健康度、运行链路、平台账号分布、最近网关请求；
+- **用量分析**：今日平台构成、今日 vs 昨日、获取与消耗、区间趋势、时段分布、维度查询；
+- **请求与审计**：网关请求记录、操作审计、轮询历史、凭据状态；
+- **账号管理**：添加账号、续期、删除、启停、优先级/权重、搜索筛选；
+- **签到与轮换**：全部/单账号签到、签到记录、轮换规则、失败冷却、轮换运行态；
+- **凭证与设备**：设备身份（派生/自定义）、Machine ID / Session ID、轮换设备、凭据到期；
+- **余额与账本**：余额、官方等值、可交付 token、到期预警、账号余额明细；
+- **模型与路由**：自动模式、WorkBuddy 直连、平台模型目录、外部聚合网关（可选）、模型上游；
+- **访问密钥**：虚拟 Key（`cp_...`）与 MCP API Key（`ak_...`）的创建、回收、删除；
+- **系统设置**：网关开关、直连范围、默认路由策略、服务地址、跨域来源；
+- **使用手册**：控制台内 `#/help`，与 [docs/ADMIN.md](docs/ADMIN.md) 同步；
+- **原看板**：`http://192.168.188.11:3100/?legacy=1`。
+
+更多文档：[API 参考](docs/API.md) · [测试说明](docs/TESTING.md) · [运维手册](docs/OPERATIONS.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)。
 
 管理与转发使用两套凭据：控制台使用账号密码登录；模型网关使用独立虚拟 Key。
 当前仅监听内网与虚拟局域网，**未部署公网访问**。架构与单写入者约束见
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [docs/ADMIN.md](docs/ADMIN.md) | 控制台各页面操作手册、接入方式与常见问题 |
+| [docs/API.md](docs/API.md) | 管理 REST API、OpenAI/Anthropic 网关、MCP 与错误码 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 进程边界、单写入者、设备身份与网关设计 |
+| [docs/TESTING.md](docs/TESTING.md) | 测试范围、约定与调试方式 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 端口、目录、定时任务、备份恢复与排障 |
+| [DEPLOY.md](DEPLOY.md) | 部署到 T430 的步骤 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范 |
+| [SECURITY.md](SECURITY.md) | 凭据/密钥处理与部署安全边界 |
+| [CHANGELOG.md](CHANGELOG.md) | 变更记录 |
 
 ## 开发验证
 
@@ -55,11 +75,11 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 未配置健康上游时返回 `503`；未带 Key 或 Key 已吊销时返回 `401`。
 
-### 启用自动签到 / 自动续期
+### 自动化任务与续期
 
-在控制台「系统设置 → 自动化任务」中勾选启用即表示确认本服务为唯一签到 / 续期写入者。
-凭据续期由本服务直接调用平台刷新接口并原子写回凭据目录，不再依赖任何外部主机同步。
-账号管理页支持手动「添加账号」「续期」「删除」；凭据只在服务端保存，界面不回显明文。
+- 轮换规则、签到、自动签到间隔与自动续期开关统一在「签到与轮换」页管理（`checkinEnabled` / `refreshEnabled` 等设置通过接口保存）。启用自动任务前请确认本服务为唯一签到 / 续期写入者。
+- 凭据续期由本服务直接调用平台刷新接口并原子写回凭据目录，不依赖任何外部同步。
+- 账号在「账号管理」页手动「添加账号」「续期」「删除」；凭据只在服务端保存，界面不回显明文。
 
 端口绑定只监听 `192.168.1.5:3100` 与 `192.168.188.11:3100`，不监听 `0.0.0.0`，
 因此 `127.0.0.1:3100`、Tailscale `100.91.x:3100` 均拒绝连接。
@@ -104,7 +124,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 ### Web 界面（用户名密码登录，移动端自适应）
 - 概览：今日/昨日消耗、今日调用数、轮询间隔
 - 按 **天 / 小时 / 周 / 月 / 会话 / 模型 / 账号** 查询，可按平台与日期范围过滤
-- 各账号余额、30 天内到期、轮询历史、账号与凭据（脱敏）
+- 各账号余额、到期预警、轮询历史、凭据状态（脱敏）
 - API Key 管理（创建/吊销）、调用审计（最近 50 条）
 - 移动端：viewport 适配、safe-area、响应式栅格、44px 触控目标、表格横向滚动
 
@@ -167,7 +187,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 
 - `usage` — 逐次消耗（platform/account/ts/date/hour/credit/model/session/cache token…）
 - `balances` — 每次轮询的账号余额快照
+- `expire_lots` — 尚未到期的积分包明细（用于到期预警与即将到期）
+- `granted_lots` — 额度发放明细
 - `poll_log` — 轮询历史
+- `requests`（`data/platform.sqlite`）— 网关请求记录（模型、状态、时延、token，不保存 prompt）
 
 ## 运维
 
@@ -179,9 +202,10 @@ docker compose restart
 PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 ```
 
-## 验证脚本
+## 测试与验证脚本
 
-- `verify_v2.py` — 功能/鉴权/权限/移动端/MCP/凭据/审计 全量回归
+- `npm test` / `npm run check` — 单元与集成测试（见 [docs/TESTING.md](docs/TESTING.md)）
+- `verify_v2.py` — 旧版看板功能/鉴权/权限/MCP/凭据/审计回归
 - `audit_accuracy.py` — 与 WorkBuddy、Trae 官方接口对账
 - `audit_trae.py` — Trae 独立对账
 - `diag_collect.js` — 逐账号分页完整性诊断
@@ -239,7 +263,7 @@ curl http://192.168.188.11:3100/v1/messages \
 
 ### 三、账号轮换逻辑设置
 
-「系统设置 → 账号轮换逻辑」可配置并保存：
+「签到与轮换」页的「轮换规则」可配置并保存：
 
 | 设置 | 说明 |
 |---|---|
@@ -248,7 +272,7 @@ curl http://192.168.188.11:3100/v1/messages \
 | 连续失败阈值 | 达到该次数后进入冷却；成功后自动清零并解除冷却 |
 | 启用账号轮换 | 关闭后不做健康过滤与冷却 |
 
-轮换状态按账号记录成功/失败次数、最近使用时间与冷却截止时间，随 `data/platform.json` 持久化；页面提供「查看当前轮换状态」与「重置全部冷却」。账号级优先级与权重仍在「账号池 → 编辑账号」设置。
+轮换状态按账号记录成功/失败次数、最近使用时间与冷却截止时间，随 `data/platform.json` 持久化；页面提供「查看轮换状态」与「重置冷却」。账号级优先级与权重在「账号管理 → 编辑账号」设置。
 
 ### 四、账号管理（手动添加 / 续期 / 删除）
 
@@ -263,7 +287,7 @@ curl http://192.168.188.11:3100/v1/messages \
 - **添加账号**：「账号管理」→「添加账号」，选择平台（WorkBuddy / Trae），填写账号名与 accessToken（可选 refreshToken、UID、到期时间）后即时写入本服务凭据目录并进入账号池。
 - **续期**：账号行内点「续期」，服务端立即向平台刷新接口换取新凭据并原子写回；已启用自动续期时定时器也会在到期前自动续期。
 - **删除账号**：账号行内点「删除」，凭据会从本服务凭据目录移除。
-- **批量续期**：`POST /api/platform/accounts/renew`（或对单个账号 `POST /api/platform/accounts/:id/renew`）。
+- **续期接口**：`POST /api/platform/accounts/:id/renew`（单个账号）；另有 `GET /api/platform/accounts` 重载账号列表。
 
 ### 五、MCP / API 接入
 
@@ -289,7 +313,7 @@ curl http://192.168.188.11:3100/v1/messages \
 
 - **后台配置暴露**：每条记录有「对外暴露」开关；只有已暴露的模型才出现在 `GET /v1/models` 并允许 `/v1/chat/completions`、`/v1/responses` 调用。页面顶部有「全部暴露」「全部收起」「重置运行态」。
 - **合并模型调用**：客户端只写合并后的模型名（如 `glm-5.3`、`deepseek-v4.1-flash`），本服务按该模型的轮换策略（跟随全局 / 按平台顺序 / 按权重 / 轮询 / 最久未用）在平台绑定间调度。
-- **账号轮换**：选定平台后按「系统设置 → 账号轮换逻辑」挑选账号（优先级/权重/轮询/最久未用），遇到 429、超时、5xx、鉴权失败等账号级故障自动换下一个账号；失败达到阈值进入冷却；成功后清零并解除冷却。
+- **账号轮换**：选定平台后按「签到与轮换 → 轮换规则」挑选账号（优先级/权重/轮询/最久未用），遇到 429、超时、5xx、鉴权失败等账号级故障自动换下一个账号；失败达到阈值进入冷却；成功后清零并解除冷却。
 - **配置类错误不误伤账号**：DSH 网关返回 404「no configured model」时不惩罚账号、不冷却，而是切换到另一个平台绑定；若所有绑定都未在 DSH 启用，返回 `409 model_not_enabled` 并提示到 DSH 模型设置启用 `enabledModelIds`。
 - **全部失败明确报错**：所有平台/账号都失败时返回 `503`（或 429 透传），`error.code = all_accounts_exhausted`，`error.details.attempts` 列出每次尝试的 platform / account / status / error / latencyMs，`error.details.remediation` 给出自救步骤。
 - **模型未找到**：请求未暴露或不存在的模型返回 `404 model_not_found`，附 `details.exposed` 当前暴露清单。

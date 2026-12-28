@@ -34,7 +34,7 @@ for path in sys.argv[1:]:
     print(f'  主机 {d["host"]}: {len(d["sessions"])} 个会话用过 trae')
 
 # 把所有主机的调用摊平成时间索引
-#   (t, model) -> [dshSessionKey...]
+#   (t, model) → [dshSessionKey...] 按时间与模型索引的会话键列表
 call_index = defaultdict(list)   # model -> [(t, dshKey, host, title)]
 for h in hosts:
     for s in h['sessions']:

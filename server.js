@@ -237,7 +237,7 @@ async function readBody(req) {
   try { return JSON.parse(body || '{}'); } catch { return {}; }
 }
 
-// ---------- REST API ----------
+// ---------- REST API：管理、查询与鉴权入口 ----------
 async function handleApi(req, res, url) {
   const p = url.pathname;
 
@@ -766,7 +766,7 @@ async function handleApi(req, res, url) {
   return sendJson(res, 404, { error: 'not found' });
 }
 
-// ---------- MCP (JSON-RPC over SSE) ----------
+// ---------- MCP（基于 SSE 的 JSON-RPC 服务） ----------
 const sseClients = new Set();
 
 function mcpTools() {
