@@ -296,3 +296,19 @@ DSH_MODEL_GATEWAY_KEY_FILE=/app/data/dsh-gateway-key   # 或 DSH_MODEL_GATEWAY_K
 | `POST /api/platform/models/runtime/reset` | 清除模型运行态冷却与计数 |
 | `GET /v1/models`（虚拟 Key） | 只返回已暴露的合并模型 |
 
+### 八、三档自动模式（auto-free / auto-speed / auto-performance）
+
+「模型与路由 → 自动模式」提供三档，可单独开关。调用方把 `model` 写成对应名字即可，平台按规则自动选模型，候选失败会自动换下一个：
+
+| 模型名 | 规则 |
+|---|---|
+| `auto-free` | 免费优先：先选 0 倍率免费模型（`hy4flash-free`、`hy4.1-flash`），再按费率从低到高 |
+| `auto-speed` | 速度优先：首选 `deepseek-v4.1-flash`，再选其他 Flash 模型（费用低的 Flash 优先） |
+| `auto-performance` | 性能优先：按倍率从高到低 |
+
+- 候选只统计已暴露且平台绑定启用的模型（当前目录 50 条）。
+- 关闭某档后该档从 `GET /v1/models` 消失，直接调用返回 `403 auto_mode_disabled`。
+- 候选全部失败返回 `503 auto_mode_exhausted`（`details.attempts` 列出每个候选失败原因，`details.remediation` 给出自救步骤）。
+- 单次最多尝试候选数由 `autoModeMaxAttempts` 控制（默认 8）。
+- 相关接口：`GET /api/platform/auto-modes`；设置项 `autoModesEnabled`、`autoModeFreeEnabled`、`autoModeSpeedEnabled`、`autoModePerformanceEnabled`、`autoModeMaxAttempts`。
+
