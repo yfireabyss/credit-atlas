@@ -216,27 +216,24 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 没有健康上游返回 `503`；Key 缺失或已吊销返回 `401`；模型目录用 `GET /v1/models`。
 
-### 二、把已接入平台的模型拉进中转
+### 二、模型从哪里来：平台原生接入，不依赖外部网关
 
-模型转发和账号池是两条链：账号池里的账号负责积分采集、签到和健康状态；**模型必须登记为上游**才能被 `/v1/*` 转发。两种方式：
+本服务是对外提供模型的中转平台：**使用端主动连本服务的 `/v1/*`**，本服务用账号池里的平台凭据直接向平台官方接口发起请求，并负责账号轮换。这里没有“本机”概念，也不需要把 DSH 部署进容器。
 
-**A. 本机 DSH 模型网关（推荐，最简单的把 Trae / WorkBuddy / MiniMax 模型接进来）**
+**A. 平台原生接入（默认路径）**
 
-- DSH 本体默认在 `127.0.0.1:8326` 暴露 OpenAI 兼容网关（`/v1/models`、`/v1/chat/completions`），其中包含 DSH 已登录平台（Trae / WorkBuddy / MiniMax 等）的模型。
-- t430 上用 `socat` 把 `127.0.0.1:8326` 桥接到容器可达的 `0.0.0.0:18326`（systemd 服务 `dsh-gateway-bridge.service`），并放行容器网桥到宿主 18326。
-- 容器环境需要：
+- **WorkBuddy 直连轮换**：用每个账号自己的 vault 凭据直连 WorkBuddy 官方接口，按「账号轮换逻辑」逐号尝试，失败自动换下一个账号；默认只对 0 倍率免费模型（`hy4flash-free`、`hy4.1-flash`）生效，可在「系统设置 → WorkBuddy 直连模式 → 直连范围」切到「全部模型」。
+- **平台模型目录**：WorkBuddy 25 + Trae 38 条绑定，同名跨平台合并后共 50 条；逐条可配「对外暴露」与「轮换策略」，只有已暴露的模型才出现在 `GET /v1/models`。
+- **三档自动模式**：`auto-free`（免费优先）、`auto-speed`（速度优先）、`auto-performance`（性能优先），候选失败自动换下一个。
+- 客户端把模型名写成合并后的名字（如 `glm-5.3`、`deepseek-v4.1-flash`、`hy4flash-free`）或自动模式名（`auto-*`），配合 `cp_...` 虚拟 Key 调本服务的 `/v1/chat/completions`。
 
-```dotenv
-DSH_MODEL_GATEWAY_URL=http://172.19.0.1:18326
-DSH_MODEL_GATEWAY_KEY_FILE=/app/data/dsh-gateway-key   # 或 DSH_MODEL_GATEWAY_KEY=...
-```
+**B. 外部聚合网关（可选上游，不是必需）**
 
-- 控制台「模型与路由」顶部出现「本机 DSH 模型网关」面板，点「拉取本机网关模型」即可自动发现模型并注册为上游「本机 DSH 模型网关」（幂等，不重复创建）。
-- 拉取成功后，客户端把模型名写为上游模型 ID（如 `trae/deepseek-v4.1-flash` 或 `workbuddy/glm-5.3-flash`），请求发到本服务的 `/v1`。
+如果本来就有外部 OpenAI 兼容网关（部署在别处，地址可达即可），可在容器环境配置 `DSH_MODEL_GATEWAY_URL` 与 `DSH_MODEL_GATEWAY_KEY`（或 `DSH_MODEL_GATEWAY_KEY_FILE`），然后在「模型与路由 → 外部聚合网关（可选）」点「拉取外部网关模型」，它会被登记为一个普通上游。也可以直接「新增上游」填任意 OpenAI 兼容地址与 Key。
 
-**B. 手动新增上游**
+**C. 新增任意上游**
 
-「模型与路由」→「新增上游」，填名称、类型（openai / anthropic / ofm / omniroute）、Base URL、API Key、模型清单；创建后点「连通测试」确认健康并自动拉取模型。
+「模型与路由 → 新增上游」支持 openai / anthropic / ofm / omniroute 等类型，填名称、Base URL、API Key、模型清单；创建后点「连通测试」确认健康并自动拉取模型。
 
 ### 三、账号轮换逻辑设置
 
@@ -269,14 +266,14 @@ DSH_MODEL_GATEWAY_KEY_FILE=/app/data/dsh-gateway-key   # 或 DSH_MODEL_GATEWAY_K
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 拉取本机网关模型提示「未配置」 | 容器缺 `DSH_MODEL_GATEWAY_URL / DSH_MODEL_GATEWAY_KEY`，或 t430 桥接服务未启动 |
+| 「外部聚合网关（可选）」显示未启用 | 正常状态：该项只是可选上游，不配置不影响 WorkBuddy 直连与平台模型目录 |
 | `/v1/models` 返回 503 没有健康上游 | 「模型与路由」里没有启用且健康的上游，先新增或点连通测试 |
 | 账号池看不到新账号 | 先在平台完成登录/设备码授权，再点「添加账号 → 立即同步账号池」 |
 | 请求 401 | 虚拟 Key 不存在或已吊销；重新在「访问密钥」创建并复制完整 `cp_...` |
 
 ### 七、统一平台模型目录（WorkBuddy / Trae 全量）
 
-「模型与路由 → 平台模型目录」收录两个平台的全部模型：WorkBuddy 25 条、Trae 38 条绑定，同 display name 的模型跨平台合并为一条（当前 51 条，其中 13 条合并模型同时绑定 WorkBuddy 与 Trae）。
+「模型与路由 → 平台模型目录」收录两个平台的全部模型：WorkBuddy 25 条、Trae 38 条绑定，同 display name 的模型跨平台合并为一条（当前 50 条，其中 13 条合并模型同时绑定 WorkBuddy 与 Trae）。
 
 - **后台配置暴露**：每条记录有「对外暴露」开关；只有已暴露的模型才出现在 `GET /v1/models` 并允许 `/v1/chat/completions`、`/v1/responses` 调用。页面顶部有「全部暴露」「全部收起」「重置运行态」。
 - **合并模型调用**：客户端只写合并后的模型名（如 `glm-5.3`、`deepseek-v4.1-flash`），本服务按该模型的轮换策略（跟随全局 / 按平台顺序 / 按权重 / 轮询 / 最久未用）在平台绑定间调度。
