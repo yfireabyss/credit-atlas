@@ -791,6 +791,13 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, created);
     }
   }
+  if (p.startsWith('/api/keys/') && p.endsWith('/permanent') && req.method === 'DELETE') {
+    if (!needWrite('keys.delete')) return sendJson(res, 403, { error: '需要 write 权限' });
+    const keyId = p.split('/').slice(-2)[0];
+    const ok = auth.deleteApiKey(keyId);
+    auth.audit({ actor: id.actor, kind: id.kind, action: 'keys.delete', ok, ip: clientIp(req), detail: keyId });
+    return sendJson(res, ok ? 200 : 404, { ok });
+  }
   if (p.startsWith('/api/keys/') && req.method === 'DELETE') {
     if (!needWrite('keys.revoke')) return sendJson(res, 403, { error: '需要 write 权限' });
     const keyId = p.split('/').pop();
