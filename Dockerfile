@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json ./
 COPY lib/ ./lib/
 COPY server.js bench.mjs ./
+COPY lib/checkins.js lib/adapters.js lib/platform.js lib/platform-api.js lib/console.js ./lib/
 
 ENV PORT=3100 \
     DATA_DIR=/app/data \

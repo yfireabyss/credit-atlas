@@ -1,7 +1,30 @@
-# credit-mcp — 积分查询 MCP 服务
+# Credit Atlas — 统一账号、积分与模型网关
 
 Debian 容器化服务：账号级并发采集三平台（WorkBuddy / Trae / MiniMax）积分消耗，
 SQLite WAL 存储，提供 REST API、MCP 协议与带鉴权的移动端自适应 Web 管理界面。
+
+在原有积分看板之上，新增 **Credit Atlas 控制台**：
+
+- 账号池：三平台账号启停、优先级、权重、签到与凭据状态；
+- 签到中心：WorkBuddy / Trae / MiniMax 手动签到与到账核验，自动签到默认关闭；
+- 凭据与设备：稳定派生的每账号设备身份、自定义硬件码、会话轮换、单写入者保护；
+- 模型与路由：OpenAI 兼容上游、OFM / OmniRoute 适配、连通性测试与故障切换；
+- 访问密钥：独立 `cp_...` 虚拟 Key，支持速率限制、token 预算、吊销；
+- OpenAI 网关：`/v1/models`、`/v1/chat/completions`、`/v1/responses`，支持流式转发；
+- 用量审计：请求时延、状态与 token 统计，**不保存 prompt 正文**；
+- 原看板：控制台左下角或 `http://192.168.188.11:3100/?legacy=1`。
+
+管理与转发使用两套凭据：控制台使用账号密码登录；模型网关使用独立虚拟 Key。
+当前仅监听内网与虚拟局域网，**未部署公网访问**。架构与单写入者约束见
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 开发验证
+
+```bash
+npm test
+npm run check
+docker build -t credit-atlas:test .
+```
 
 > **统计口径**：token plan 订阅账号不统计（订阅流量 5 小时轮询，统计 token 意义不大）。
 > 采集器自动读 `has_token_plan` / `subscription_type`，订阅账号跳过。
@@ -15,6 +38,34 @@ SQLite WAL 存储，提供 REST API、MCP 协议与带鉴权的移动端自适�
 | 登录 | 用户名密码 `fireabyss` / 见 `.env` 的 `ADMIN_PASS` |
 | 凭据目录 | `~/.dsh/credentials/`（容器内 `/app/credentials`，可写） |
 | 数据目录 | `~/credit-mcp/data/`（SQLite + users.json + apikeys.json + audit.log） |
+
+### OpenAI 兼容调用
+
+在控制台「访问密钥」创建转发 Key，再在「模型与路由」添加并测试上游：
+
+```bash
+curl http://192.168.188.11:3100/v1/models \
+  -H 'Authorization: Bearer cp_你的虚拟Key'
+
+curl http://192.168.188.11:3100/v1/chat/completions \
+  -H 'Authorization: Bearer cp_你的虚拟Key' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"上游模型ID","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+未配置健康上游时返回 `503`；未带 Key 或 Key 已吊销时返回 `401`。
+
+### 启用自动签到 / 自刷新
+
+先停止 DSH 插件、定时脚本对同账号的相同写入操作，避免重复签到或 refresh token
+相互轮换。自动签到在控制台中开启即表示确认本服务为唯一签到写入者；自动刷新还需：
+
+```dotenv
+ALLOW_SELF_REFRESH=1
+CRED_SYNC_URL=
+```
+
+然后在控制台明确开启。当前生产部署维持只读同步，不自动刷新。
 
 端口绑定只监听 `192.168.1.5:3100` 与 `192.168.188.11:3100`，不监听 `0.0.0.0`，
 因此 `127.0.0.1:3100`、Tailscale `100.91.x:3100` 均拒绝连接。

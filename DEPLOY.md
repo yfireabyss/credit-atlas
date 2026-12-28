@@ -1,10 +1,18 @@
-# 部署到 T430
+# 部署到 T430（宝塔 Docker API）
 
 ## 前提
 
-- T430 是 Debian，已装 Docker + docker compose
-- 能从本机访问 T430（当前本机 SSH 配置里**没有 t430 条目**，需要你确认 IP / 登录方式）
+- T430 已装 Docker + docker compose，本机 SSH 别名为 `t430`
+- 宝塔 API：`https://192.168.188.11:65534`，使用签名 API，不把密码或 token 写入仓库
 - T430 上要有对应凭据文件（Trae / WorkBuddy / MiniMax）
+
+## 当前生产路径
+
+项目与数据保留在 `~/credit-mcp`，凭据保留在 `~/.dsh/credentials`。
+宝塔文件 API 负责发布源码与触发构建，Docker 数据卷继续指向上述目录。
+
+发布前 `npm test && npm run check && docker build -t credit-atlas:test .`。
+发布后用 `/health`、容器健康状态和真实登录回归验收，不以面板“任务完成”替代验收。
 
 ## 1. 传源码到 T430
 
@@ -59,8 +67,7 @@ curl http://<T430-IP>:3100/health
 }
 ```
 
-## 待确认
+## 访问边界
 
-- T430 的 IP 与 SSH 登录方式（本机 `~/.ssh/config` 只有 `7840hs=192.168.188.108`、`ubun-*`，无 `t430`）
-- T430 上是否已有 Docker（若无：`curl -fsSL https://get.docker.com | sh`）
-- 凭据是否允许从本机复制到 T430（涉及 token，注意保管）
+仅 `192.168.188.11:3100` 与 `192.168.1.5:3100`，无公网端口、无公网反向代理。
+如未来开放公网，需另行配置 TLS、独立虚拟 Key、限流和管理面网段限制。

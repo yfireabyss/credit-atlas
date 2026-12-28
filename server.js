@@ -11,9 +11,13 @@ import { URL } from 'node:url';
 import { Store } from './lib/store.js';
 import { collectAll } from './lib/collectors.js';
 import { uiHtml } from './lib/webui.js';
+import { consoleHtml } from './lib/console.js';
+import { PlatformService } from './lib/platform.js';
+import { handlePlatformApi } from './lib/platform-api.js';
+import { checkinAccount } from './lib/checkins.js';
 import * as auth from './lib/auth.js';
 import * as creds from './lib/credentials.js';
-import { refreshAllCredentials, prepareCredentials } from './lib/refresh.js';
+import { refreshAllCredentials, prepareCredentials, syncCredentialsFromHost } from './lib/refresh.js';
 import * as coeffs from './lib/coefficients.js';
 
 // ---------- 计费 session → 主机·会话名 映射 ----------
@@ -113,6 +117,15 @@ fs.mkdirSync(DATA, { recursive: true });
 auth.seedUser(ADMIN_USER, ADMIN_PASS);
 
 const store = new Store(path.join(DATA, 'usage.sqlite'));
+const platform = new PlatformService({
+  dataDir: DATA,
+  credDir: CRED_DIR,
+  credentials: creds,
+  refreshAllCredentials,
+  syncCredentialsFromHost,
+  checkinHandler: checkinAccount,
+  audit: (event) => auth.audit({ actor: 'platform', kind: 'platform', action: event.action, ok: event.ok, detail: event.detail }),
+}).start();
 
 // 平台效率系数（由 analyze_efficiency.py 从真实 session 日志 + 账单生成）。
 // 每次 dashboard 请求时读取，避免改系数后要重启容器。
@@ -288,6 +301,17 @@ async function handleApi(req, res, url) {
       detail: 'scope 不足' });
     return false;
   };
+
+  if (p.startsWith('/api/platform/')) {
+    const handled = await handlePlatformApi({
+      req, res, url, platform,
+      body: () => readBody(req),
+      canWrite: () => needWrite(p),
+      actor: id.actor,
+      audit: Object.assign((action, detail, ok = true) => auth.audit({ actor: id.actor, kind: id.kind, action, detail, ok, ip: clientIp(req) }), { read: auth.readAudit }),
+    });
+    if (handled) return;
+  }
 
   if (p === '/api/query') {
     const g = url.searchParams;
@@ -897,6 +921,7 @@ async function handleMcp(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
+    if (url.pathname.startsWith('/v1/')) return await platform.handleRelay(req, res, null, url.pathname + url.search);
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     if (url.pathname.startsWith('/mcp/')) return await handleMcp(req, res, url);
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -906,9 +931,9 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
         'Pragma': 'no-cache',
       });
-      return res.end(uiHtml());
+      return res.end(url.searchParams.get('legacy') === '1' ? uiHtml() : consoleHtml({ adminUser: ADMIN_USER }));
     }
-    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, lastPoll, errors: lastErrors.length });
+    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, lastPoll, errors: lastErrors.length, platform: platform.getStats() });
     sendJson(res, 404, { error: 'not found' });
   } catch (e) {
     console.error(e);

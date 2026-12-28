@@ -7,6 +7,8 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node server.js",
+    "test": "node --test lib/platform.test.js lib/console.test.js",
+    "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js",
     "bench": "node bench.mjs"
   }
 }

@@ -1,0 +1,10 @@
+.git
+.env
+.tmp
+data
+node_modules
+*.log
+*.sqlite
+*.sqlite-*
+*.png
+*.bak*
