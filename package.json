@@ -4,11 +4,13 @@
   "description": "积分查询 MCP 服务：三平台并发采集、SQLite 存储、按维度查询、Web 管理界面",
   "type": "module",
   "main": "server.js",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test lib/platform.test.js lib/console.test.js",
-    "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js",
+    "test": "node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js",
+    "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js",
     "bench": "node bench.mjs"
   }
 }

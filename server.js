@@ -672,7 +672,10 @@ async function handleApi(req, res, url) {
       rates: wRates,
     };
 
-    const expiring = store.expiring(7);
+    // 「即将到期」口径与明细表一致：统计 7 天内到期、且仍有剩余额度的积分包（按包计数与合计），
+    // 不按账号的 nearest_expiry_ms 计数（后者会被已用光的包/无额度上限的包误触发）。
+    const expiring = store.expiringLots(7);
+    const expiringSoonAmount = Math.round(expiring.reduce((a, b) => a + (Number(b.amount) || 0), 0) * 100) / 100;
     return sendJson(res, 200, {
       date: today,
       total: Math.round(total * 100) / 100,
@@ -690,6 +693,8 @@ async function handleApi(req, res, url) {
       balanceTotal: Math.round(balanceTotal * 100) / 100,
       accountCount: balances.length,
       expiringSoon: expiring.length,
+      expiringSoonAmount,
+      expiringSoonLots: expiring,
       lastPoll,
     });
   }
