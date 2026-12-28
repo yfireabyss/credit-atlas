@@ -17,7 +17,7 @@ import { handlePlatformApi } from './lib/platform-api.js';
 import { checkinAccount } from './lib/checkins.js';
 import * as auth from './lib/auth.js';
 import * as creds from './lib/credentials.js';
-import { refreshAllCredentials, prepareCredentials, syncCredentialsFromHost } from './lib/refresh.js';
+import { refreshAllCredentials, prepareCredentials } from './lib/refresh.js';
 import * as coeffs from './lib/coefficients.js';
 
 // ---------- 计费 session → 主机·会话名 映射 ----------
@@ -117,7 +117,6 @@ const platform = new PlatformService({
   credDir: CRED_DIR,
   credentials: creds,
   refreshAllCredentials,
-  syncCredentialsFromHost,
   checkinHandler: checkinAccount,
   audit: (event) => auth.audit({ actor: 'platform', kind: 'platform', action: event.action, ok: event.ok, detail: event.detail }),
 }).start();
@@ -173,22 +172,11 @@ async function pollOnce() {
   const rows = [], balances = [], expireLots = [], grantedLots = [];
   let refreshReport = null;
   try {
-    // 采集前准备凭据。
-    // 2026-12-09 方案 D：默认「从本机只读同步」，绝不自行刷新——
-    // Trae 的 refreshToken 一次性轮换，两处各自刷新会互相踢。
-    // 只有显式设置 ALLOW_SELF_REFRESH=1 时才保留旧的自行刷新行为。
+    // 采集前刷新临近过期的凭据（本服务自行刷新并原子写回，不再依赖任何外部同步方）。
     try {
       refreshReport = await prepareCredentials();
-      if (refreshReport.mode === 'synced') {
-        const okN = refreshReport.results.filter(r => r.ok).length;
-        console.log(`[sync] 从本机同步 ${okN}/${refreshReport.results.length} 个平台`);
-      } else if (refreshReport.mode === 'self-refresh') {
-        const n = refreshReport.results.length;
-        const okN = refreshReport.results.filter(r => r.ok).length;
-        console.log(`[refresh] 自刷新 ${okN}/${n} 成功，${refreshReport.elapsedMs}ms`);
-      } else {
-        console.log(`[creds] ${refreshReport.mode}：${refreshReport.note || ''}`);
-      }
+      const okN = refreshReport.results.filter(r => r.ok).length;
+      console.log(`[refresh] 凭据续期 ${okN}/${refreshReport.results.length} 成功，${refreshReport.elapsedMs}ms`);
     } catch (e) {
       console.error('[creds] 准备失败', String(e).slice(0, 120));
     }
@@ -720,6 +708,34 @@ async function handleApi(req, res, url) {
     auth.audit({ actor: id.actor, kind: id.kind, action: 'credentials.verify', ok: r.ok, ip: clientIp(req),
       detail: `${body.platform}` });
     return sendJson(res, 200, r);
+  }
+  // 手动添加账号 / 删除账号 / 立即续期（控制台账号管理；不依赖外部同步）
+  if (p === '/api/platform/accounts/import' && req.method === 'POST') {
+    if (!needWrite('accounts.import')) return sendJson(res, 403, { error: '需要 write 权限' });
+    const body = await readBody(req);
+    try {
+      const r = await platform.importAccount(body || {});
+      auth.audit({ actor: id.actor, kind: id.kind, action: 'account.import', ok: !!r.ok, ip: clientIp(req), detail: `${body?.platform || ''}:${body?.account || ''}` });
+      return sendJson(res, r.ok ? 200 : 400, r);
+    } catch (e) { return sendJson(res, 400, { ok: false, error: String(e.message || e).slice(0, 200) }); }
+  }
+  if (p.startsWith('/api/platform/accounts/') && p.endsWith('/renew') && req.method === 'POST') {
+    if (!needWrite('accounts.renew')) return sendJson(res, 403, { error: '需要 write 权限' });
+    const accountKey = decodeURIComponent(p.split('/').slice(-2)[0]);
+    try {
+      const r = await platform.refreshAccount(accountKey);
+      auth.audit({ actor: id.actor, kind: id.kind, action: 'account.renew', ok: r.ok !== false, ip: clientIp(req), detail: accountKey });
+      return sendJson(res, r.ok === false ? 409 : 200, r);
+    } catch (e) { return sendJson(res, 400, { ok: false, error: String(e.message || e).slice(0, 200) }); }
+  }
+  if (p.startsWith('/api/platform/accounts/') && req.method === 'DELETE') {
+    if (!needWrite('accounts.delete')) return sendJson(res, 403, { error: '需要 write 权限' });
+    const accountKey = decodeURIComponent(p.split('/').pop());
+    try {
+      const r = await platform.deleteAccount(accountKey);
+      auth.audit({ actor: id.actor, kind: id.kind, action: 'account.delete', ok: !!r.ok, ip: clientIp(req), detail: accountKey });
+      return sendJson(res, r.ok ? 200 : 404, r);
+    } catch (e) { return sendJson(res, 400, { ok: false, error: String(e.message || e).slice(0, 200) }); }
   }
   if (p === '/api/credentials/update' && req.method === 'POST') {
     if (!needWrite('credentials.update')) return sendJson(res, 403, { error: '需要 write 权限' });

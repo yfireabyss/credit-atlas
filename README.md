@@ -8,9 +8,9 @@ SQLite WAL 存储，提供 REST API、MCP 协议与带鉴权的移动端自适�
 - 账号池：三平台账号启停、优先级、权重、签到与凭据状态；
 - 签到中心：WorkBuddy / Trae 手动签到与到账核验，自动签到默认关闭；
 - 凭据与设备：稳定派生的每账号设备身份、自定义硬件码、会话轮换、单写入者保护；
-- 模型与路由：OpenAI 兼容上游、OFM / OmniRoute 适配、连通性测试与故障切换；
+- 模型与路由：OpenAI 与 Anthropic 双格式网关、上游适配、连通性测试与故障切换；固定供应商名称 **Credit Atlas**；
 - 访问密钥：独立 `cp_...` 虚拟 Key，支持速率限制、token 预算、吊销；
-- OpenAI 网关：`/v1/models`、`/v1/chat/completions`、`/v1/responses`，支持流式转发；
+- 模型网关：OpenAI 格式 `/v1/models`、`/v1/chat/completions`、`/v1/responses`，Anthropic 格式 `/v1/messages`、`/v1/messages/count_tokens`，支持流式转发与一键复制接入参数；
 - 用量审计：请求时延、状态与 token 统计，**不保存 prompt 正文**；
 - 原看板：控制台左下角或 `http://192.168.188.11:3100/?legacy=1`。
 
@@ -55,17 +55,11 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 未配置健康上游时返回 `503`；未带 Key 或 Key 已吊销时返回 `401`。
 
-### 启用自动签到 / 自刷新
+### 启用自动签到 / 自动续期
 
-先停止 DSH 插件、定时脚本对同账号的相同写入操作，避免重复签到或 refresh token
-相互轮换。自动签到在控制台中开启即表示确认本服务为唯一签到写入者；自动刷新还需：
-
-```dotenv
-ALLOW_SELF_REFRESH=1
-CRED_SYNC_URL=
-```
-
-然后在控制台明确开启。当前生产部署维持只读同步，不自动刷新。
+在控制台「系统设置 → 自动化任务」中勾选启用即表示确认本服务为唯一签到 / 续期写入者。
+凭据续期由本服务直接调用平台刷新接口并原子写回凭据目录，不再依赖任何外部主机同步。
+账号管理页支持手动「添加账号」「续期」「删除」；凭据只在服务端保存，界面不回显明文。
 
 端口绑定只监听 `192.168.1.5:3100` 与 `192.168.188.11:3100`，不监听 `0.0.0.0`，
 因此 `127.0.0.1:3100`、Tailscale `100.91.x:3100` 均拒绝连接。
@@ -164,7 +158,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   -d '{"platform":"WorkBuddy","account":"152****3762","accessToken":"<新 token>"}'
 ```
 
-平台支持：`WorkBuddy`（按 account/accountId）、`Trae`（按 account/accountId，会同步同账号的旧条目）。
+平台支持：`WorkBuddy`（按 account/accountId）、`Trae`（按 account/accountId，同账号旧条目一并更新）。
 
 > 实现注意：凭据必须以**目录**方式挂载。单个文件 bind mount 不支持 `rename`，
 > 原子写入会报 `EBUSY`。容器以宿主 uid 运行（`PUID/PGID`），保证写出的文件属主不变。
@@ -194,7 +188,7 @@ PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 
 ## 使用手册（控制台内也有同名帮助页）
 
-### 一、接入自己的使用端（OpenAI 兼容）
+### 一、接入自己的使用端（OpenAI / Anthropic 双格式）
 
 1. 浏览器打开 `http://192.168.188.11:3100/`，用管理员账号登录。
 2. 「访问密钥」→「创建密钥」，得到只显示一次的 `cp_...` 虚拟 Key。
@@ -202,15 +196,24 @@ PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 
 | 项 | 值 |
 |---|---|
-| Base URL | `http://192.168.188.11:3100/v1` |
-| API Key | `cp_...` 虚拟 Key |
-| Model | 上游模型 ID，例如 `workbuddy/deepseek-v4.1-flash` |
+| 供应商名称 | **Credit Atlas**（固定，模型列表 owned_by 一致） |
+| Base URL（OpenAI） | `http://192.168.188.11:3100/v1` |
+| Base URL（Anthropic） | `http://192.168.188.11:3100`（接口 `/v1/messages`） |
+| API Key | `cp_...` 虚拟 Key（OpenAI 用 `Authorization: Bearer`；Anthropic 可用 `x-api-key` 或 Bearer） |
+| Model | 模型名，例如 `deepseek-v4.1-flash`，或自动模式 `auto-free` |
 
 ```bash
 curl http://192.168.188.11:3100/v1/chat/completions \
   -H 'Authorization: Bearer cp_你的虚拟Key' \
   -H 'Content-Type: application/json' \
-  -d '{"model":"上游模型ID","messages":[{"role":"user","content":"你好"}],"stream":true}'
+  -d '{"model":"上游模型ID","messages":[{"role":"user","content":"适合"}],"stream":true}'
+
+# Anthropic 格式
+curl http://192.168.188.11:3100/v1/messages \
+  -H 'x-api-key: cp_你的虚拟Key' \
+  -H 'anthropic-version: 2023-06-01' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"上游模型ID","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}'
 ```
 
 没有健康上游返回 `503`；Key 缺失或已吊销返回 `401`；模型目录用 `GET /v1/models`。
@@ -247,14 +250,19 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 轮换状态按账号记录成功/失败次数、最近使用时间与冷却截止时间，随 `data/platform.json` 持久化；页面提供「查看当前轮换状态」与「重置全部冷却」。账号级优先级与权重仍在「账号池 → 编辑账号」设置。
 
-### 四、账号接入与凭据同步
+### 四、账号管理（手动添加 / 续期 / 删除）
 
-账号来自凭据目录，不在网页里填账号密码：
+账号不再依赖任何外部同步服务，直接在控制台管理：
 
-- **WorkBuddy / Trae**：登录桌面 App（或插件登录）后，本机凭据变化由 `cred_hub_watch` 自动推送到 t430 中转库并分发到挂载目录；控制台点「立即同步账号池」立即重扫。
-- 手动刷新：`POST /api/platform/credentials/sync`。
+- **添加账号**：「账号与轮换」或「凭据与设备」→「添加账号」，选择平台（WorkBuddy / Trae），填写账号名与 accessToken（可选 refreshToken、UID、到期时间）后即时写入本服务凭据目录并进入账号池。
+- **续期**：账号行内点「续期」（或「凭据与设备」→「续期」），服务端立即向平台刷新接口换取新凭据并原子写回；已启用自动续期时定时器也会在到期前自动续期。
+- **删除账号**：账号行内点「删除」，凭据会从本服务凭据目录移除。
+- **批量续期**：`POST /api/platform/accounts/renew`（或对单个账号 `POST /api/platform/accounts/:id/renew`）。
 
 ### 五、MCP / API 接入
+
+- 固定供应商名称：**Credit Atlas**；模型列表与网关文档统一使用该名称。
+- Anthropic Messages 兼容：`POST /v1/messages`、`POST /v1/messages/count_tokens`；Base URL 填服务根地址，支持 `x-api-key: cp_...` 或 `Authorization: Bearer cp_...`，模型与自动模式复用同一套目录。
 
 - MCP API Key 在「访问密钥 → MCP 客户端 API Key」创建（read / read,write），用于 `/mcp/*` 与 `/api/*`。
 - MCP SSE：`GET http://192.168.188.11:3100/mcp/sse?key=你的API_KEY`，消息 `POST /mcp/message`。
@@ -266,7 +274,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 |---|---|
 | 「外部聚合网关（可选）」显示未启用 | 正常状态：该项只是可选上游，不配置不影响 WorkBuddy 直连与平台模型目录 |
 | `/v1/models` 返回 503 没有健康上游 | 「模型与路由」里没有启用且健康的上游，先新增或点连通测试 |
-| 账号池看不到新账号 | 先在平台完成登录/设备码授权，再点「添加账号 → 立即同步账号池」 |
+| 账号池看不到新账号 | 在「账号与轮换」点「添加账号」手动导入 accessToken（无需同步）；已有账号可点「续期」 |
 | 请求 401 | 虚拟 Key 不存在或已吊销；重新在「访问密钥」创建并复制完整 `cp_...` |
 
 ### 七、统一平台模型目录（WorkBuddy / Trae 全量）
