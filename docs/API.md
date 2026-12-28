@@ -55,7 +55,11 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/platform/accounts` | 账号列表（从本服务凭据目录重载，不进行外部同步） |
-| `POST /api/platform/accounts/import` | 手动导入账号（WorkBuddy / Trae），写入凭据目录并进入账号池 |
+| `POST /api/platform/account-login/start` | 生成授权链接（体 `{platform:"WorkBuddy"|"Trae", region?:"cn"|"global"}`），返回 `loginId`、`authUrl`、`expiresInSec` |
+| `GET /api/platform/account-login/:loginId` | 查询授权会话状态（不含令牌明文） |
+| `POST /api/platform/account-login/:loginId/poll` | 检查并完成授权：WorkBuddy 自动轮询换取令牌；Trae 需传 `{code:"授权页显示的授权码"}`。成功后自动写入账号池并返回 `{state:"done",account}` |
+| `POST /api/platform/account-login/:loginId/cancel` | 取消授权会话 |
+| `POST /api/platform/accounts/import` | 手动导入账号（备用方式）：传 platform、account、accessToken（可选 refreshToken、accountId、expiresAtMs、host、domain） |
 | `POST /api/platform/accounts/:id/renew` | 立即续期该账号凭据；无 refreshToken 返回 `409` 与明确原因 |
 | `DELETE /api/platform/accounts/:id` | 删除账号并移除凭据文件 |
 | `PATCH /api/platform/accounts/:id` | 修改启停、优先级、权重、指定上游、是否允许自动签到 |

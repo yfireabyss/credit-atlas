@@ -9,8 +9,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js",
-    "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js",
+    "test": "node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js",
+    "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js",
     "bench": "node bench.mjs"
   }
 }
