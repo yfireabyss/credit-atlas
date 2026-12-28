@@ -181,6 +181,22 @@ curl http://192.168.188.11:3100/v1/chat/completions \
   -d '{"model":"auto-free","messages":[{"role":"user","content":"你好"}],"stream":true}'
 ```
 
+### 4.1a 模型标签与思考等级
+
+`GET /v1/models` 的每条模型除基础字段外还会返回：
+
+- `name` / `display_name`：模型展示名，自动附带当前生效的促销标签后缀（如 `Hy4.1 flash · 限时免费`、`DeepSeek-V4.1-Flash · 夜间折扣`、`GLM-5.4 · 订阅优先`；0 倍率显示 `· 免费`）；`base_name` 为不带后缀的原名。
+- `badges`：当前生效的标签数组，元素含 `id`、`label`（如 限时免费 / 限时折扣 / 夜间折扣 / 订阅优先 / 免费）、`kind`、`source`（promotion/tier/rate）、`running`、可选 `discount_multiplier` 与 `text`。
+- `promotion`：当前主标签（优先级最高者）；`discount_multiplier`：当前生效的折后倍率（仅正在进行的促销才给，常驻标签不给）。
+- `reasoning`：模型声明的思考能力 `{supported:true,efforts:[{id,label}],default_effort,allow_off}`；不支持思考的模型不返回该字段。`reasoning_effort` 为同内容的精简别名（efforts 为 id 数组）。
+- 标签与思考能力随「模型与路由 → 刷新实时费率」从 WorkBuddy `/v3/config` 的 `modelPromotions` / `modelTiers` / `models[].reasoning` 写入目录，按当前时刻解析（限时活动过期自动消失、夜间折扣仅夜间给折扣倍率）。
+
+思考等级（推理强度）设置：
+
+- OpenAI 格式：请求体 `reasoning_effort`（可选 `low` / `medium` / `high` / `xhigh` / `max`；`off`/`none` 表示关闭思考）。
+- Anthropic 格式：`thinking:{type:"enabled",budget_tokens:N}` 或 `thinking:{type:"disabled"}`，转换层按预算映射到档位。
+- 服务端按模型声明校验：请求了不支持的档位返回 `400 invalid_reasoning_effort`（`error.details.supported_efforts` 列出可用档位）；模型不允许关闭思考时，请求 `off` 会被忽略并沿用模型默认档。
+
 ### 4.1b 独立联网搜索（WorkBuddy 搜索接口，不耗模型 token）
 
 - `POST /v1/search`（兼容 `GET /v1/search`、`POST /v1/web_search`、`/search`）
