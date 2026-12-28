@@ -79,7 +79,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 ### 自动化任务与续期
 
-- 自动签到与自动续期开关及间隔在「账号管理 → 自动管理」管理（`checkinEnabled` / `refreshEnabled` / `checkinIntervalMs` / `refreshIntervalMs`，需勾选唯一写入者确认后保存）。启用自动任务前请确认本服务为唯一签到 / 续期写入者。
+- 自动签到与自动续期默认开启（`checkinEnabled=true` / `refreshEnabled=true`，唯一写入者默认确认），由本服务统一管理号池账号：自动签到按北京时间每日每账号签到一次（已成功当天不再重复请求；失败账号按 `checkinIntervalMs` 重试间隔，默认 1 小时）、启动后即补签一次；自动续期按 `refreshIntervalMs`（默认 5 分钟）刷新临近过期或可续期凭据。可在「账号管理 → 自动管理」调整或关闭。
 - 账号轮换规则（策略 / 冷却 / 阈值 / 启用）在「轮换策略」页管理（`PATCH /api/platform/account-rotation`），与自动任务开关分开。
 - 凭据续期由本服务直接调用平台刷新接口并原子写回凭据目录，不依赖任何外部同步。
 - 账号在「账号管理」页手动「添加账号」「续期」「删除」；凭据只在服务端保存，界面不回显明文。
