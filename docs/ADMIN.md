@@ -89,6 +89,7 @@
 - 服务地址：`publicBaseUrl`（生成接入地址、适配器示例用）与允许的跨域来源 `allowedOrigins`。
 - 数据采集与运维：立即采集一次；查看/新建 MCP 客户端 API Key。
 - **签到区块**：账号管理页「签到」区块含「今日获取积分」卡片（按北京时间统计今日成功领取积分，按账号去重不重复累计）、自动签到总开关（默认开启，仅对已允许自动签到的账号执行，可随时关闭）与每账号独立的「自动签到」开关（默认开启，可在账号级开关或账号管理「编辑账号」弹窗中单独关闭）。
+- **账号-模型级可用性与冻结**：「模型与路由」页新增「账号-模型可用性」面板，按「账号-模型」粒度列出可调用与暂时冻结（含冻结原因与恢复时间）。冻结只影响该账号的该模型，同账号其它模型仍可用；账号积分/额度耗尽时该账号的非免费模型（倍率>0）全部冻结、免费模型（倍率=0）保留，Trae 无免费模型则全部冻结。后台每 10 分钟做一次无 token 消耗巡检（只读平台目录/配额接口 `probeAccountModels`），到达恢复时间且复检可用后自动解冻恢复；也可在面板点「立即检测账号-模型」。相关接口：`GET /api/platform/account-models`、`POST /api/platform/accounts/model-probe`、`GET /api/platform/account-model-freezes`、`POST /api/platform/account-model-freezes/{freeze,unfreeze,unfreeze-account}`。
 - **可用性检测**：顶部「一键检测全部账号」并发（4）调用平台只读接口（WorkBuddy `checkin-activity-status`、Trae `pay/query_user_usage_group_by_session`），回写账号状态与最近检测时间/错误原因；行内「检测」为单账号检测。
 - **Trae 账号显示手机号**：`phone-map.json` 提供账号 ID→手机号的映射时，「账号管理」「签到」「凭证与设备」「轮换运行态」以及签到历史统一以手机号显示 Trae 账号（WorkBuddy 仍显示原账号名）；未映射的 Trae 账号回退原名称，搜索框支持按手机号搜索。
 - **重新授权**：行内「重新授权」为当前账号重新发起平台授权登录（WorkBuddy 授权链接 / Trae PKCE 授权码），授权成功后覆盖原凭据并刷新到期时间。
