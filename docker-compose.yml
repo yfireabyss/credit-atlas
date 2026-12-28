@@ -20,6 +20,11 @@ services:
       ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
+      MYSQL_USER: ${MYSQL_USER:-credit}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
       TRAE_POOL: /app/credentials/.trae-auth.cn.json
       WB_VAULT: /app/credentials/workbuddy-vault/cn
       CRED_DIR: /app/credentials
@@ -34,9 +39,23 @@ services:
       # 容器以 root 运行以便可写挂载的凭据文件；如需降权可设 PUID/PGID
       PUID: ${PUID:-0}
       PGID: ${PGID:-0}
+    depends_on:
+      - mysql
     volumes:
       - ./data:/app/data
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
       - ${CRED_HOST_DIR:-/home/fireabyss/.dsh/credentials}:/app/credentials
+  mysql:
+    image: mysql:8.4.4
+    container_name: credit-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
+      MYSQL_USER: ${MYSQL_USER:-credit}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - /home/fireabyss/credit-mcp/mysql-data:/var/lib/mysql

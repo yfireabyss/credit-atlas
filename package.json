@@ -12,5 +12,8 @@
     "test": "node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js",
     "check": "node --check server.js && node --test lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js",
     "bench": "node bench.mjs"
+  },
+  "dependencies": {
+    "mysql2": "^3.11.0"
   }
 }

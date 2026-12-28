@@ -13,6 +13,7 @@ import { collectAll } from './lib/collectors.js';
 import { uiHtml } from './lib/webui.js';
 import { consoleHtml } from './lib/console.js';
 import { PlatformService } from './lib/platform.js';
+import { initMysqlStore, mysqlConfigured } from './lib/mysql-store.js';
 import { handlePlatformApi } from './lib/platform-api.js';
 import { checkinAccount } from './lib/checkins.js';
 import * as auth from './lib/auth.js';
@@ -109,6 +110,9 @@ const DAYS = Number(process.env.DAYS || 30);
 const CRED_DIR = process.env.CRED_DIR || '/app/credentials';
 
 fs.mkdirSync(DATA, { recursive: true });
+if (mysqlConfigured()) {
+  await initMysqlStore({ dataDir: DATA, credDir: CRED_DIR });
+}
 auth.seedUser(ADMIN_USER, ADMIN_PASS);
 
 const store = new Store(path.join(DATA, 'usage.sqlite'));
