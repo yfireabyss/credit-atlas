@@ -309,3 +309,12 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - 单次最多尝试候选数由 `autoModeMaxAttempts` 控制（默认 8）。
 - 相关接口：`GET /api/platform/auto-modes`；设置项 `autoModesEnabled`、`autoModeFreeEnabled`、`autoModeSpeedEnabled`、`autoModePerformanceEnabled`、`autoModeMaxAttempts`。
 
+### 九、客户端自动发现模型（一键拉取模型列表）
+
+使用端不用手敲模型名。本服务实现标准 OpenAI 模型列表接口，客户端填好 Base URL 与 API Key 后点「获取模型 / 刷新模型列表」即可：
+
+- `GET /v1/models`（兼容 `/models` 别名）：返回当前已暴露的全部模型 + 启用中的 `auto-*` 自动模式（当前共 53 条）。
+- 每条带 `id`、`name`、`platforms`、`available`，普通模型额外带 `context_length`、`max_output_tokens`、`credit_multiplier`，自动模式带 `auto: true`、`autoMode`。
+- 支持 CORS 预检（`OPTIONS` 返回 204，带 `Access-Control-Allow-Origin`），浏览器类客户端可直接请求。
+- 鉴权：`Authorization: Bearer cp_...`；未带或错误返回 `401 invalid_key`。
+
