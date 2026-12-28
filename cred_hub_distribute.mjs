@@ -53,14 +53,30 @@ function stripRefresh(value) {
   }
 }
 
+/**
+ * 凭据下发策略：
+ *  - t430-board（本机看板容器挂载的 ~/.dsh/credentials）：保留 refreshToken，
+ *    由看板服务自行续期（账号管理页「续期」与自动续期都需要 refreshToken）。
+ *  - Trae 凭据在 t430-board 上也保留，Trae 刷新会轮换 refreshToken，因此看板是 Trae 的刷新方；
+ *    为避免与其它从机冲突，其它目标（t430-dsh / office / 10600 / dsh-docker）仍剥离 refreshToken。
+ *  - WorkBuddy vault 仅 t430-board 保留 refreshToken（WorkBuddy 刷新不轮换或由看板独占刷新）。
+ */
+const KEEP_REFRESH_TARGETS = new Set(['t430-board']);
 const entries = [];
 for (const rel of files) {
   try {
     const raw = fs.readFileSync(path.join(HUB, rel));
     const doc = JSON.parse(raw.toString('utf8'));
-    stripRefresh(doc);
-    const buf = Buffer.from(JSON.stringify(doc, null, 2) + '\n', 'utf8');
-    entries.push({ rel, sha: crypto.createHash('sha256').update(buf).digest('hex'), buf });
+    const stripped = structuredClone(doc);
+    stripRefresh(stripped);
+    const keepDoc = structuredClone(doc);
+    entries.push({
+      rel,
+      sha: crypto.createHash('sha256').update(Buffer.from(JSON.stringify(stripped, null, 2) + '\n', 'utf8')).digest('hex'),
+      buf: Buffer.from(JSON.stringify(stripped, null, 2) + '\n', 'utf8'),
+      keepBuf: Buffer.from(JSON.stringify(keepDoc, null, 2) + '\n', 'utf8'),
+      keepSha: crypto.createHash('sha256').update(Buffer.from(JSON.stringify(keepDoc, null, 2) + '\n', 'utf8')).digest('hex'),
+    });
   } catch {}
 }
 
@@ -92,9 +108,10 @@ const sshExec = (host, cmd, input) => {
 let totalPushed = 0;
 
 for (const target of TARGETS) {
+  const keep = KEEP_REFRESH_TARGETS.has(target.name);
   const list = entries
     .filter((e) => !target.only || target.only.includes(e.rel))
-    .map((e) => ({ rel: e.rel, dst: targetPath(target.base, e.rel), sha: e.sha, buf: e.buf }))
+    .map((e) => ({ rel: e.rel, dst: targetPath(target.base, e.rel), sha: keep ? e.keepSha : e.sha, buf: keep ? e.keepBuf : e.buf }))
     .filter((e) => e.dst);
 
   if (list.length === 0) continue;

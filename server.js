@@ -351,7 +351,46 @@ async function handleApi(req, res, url) {
       const r = platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests WHERE owner = ?").get(owner) || {};
       usage = { requests: Number(r.requests) || 0, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0 };
     } catch { /* ignore */ }
-    return sendJson(res, 200, { user: me, usage, authSettings: auth.getAuthSettings() });
+    // 该用户的网关虚拟密钥（不含明文与哈希）与最近请求
+    let keys = [];
+    try { keys = platform.listVirtualKeys().filter(k => k.owner === owner); } catch { /* ignore */ }
+    let recent = [];
+    try {
+      const r = platform.db.prepare(`SELECT id, provider, model, status, latency_ms AS latencyMs, input_tokens AS inputTokens, output_tokens AS outputTokens, created_at AS createdAt FROM requests WHERE owner = ? ORDER BY id DESC LIMIT 20`).all(owner);
+      recent = r || [];
+    } catch { /* ignore */ }
+    return sendJson(res, 200, { user: me, usage, keys, recent, authSettings: auth.getAuthSettings() });
+  }
+
+  // 普通用户自建网关密钥（仅 relay、绑定自己 owner；管理员代建走 /api/platform/virtual-keys）
+  if (p === '/api/me/keys' && req.method === 'POST') {
+    if (!needWrite('me.keys.create')) return sendJson(res, 403, { error: '需要 write 权限' });
+    const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
+    const u = auth.getUser(owner);
+    if (!u || u.disabled) return sendJson(res, 403, { error: '用户不存在或已被禁用' });
+    if (u.role !== 'admin' && (Number(u.credits) || 0) <= 0) return sendJson(res, 402, { error: '积分余额为 0，暂时无法创建新的调用密钥；请联系管理员充值' });
+    const mine = platform.listVirtualKeys().filter(k => k.owner === owner);
+    if (mine.length >= 10) return sendJson(res, 400, { error: '每个用户最多创建 10 把密钥，请先删除不用的密钥' });
+    const body = await readBody(req);
+    const created = platform.createVirtualKey({ name: String(body.name || 'my-key').slice(0, 60), scopes: ['relay'], rateLimit: Number(body.rateLimit || 0) || 0, budgetTokens: Number(body.budgetTokens || 0) || 0, owner });
+    auth.audit({ actor: id.actor, kind: id.kind, action: 'me.keys.create', ok: true, ip: clientIp(req), detail: created.id });
+    return sendJson(res, 200, created);
+  }
+  if (p === '/api/me/keys' && req.method === 'GET') {
+    const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
+    return sendJson(res, 200, { data: platform.listVirtualKeys().filter(k => k.owner === owner) });
+  }
+
+  let meKeyMatch = p.match(/^\/api\/me\/keys\/([^/]+)(?:\/(restore|permanent))?$/);
+  if (meKeyMatch) {
+    const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
+    const keyId = decodeURIComponent(meKeyMatch[1]);
+    const k = platform.listVirtualKeys().find(x => x.id === keyId);
+    if (!k || k.owner !== owner) return sendJson(res, 404, { error: '密钥不存在' });
+    if (!needWrite('me.keys')) return sendJson(res, 403, { error: '需要 write 权限' });
+    if (meKeyMatch[2] === 'restore') { platform.restoreVirtualKey(keyId); return sendJson(res, 200, { ok: true }); }
+    if (meKeyMatch[2] === 'permanent') { platform.deleteVirtualKey(keyId); return sendJson(res, 200, { ok: true }); }
+    if (req.method === 'DELETE') { platform.revokeVirtualKey(keyId); return sendJson(res, 200, { ok: true }); }
   }
 
   // 用户管理（仅管理员）
