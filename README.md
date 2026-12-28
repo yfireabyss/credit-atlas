@@ -273,3 +273,26 @@ DSH_MODEL_GATEWAY_KEY_FILE=/app/data/dsh-gateway-key   # 或 DSH_MODEL_GATEWAY_K
 | `/v1/models` 返回 503 没有健康上游 | 「模型与路由」里没有启用且健康的上游，先新增或点连通测试 |
 | 账号池看不到新账号 | 先在平台完成登录/设备码授权，再点「添加账号 → 立即同步账号池」 |
 | 请求 401 | 虚拟 Key 不存在或已吊销；重新在「访问密钥」创建并复制完整 `cp_...` |
+
+### 七、统一平台模型目录（WorkBuddy / Trae 全量）
+
+「模型与路由 → 平台模型目录」收录两个平台的全部模型：WorkBuddy 25 条、Trae 38 条绑定，同 display name 的模型跨平台合并为一条（当前 51 条，其中 13 条合并模型同时绑定 WorkBuddy 与 Trae）。
+
+- **后台配置暴露**：每条记录有「对外暴露」开关；只有已暴露的模型才出现在 `GET /v1/models` 并允许 `/v1/chat/completions`、`/v1/responses` 调用。页面顶部有「全部暴露」「全部收起」「重置运行态」。
+- **合并模型调用**：客户端只写合并后的模型名（如 `glm-5.3`、`deepseek-v4.1-flash`），本服务按该模型的轮换策略（跟随全局 / 按平台顺序 / 按权重 / 轮询 / 最久未用）在平台绑定间调度。
+- **账号轮换**：选定平台后按「系统设置 → 账号轮换逻辑」挑选账号（优先级/权重/轮询/最久未用），遇到 429、超时、5xx、鉴权失败等账号级故障自动换下一个账号；失败达到阈值进入冷却；成功后清零并解除冷却。
+- **配置类错误不误伤账号**：DSH 网关返回 404「no configured model」时不惩罚账号、不冷却，而是切换到另一个平台绑定；若所有绑定都未在 DSH 启用，返回 `409 model_not_enabled` 并提示到 DSH 模型设置启用 `enabledModelIds`。
+- **全部失败明确报错**：所有平台/账号都失败时返回 `503`（或 429 透传），`error.code = all_accounts_exhausted`，`error.details.attempts` 列出每次尝试的 platform / account / status / error / latencyMs，`error.details.remediation` 给出自救步骤。
+- **模型未找到**：请求未暴露或不存在的模型返回 `404 model_not_found`，附 `details.exposed` 当前暴露清单。
+
+相关接口：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/platform/models` | 模型目录（含合并关系、暴露开关、轮换设置、运行态） |
+| `PATCH /api/platform/models/:id` | 修改暴露（`exposed`）、轮换策略（`rotation.strategy/platformOrder/enabledPlatforms`）、平台绑定开关/优先级/权重 |
+| `POST /api/platform/models/bulk` | 批量暴露/收起（`{exposed:true/false, ids?:[...]}`） |
+| `POST /api/platform/models/import` | 导入完整目录条目（保留已配置暴露/轮换） |
+| `POST /api/platform/models/runtime/reset` | 清除模型运行态冷却与计数 |
+| `GET /v1/models`（虚拟 Key） | 只返回已暴露的合并模型 |
+
