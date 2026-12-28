@@ -25,9 +25,9 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
-      TRAE_POOL: /app/credentials/.trae-auth.cn.json
-      WB_VAULT: /app/credentials/workbuddy-vault/cn
-      CRED_DIR: /app/credentials
+      TRAE_POOL: /app/data/credentials/.trae-auth.cn.json
+      WB_VAULT: /app/data/credentials/workbuddy-vault/cn
+      CRED_DIR: /app/data/credentials
       # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
       TOKEN_DIR: /app/data/tokens
       # 可选：如仍想用 DSH 聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
@@ -46,7 +46,6 @@ services:
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
-      - ${CRED_HOST_DIR:-/home/fireabyss/.dsh/credentials}:/app/credentials
   mysql:
     image: mysql:8.4.4
     container_name: credit-mysql
@@ -56,6 +55,6 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-allowed-packet=512M
     volumes:
       - /home/fireabyss/credit-mcp/mysql-data:/var/lib/mysql
