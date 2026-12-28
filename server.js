@@ -119,6 +119,22 @@ const platform = new PlatformService({
   refreshAllCredentials,
   checkinHandler: checkinAccount,
   // 轮换策略「按积分包到期时间优先 / 按余额优先」需要积分与到期数据：从账本库最新余额 + 30 天内到期积分包计算
+  // 多用户积分：网关虚拟密钥带 owner 时，按用户积分余额检查与扣减（1 积分 = 1000 tokens，向上取整）
+  userHooks: {
+    check(owner) {
+      const u = auth.getUser(owner);
+      if (!u || u.disabled) return { ok: false, error: '用户不存在或已被禁用' };
+      if (u.role !== 'admin' && (Number(u.credits) || 0) <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
+      return { ok: true, credits: Number(u.credits) || 0 };
+    },
+    charge(owner, cost, info) {
+      try {
+        const r = auth.chargeUserCredits(owner, cost);
+        auth.audit({ actor: owner, kind: 'credits', action: 'relay.charge', ok: r.ok, detail: `cost=${cost} tokens=${info?.tokens || 0} balance=${r.credits ?? ''}` });
+        return r;
+      } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    },
+  },
   balanceLookup: () => {
     try {
       // 以「仍有剩余额度的到期积分包」为准（store.expiring 已按 expire_lots 聚合 amount>0 的包并按到期时间升序）
@@ -245,9 +261,17 @@ function identify(req) {
   if (!m) return null;
   const secret = m[1].trim();
   const sess = auth.verifySession(secret);
-  if (sess) return { actor: sess.user, scopes: ['read', 'write'], kind: 'session' };
+  if (sess) {
+    const u = auth.getUser(sess.user);
+    if (!u || u.disabled) return null;
+    return { actor: sess.user, scopes: ['read', 'write'], kind: 'session', role: u.role === 'admin' ? 'admin' : 'user' };
+  }
   const key = auth.verifyApiKey(secret);
-  if (key) return { actor: `${key.user}:${key.name}`, scopes: key.scopes, kind: 'apikey', keyId: key.id };
+  if (key) {
+    const u = auth.getUser(key.user);
+    if (u && u.disabled) return null;
+    return { actor: `${key.user}:${key.name}`, scopes: key.scopes, kind: 'apikey', keyId: key.id, owner: key.user, role: u?.role === 'admin' ? 'admin' : 'user' };
+  }
   return null;
 }
 
@@ -274,7 +298,26 @@ async function handleApi(req, res, url) {
     const remember = body.remember === true || body.remember === 'true' || body.remember === 1;
     const ttlMs = remember ? 15 * 86400000 : 7 * 86400000;
     const token = auth.issueSession(user, ttlMs);
-    return sendJson(res, 200, { token, user, expiresAt: Date.now() + ttlMs });
+    auth.recordLogin(user);
+    const uinfo = auth.getUserPublic(user);
+    return sendJson(res, 200, { token, user, role: uinfo?.role || 'user', expiresAt: Date.now() + ttlMs });
+  }
+
+  // 自助注册（需管理员开启）
+  if (p === '/api/register' && req.method === 'POST') {
+    const body = await readBody(req);
+    try {
+      const created = auth.registerUser({ name: body.user ?? body.name, pass: body.pass ?? body.password });
+      auth.audit({ actor: String(body.user ?? body.name ?? ''), kind: 'login', action: 'register', ok: true, ip: clientIp(req) });
+      return sendJson(res, 200, { ok: true, user: created });
+    } catch (error) {
+      auth.audit({ actor: String(body.user ?? body.name ?? ''), kind: 'login', action: 'register', ok: false, ip: clientIp(req), detail: String(error?.message || error) });
+      return sendJson(res, 400, { error: String(error?.message || error) });
+    }
+  }
+  // 注册开关与欢迎积分（公开只读）
+  if (p === '/api/auth/settings' && req.method === 'GET') {
+    return sendJson(res, 200, auth.getAuthSettings());
   }
 
   // 受保护接口
@@ -286,12 +329,69 @@ async function handleApi(req, res, url) {
   const rl = auth.rateLimit(id.kind + ':' + id.actor, 300, 60000);
   if (!rl.ok) return sendJson(res, 429, { error: `请求过于频繁（${rl.count}/${rl.max} 每分钟）` });
 
+  const isAdmin = id.role === 'admin';
+  const needAdmin = (action) => {
+    if (isAdmin) return true;
+    auth.audit({ actor: id.actor, kind: id.kind, action, ok: false, ip: clientIp(req), detail: '需要管理员权限' });
+    return false;
+  };
   const needWrite = (action) => {
     if (id.scopes.includes('write')) return true;
     auth.audit({ actor: id.actor, kind: id.kind, action, ok: false, ip: clientIp(req),
       detail: 'scope 不足' });
     return false;
   };
+
+  // 当前用户信息与自己的用量/积分
+  if (p === '/api/me' && req.method === 'GET') {
+    const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
+    const me = auth.getUserPublic(owner);
+    let usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
+    try {
+      const r = platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests WHERE owner = ?").get(owner) || {};
+      usage = { requests: Number(r.requests) || 0, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0 };
+    } catch { /* ignore */ }
+    return sendJson(res, 200, { user: me, usage, authSettings: auth.getAuthSettings() });
+  }
+
+  // 用户管理（仅管理员）
+  if (p === '/api/users' && req.method === 'GET') {
+    if (!needAdmin('users.list')) return sendJson(res, 403, { error: '需要管理员权限' });
+    return sendJson(res, 200, { data: auth.listUsers(), authSettings: auth.getAuthSettings() });
+  }
+  if (p === '/api/users' && req.method === 'POST') {
+    if (!needAdmin('users.create')) return sendJson(res, 403, { error: '需要管理员权限' });
+    const body = await readBody(req);
+    try {
+      const user = auth.createUser({ name: body.name ?? body.user, pass: body.pass ?? body.password, role: body.role || 'user', credits: Number(body.credits ?? body.initialCredits ?? 0) || 0 });
+      auth.audit({ actor: id.actor, kind: 'admin', action: 'users.create', ok: true, ip: clientIp(req), detail: user.user });
+      return sendJson(res, 200, { ok: true, user });
+    } catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
+  }
+  if (p === '/api/auth/settings' && req.method === 'PATCH') {
+    if (!needAdmin('auth.settings')) return sendJson(res, 403, { error: '需要管理员权限' });
+    const body = await readBody(req);
+    return sendJson(res, 200, { ok: true, authSettings: auth.updateAuthSettings(body) });
+  }
+  let userMatch = p.match(/^\/api\/users\/([^/]+)$/);
+  if (userMatch) {
+    if (!needAdmin('users.' + req.method.toLowerCase())) return sendJson(res, 403, { error: '需要管理员权限' });
+    const uname = decodeURIComponent(userMatch[1]);
+    if (req.method === 'PATCH') {
+      const body = await readBody(req);
+      try { const user = auth.updateUser(uname, body); auth.audit({ actor: id.actor, kind: 'admin', action: 'users.update', ok: true, ip: clientIp(req), detail: uname }); return sendJson(res, 200, { ok: true, user }); }
+      catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
+    }
+    if (req.method === 'DELETE') {
+      try { auth.deleteUser(uname); auth.audit({ actor: id.actor, kind: 'admin', action: 'users.delete', ok: true, ip: clientIp(req), detail: uname }); return sendJson(res, 200, { ok: true }); }
+      catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
+    }
+  }
+
+  // 管理接口仅管理员可访问（普通用户只能用网关中转与查看自己）
+  if (!isAdmin && (p.startsWith('/api/platform/') || p === '/api/dashboard' || p === '/api/query' || p === '/api/accounts' || p === '/api/balances' || p === '/api/credentials' || p === '/api/audit' || p === '/api/keys' || p.startsWith('/api/keys/') || p === '/api/poll/status' || p === '/api/poll/history' || p === '/api/poll/now' || p === '/api/expiring')) {
+    return sendJson(res, 403, { error: '需要管理员权限' });
+  }
 
   if (p.startsWith('/api/platform/')) {
     const handled = await handlePlatformApi({

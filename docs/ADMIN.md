@@ -89,6 +89,8 @@
 - 服务地址：`publicBaseUrl`（生成接入地址、适配器示例用）与允许的跨域来源 `allowedOrigins`。
 - 数据采集与运维：立即采集一次；查看/新建 MCP 客户端 API Key。
 - **签到区块**：账号管理页「签到」区块含「今日获取积分」卡片（按北京时间统计今日成功领取积分，按账号去重不重复累计）、自动签到总开关（默认开启，仅对已允许自动签到的账号执行，可随时关闭）与每账号独立的「自动签到」开关（默认开启，可在账号级开关或账号管理「编辑账号」弹窗中单独关闭）。
+- **多用户与积分分发**：系统支持多用户（`admin` 超级管理员 / `user` 普通用户）。管理员在「用户管理」(`#/users`) 创建/禁用/删除用户、切换角色、充值积分；「注册设置」可开放自助注册与设置欢迎积分。每个用户有独立积分余额（与号池积分无关，1 积分 = 1000 tokens，按请求向上取整扣减），创建虚拟密钥时可绑定 `owner`（用户）；带 owner 的密钥调用 `/v1/*` 时先检查用户是否启用且积分 > 0，成功后按 token 扣减用户积分，积分耗尽返回 402。普通用户只能访问 `/api/me`（查看自己的积分与用量），管理接口（`/api/platform/*` 等）仅管理员可访问。相关接口：`GET/POST /api/users`、`PATCH/DELETE /api/users/:name`、`GET/PATCH /api/auth/settings`、`POST /api/register`、`GET /api/me`。
+- **限流冻结看板**：侧栏「限流冻结看板」(`#/freezes`) 列出全部账号-模型冻结记录（原因、恢复时间、每秒刷新的倒计时），每行可「测试」（发一次最小请求实测是否已恢复，成功自动解冻、失败保留原冻结与恢复时间）或「解冻」。接口：`GET /api/platform/account-model-freezes`、`POST /api/platform/account-model-freezes/test`。
 - **账号-模型级可用性与冻结**：「模型与路由」页新增「账号-模型可用性」面板，按「账号-模型」粒度列出可调用与暂时冻结（含冻结原因与恢复时间）。冻结只影响该账号的该模型，同账号其它模型仍可用；账号积分/额度耗尽时该账号的非免费模型（倍率>0）全部冻结、免费模型（倍率=0）保留，Trae 无免费模型则全部冻结。后台每 10 分钟做一次无 token 消耗巡检（只读平台目录/配额接口 `probeAccountModels`），到达恢复时间且复检可用后自动解冻恢复；也可在面板点「立即检测账号-模型」。相关接口：`GET /api/platform/account-models`、`POST /api/platform/accounts/model-probe`、`GET /api/platform/account-model-freezes`、`POST /api/platform/account-model-freezes/{freeze,unfreeze,unfreeze-account}`。
 - **可用性检测**：顶部「一键检测全部账号」并发（4）调用平台只读接口（WorkBuddy `checkin-activity-status`、Trae `pay/query_user_usage_group_by_session`），回写账号状态与最近检测时间/错误原因；行内「检测」为单账号检测。
 - **Trae 账号显示手机号**：`phone-map.json` 提供账号 ID→手机号的映射时，「账号管理」「签到」「凭证与设备」「轮换运行态」以及签到历史统一以手机号显示 Trae 账号（WorkBuddy 仍显示原账号名）；未映射的 Trae 账号回退原名称，搜索框支持按手机号搜索。
