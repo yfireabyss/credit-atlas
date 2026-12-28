@@ -194,11 +194,15 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - `reasoning`：模型声明的思考能力 `{supported:true,efforts:[{id,label}],default_effort,allow_off}`；不支持思考的模型不返回该字段。`reasoning_effort` 为同内容的精简别名（efforts 为 id 数组）。
 - 标签与思考能力随「模型与路由 → 刷新实时费率」从 WorkBuddy `/v3/config` 的 `modelPromotions` / `modelTiers` / `models[].reasoning` 写入目录，按当前时刻解析（限时活动过期自动消失、夜间折扣仅夜间给折扣倍率）。
 
-思考等级（推理强度）设置：
+- `input` / `input_modalities`：模型支持输入模态数组（`["text","image"]` 或 `["text"]`），来自 WorkBuddy / Trae 绑定声明的 `input`；客户端据此判断能否发送图片。自动模式返回所有候选共同支持的模态交集。
 
-- OpenAI 格式：请求体 `reasoning_effort`（可选 `low` / `medium` / `high` / `xhigh` / `max`；`off`/`none` 表示关闭思考）。
-- Anthropic 格式：`thinking:{type:"enabled",budget_tokens:N}` 或 `thinking:{type:"disabled"}`，转换层按预算映射到档位。
+思考等级（推理强度）设置（三种接口都支持，统一归一化为档位并在模型声明范围内校验）：
+
+- OpenAI Chat Completions：请求体 `reasoning_effort`（`low` / `medium` / `high` / `xhigh` / `max`；`off` / `none` 表示关闭思考）；也接受别名 `reasoning_effort_level`、`thinking_effort`、`reasoning:{effort}`。
+- OpenAI Responses：请求体 `reasoning:{effort:"low"}` 或 `reasoning_effort:"low"` 均可，转发上游时统一写成 `reasoning:{effort:...}`（`off` → `none`），保留 `reasoning.summary`。
+- Anthropic Messages：`thinking:{type:"enabled",budget_tokens:N}`（<2048→low、<8192→medium、<16384→high、≥16384→max）或 `thinking:{type:"disabled"}`（→off）；也接受 `reasoning_effort`。
 - 服务端按模型声明校验：请求了不支持的档位返回 `400 invalid_reasoning_effort`（`error.details.supported_efforts` 列出可用档位）；模型不允许关闭思考时，请求 `off` 会被忽略并沿用模型默认档。
+- 能力来源：WorkBuddy `/v3/config` 的 `models[].reasoning` 优先；平台未声明的 Trae 绑定由「刷新实时费率」时同步 DSH 聚合网关 `/v1/models` 的 `reasoning` 补齐（`refreshModelCapabilities`，只读）。自动模式按候选交集声明可用档位。
 
 ### 4.1b 独立联网搜索（WorkBuddy 搜索接口，不耗模型 token）
 
