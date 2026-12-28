@@ -322,7 +322,7 @@ curl http://192.168.188.11:3100/v1/messages \
 - **合并模型调用**：客户端只写合并后的模型名（如 `glm-5.3`、`deepseek-v4.1-flash`），本服务按该模型的轮换策略（跟随全局 / 按平台顺序 / 按权重 / 轮询 / 最久未用）在平台绑定间调度。
 - **账号轮换**：选定平台后按「轮换策略」挑选账号（优先级/权重/轮询/最久未用），遇到 429、超时、5xx、鉴权失败等账号级故障自动换下一个账号；失败达到阈值进入冷却；成功后清零并解除冷却。
 - **配置类错误不误伤账号**：DSH 网关返回 404「no configured model」时不惩罚账号、不冷却，而是切换到另一个平台绑定；若所有绑定都未在 DSH 启用，返回 `409 model_not_enabled` 并提示到 DSH 模型设置启用 `enabledModelIds`。
-- **全部失败明确报错**：所有平台/账号都失败时返回 `503`（或 429 透传），`error.code = all_accounts_exhausted`，`error.details.attempts` 列出每次尝试的 platform / account / status / error / latencyMs，`error.details.remediation` 给出自救步骤。
+- **全部失败只报模型不可用**：所有平台/账号都失败时对外统一返回 `503`（或 `429`）`error.code = model_unavailable` 与「模型当前暂不可用…」文案，**不暴露** attempts、账号、平台、冷却/轮换等内部信息（明细只在服务端日志与控制台审计中）；成功响应会剔除内部轮换提示行。
 - **模型未找到**：请求未暴露或不存在的模型返回 `404 model_not_found`，附 `details.exposed` 当前暴露清单。
 
 相关接口：
@@ -352,7 +352,7 @@ WorkBuddy 平台的三种内置「模式」模型——`fast-model`（快速）�
 
 - 候选只统计已暴露且平台绑定启用的模型（当前目录 50 条）。
 - 关闭某档后该档从 `GET /v1/models` 消失，直接调用返回 `403 auto_mode_disabled`。
-- 候选全部失败返回 `503 auto_mode_exhausted`（`details.attempts` 列出每个候选失败原因，`details.remediation` 给出自救步骤）。
+- 候选全部失败对外统一返回 `503 model_unavailable`（模型暂不可用；候选失败明细只留在服务端日志与管理端审计，不发给调用方）。
 - 单次最多尝试候选数由 `autoModeMaxAttempts` 控制（默认 8）。
 - 相关接口：`GET /api/platform/auto-modes`；设置项 `autoModesEnabled`、`autoModeFreeEnabled`、`autoModeSpeedEnabled`、`autoModePerformanceEnabled`、`autoModeMaxAttempts`。
 

@@ -246,10 +246,13 @@ OpenAI 路径错误体：`{"error":{"message","type","code","details"}}`；Anthr
 | 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（DSH 网关 404 配置类错误） |
 | 413 | `body_too_large` | 请求体超过 10MB 限制 |
 | 429 | `rate_limited` / `budget_exceeded` / 上游 429 | 超过速率限制、token 预算耗尽或上游限流 |
-| 503 | `no_healthy_upstream` / `model_not_available` / `auto_mode_exhausted` / `all_accounts_exhausted` | 无可用上游、模型无平台绑定、自动模式候选全失败、全部账号失败 |
+| 429/503/503 | `model_unavailable` | 模型在当前所有可用平台/账号上均无法回答（资源或额度暂时耗尽）：对外统一为这一个中性错误码 |
+| 503 | `search_unavailable` | 联网搜索服务当前不可用（无可用搜索通道） |
 | 500 | `upstream_error` | 未预期的内部或上游异常 |
 
-`503` 类错误（自动模式失败、全部账号失败）会在 `details.attempts` 列出每次尝试的 `platform/account/status/error/latencyMs`，并提供 `details.remediation` 自救建议。
+对外错误响应**不暴露内部调度细节**：模型在所有平台/账号都失败（自动模式候选耗尽、账号全部冷却/异常、无健康上游）时，只返回 `error.code = model_unavailable` 与一句「模型当前暂不可用…请稍后重试或改用其他模型」，不带 `details.attempts`、账号名/账号 ID、平台归属（WorkBuddy/Trae）、尝试次数、冷却或轮换状态，也不带管理端自救建议（这些只保存在服务端 `requests` 日志与控制台审计中）。成功响应同样会剔除上游/中间层可能注入的内部轮换提示行（如 `[dsh-connect-workbuddy] … 上游异常，已改用池中另一个账号回答`），调用方只会拿到正常回答正文。
+
+参数级错误仍给出可据以修正请求的公开信息：`404 model_not_found` 附带 `details.exposed`（当前可用模型清单）；`400 invalid_reasoning_effort` 附带 `details.supported_efforts`、`default_effort`、`allow_off`。
 
 ### 4.4 流式转发行为
 
