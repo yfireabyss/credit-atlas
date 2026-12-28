@@ -123,8 +123,9 @@
 | `POST /api/platform/model-gateway/local` | 将外部网格模型登记为本服务上游 |
 | `GET /api/platform/virtual-keys` | 虚拟 Key 列表 |
 | `POST /api/platform/virtual-keys` | 创建虚拟 Key（name、scopes、rateLimit、budgetTokens），明文只返回一次 |
-| `DELETE /api/platform/virtual-keys/:id` | 回收虚拟 Key |
-| `DELETE /api/platform/virtual-keys/:id/permanent` | 永久删除虚拟 Key |
+| `DELETE /api/platform/virtual-keys/:id` | 冻结虚拟 Key（立即失效，保留记录，`enabled=false`、`revokedAt` 有值） |
+| `POST /api/platform/virtual-keys/:id/restore` | 恢复已冻结的虚拟 Key（重新启用、清除 `revokedAt`） |
+| `DELETE /api/platform/virtual-keys/:id/permanent` | 删除虚拟 Key（从持久化列表永久移除） |
 | `GET /api/platform/gateway/requests?limit=100` | 网关请求记录（不保存 prompt） |
 | `GET /api/platform/audit?limit=100` | 平台操作审计 |
 | `GET /api/platform/overview` | 控制台总览数据 |
@@ -152,8 +153,9 @@
 |---|---|
 | `GET /api/keys` | API Key 列表（脱敏） |
 | `POST /api/keys` | 创建 API Key（name、scopes: read / read,write），明文只返回一次 |
-| `DELETE /api/keys/:id` | 吊销 API Key |
-| `DELETE /api/keys/:id/permanent` | 永久删除 API Key |
+| `DELETE /api/keys/:id` | 冻结 API Key（立即失效，保留记录，`revoked=true`） |
+| `POST /api/keys/:id/restore` | 恢复已冻结的 API Key（重新生效、清除 `revokedAt`） |
+| `DELETE /api/keys/:id/permanent` | 删除 API Key（从列表永久移除） |
 
 ## 4. 模型网关（`/v1/*`）
 
@@ -240,7 +242,7 @@ OpenAI 路径错误体：`{"error":{"message","type","code","details"}}`；Anthr
 | HTTP | code | 含义 |
 |---|---|---|
 | 400 | `invalid_json` | 请求体不是有效 JSON |
-| 401 | `invalid_key` | 虚拟 Key 无效或已吊销 |
+| 401 | `invalid_key` | 虚拟 Key 无效或已冻结 |
 | 403 | `gateway_disabled` / `insufficient_scope` / `auto_mode_disabled` | 网关关闭、Key 缺 relay scope、自动模式未启用 |
 | 404 | `model_not_found` / `not_found` | 模型未暴露或不存在 / 路径不支持 |
 | 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（DSH 网关 404 配置类错误） |
