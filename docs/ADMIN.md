@@ -89,6 +89,7 @@
 - 服务地址：`publicBaseUrl`（生成接入地址、适配器示例用）与允许的跨域来源 `allowedOrigins`。
 - 数据采集与运维：立即采集一次；查看/新建 MCP 客户端 API Key。
 - **可用性检测**：顶部「一键检测全部账号」并发（4）调用平台只读接口（WorkBuddy `checkin-activity-status`、Trae `pay/query_user_usage_group_by_session`），回写账号状态与最近检测时间/错误原因；行内「检测」为单账号检测。
+- **Trae 账号显示手机号**：`phone-map.json` 提供账号 ID→手机号的映射时，「账号管理」「签到」「凭证与设备」「轮换运行态」以及签到历史统一以手机号显示 Trae 账号（WorkBuddy 仍显示原账号名）；未映射的 Trae 账号回退原名称，搜索框支持按手机号搜索。
 - **重新授权**：行内「重新授权」为当前账号重新发起平台授权登录（WorkBuddy 授权链接 / Trae PKCE 授权码），授权成功后覆盖原凭据并刷新到期时间。
 - **为什么显示「不可续期」**：可续期取决于凭据是否带 `refreshToken`；存量凭据只含 `accessToken`，因此页面标注「不可自动刷新（无 refreshToken）」，重新授权或重新登录后即可获得带 `refreshToken` 的可续期凭据。
 - 自动签到 / 自动续期与签到执行在「账号管理」（自动管理 + 页内签到区块），轮换规则在「轮换策略」；系统设置不再重复提供。
