@@ -875,7 +875,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname.startsWith('/v1/')) return await platform.handleRelay(req, res, null, url.pathname + url.search);
     // 兼容部分客户端只填 Base URL 后直接请求 /models 的情况（标准 OpenAI 路径是 /v1/models）
-    if (url.pathname === '/models' || url.pathname === '/chat/completions') {
+    if (url.pathname === '/models' || url.pathname === '/chat/completions' || url.pathname === '/search') {
       return await platform.handleRelay(req, res, null, '/v1' + url.pathname + url.search);
     }
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);

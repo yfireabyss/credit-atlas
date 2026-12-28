@@ -21,8 +21,8 @@
 | 任务 | 默认 | 说明 |
 |---|---|---|
 | 积分采集 | 每 10 分钟（`POLL_MS=600000`），启动后延迟约 3 秒首轮 | 采集 WorkBuddy/Trae 用量、余额、到期、发放 |
-| 自动签到 | 关闭（`checkinEnabled=false`） | 启用后在「签到与轮换」页打开并确认唯一写入者 |
-| 自动续期 | 关闭（`refreshEnabled=false`） | 启用后按 `refreshIntervalMs` 刷新临近过期凭据 |
+| 自动签到 | 关闭（`checkinEnabled=false`） | 启用后在「账号管理 → 自动管理」打开并确认唯一写入者 |
+| 自动续期 | 关闭（`refreshEnabled=false`） | 启用后在「账号管理 → 自动管理」打开，按 `refreshIntervalMs` 刷新临近过期凭据 |
 | 实时费率刷新 | 每 6 小时（`rateRefreshIntervalMs=21600000`），启动后延迟 5 秒 | 从 WorkBuddy/Trae 目录拉取 `creditMultiplier` |
 | 看板自动刷新 | 旧看板页面每小时 | 前端行为，非服务端任务 |
 

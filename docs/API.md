@@ -66,8 +66,9 @@
 | `POST /api/platform/accounts/:id/checkin` | 单账号签到 |
 | `POST /api/platform/accounts/:id/device` | 设置设备身份（派生 / 自定义） |
 | `POST /api/platform/accounts/:id/device/rotate` | 轮换设备 Session ID |
-| `GET /api/platform/account-rotation` | 查询轮换规则与运行态 |
+| `GET /api/platform/account-rotation` | 查询轮换规则与运行态（「轮换策略」页使用） |
 | `PATCH /api/platform/account-rotation` | 更新轮换规则（strategy、cooldownMs、failureThreshold、enabled） |
+| `PATCH /api/platform/settings` | 其中 `checkinEnabled` / `refreshEnabled` / `checkinIntervalMs` / `refreshIntervalMs` / `checkinOwnerAcknowledged` / `refreshOwnerAcknowledged` 为「账号管理 → 自动管理」使用 |
 | `POST /api/platform/account-rotation/reset` | 重置全部账号冷却与失败计数 |
 | `POST /api/platform/accounts/:id/rotation/reset` | 重置单个账号冷却与失败计数 |
 
@@ -179,6 +180,15 @@ curl http://192.168.188.11:3100/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto-free","messages":[{"role":"user","content":"你好"}],"stream":true}'
 ```
+
+### 4.1b 独立联网搜索（WorkBuddy 搜索接口，不耗模型 token）
+
+- `POST /v1/search`（兼容 `GET /v1/search`、`POST /v1/web_search`、`/search`）
+- 请求：`{"query":"搜索词","limit":10,"agentic":false}`；`limit` 1-20，默认取设置 `webSearchDefaultLimit`；`agentic:true` 走带引用综述，额外返回 `summary`。
+- 返回：`{"ok":true,"query":"…","mode":"snippet","results":[{"title","url","snippet","date?"}],"truncated":false,"latencyMs":123,"provider":"Credit Atlas"}`。
+- 鉴权同其他 `/v1/*`（`Authorization: Bearer cp_...`）；不计模型 token，但计入虚拟 Key 速率限制与网关请求日志（模型名 `web-search`）。
+- 账号轮换：按「轮换策略」逐 WorkBuddy 账号尝试，401/429/5xx/会话失焦记为账号失败并换下一个；无可用账号返回 `503 web_search_no_account`，全部失败返回 `503 web_search_failed`，搜索关闭返回 `403 web_search_disabled`，空搜索词返回 `400 invalid_query`。
+- 管理端测试：`POST /api/platform/web-search/test`（体 `{query,limit?,agentic?}`）、`GET /api/platform/web-search/status`。
 
 ### 4.2 Anthropic 格式
 
