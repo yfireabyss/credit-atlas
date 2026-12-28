@@ -346,19 +346,33 @@ async function handleApi(req, res, url) {
   if (p === '/api/me' && req.method === 'GET') {
     const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
     const me = auth.getUserPublic(owner);
+    const isAdmin = me && me.role === 'admin';
     let usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
     try {
-      const r = platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests WHERE owner = ?").get(owner) || {};
+      // 普通用户按 owner 归属统计；管理员看到全平台（含管理员自用、owner 为空的历史密钥与请求）
+      const r = (isAdmin
+        ? platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests").get()
+        : platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests WHERE owner = ?").get(owner)) || {};
       usage = { requests: Number(r.requests) || 0, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0 };
     } catch { /* ignore */ }
     // 该用户的网关虚拟密钥（不含明文与哈希）与最近请求
     let keys = [];
-    try { keys = platform.listVirtualKeys().filter(k => k.owner === owner); } catch { /* ignore */ }
+    try { keys = isAdmin ? platform.listVirtualKeys() : platform.listVirtualKeys().filter(k => k.owner === owner); } catch { /* ignore */ }
     let recent = [];
     try {
-      const r = platform.db.prepare(`SELECT id, provider, model, status, latency_ms AS latencyMs, input_tokens AS inputTokens, output_tokens AS outputTokens, created_at AS createdAt FROM requests WHERE owner = ? ORDER BY id DESC LIMIT 20`).all(owner);
+      const r = (isAdmin
+        ? platform.db.prepare(`SELECT id, provider, model, status, latency_ms AS latencyMs, input_tokens AS inputTokens, output_tokens AS outputTokens, created_at AS createdAt FROM requests ORDER BY id DESC LIMIT 20`).all()
+        : platform.db.prepare(`SELECT id, provider, model, status, latency_ms AS latencyMs, input_tokens AS inputTokens, output_tokens AS outputTokens, created_at AS createdAt FROM requests WHERE owner = ? ORDER BY id DESC LIMIT 20`).all(owner)) || [];
       recent = r || [];
     } catch { /* ignore */ }
+    if (isAdmin && me) {
+      try {
+        const users = auth.listUsers();
+        me.credits = users.reduce((sum, u) => sum + (Number(u.credits) || 0), 0);
+        me.totalCredits = users.reduce((sum, u) => sum + (Number(u.totalCredits) || 0), 0);
+        me.usedCredits = users.reduce((sum, u) => sum + (Number(u.usedCredits) || 0), 0);
+      } catch { /* ignore */ }
+    }
     return sendJson(res, 200, { user: me, usage, keys, recent, authSettings: auth.getAuthSettings() });
   }
 
