@@ -318,3 +318,16 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - 支持 CORS 预检（`OPTIONS` 返回 204，带 `Access-Control-Allow-Origin`），浏览器类客户端可直接请求。
 - 鉴权：`Authorization: Bearer cp_...`；未带或错误返回 `401 invalid_key`。
 
+### 十、模型列表排序与实时费率刷新
+
+客户端 `GET /v1/models` 的返回顺序：
+
+1. 三档自动模式固定在最前：`auto-free` → `auto-speed` → `auto-performance`
+2. 其后所有已暴露模型按信用倍率由低到高：0 倍率免费模型最前，无费率数据的排最后，同费率按 id 排序
+
+**费率跟着平台调整走**：服务定时（默认每 6 小时，启动后延迟 5 秒先刷一次）从 WorkBuddy 目录接口（`/v3/config`、`/v2/enterprises/personal/models`）与 Trae 目录接口（`/api/ide/v1/get_detail_param`）只读拉取实时 `creditMultiplier` 并写回模型目录的 `bindings.creditMultiplier`；平台调价、免费转收费或收费转免费后，排序与自动模式候选顺序自动更新。平台模型目录页面也提供「刷新实时费率」按钮。
+
+- 刷新失败（网络/凭据问题）不会清空或改写已有倍率，各平台独立成功/失败。
+- 相关接口：`GET /api/platform/rates`（状态）、`POST /api/platform/rates/refresh`（立即刷新）。
+- 设置：`rateRefreshEnabled`（默认 true）、`rateRefreshIntervalMs`（默认 21600000）。
+
