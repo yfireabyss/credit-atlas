@@ -192,3 +192,84 @@ PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 - `audit_accuracy.py` — 与 WorkBuddy、Trae 官方接口对账
 - `audit_trae.py` — Trae 独立对账
 - `diag_collect.js` — 逐账号分页完整性诊断
+
+## 使用手册（控制台内也有同名帮助页）
+
+### 一、接入自己的使用端（OpenAI 兼容）
+
+1. 浏览器打开 `http://192.168.188.11:3100/`，用管理员账号登录。
+2. 「访问密钥」→「创建密钥」，得到只显示一次的 `cp_...` 虚拟 Key。
+3. 客户端（DSH、ChatBox、Cherry Studio、任意 OpenAI SDK）填：
+
+| 项 | 值 |
+|---|---|
+| Base URL | `http://192.168.188.11:3100/v1` |
+| API Key | `cp_...` 虚拟 Key |
+| Model | 上游模型 ID，例如 `workbuddy/deepseek-v4.1-flash` |
+
+```bash
+curl http://192.168.188.11:3100/v1/chat/completions \
+  -H 'Authorization: Bearer cp_你的虚拟Key' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"上游模型ID","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+没有健康上游返回 `503`；Key 缺失或已吊销返回 `401`；模型目录用 `GET /v1/models`。
+
+### 二、把已接入平台的模型拉进中转
+
+模型转发和账号池是两条链：账号池里的账号负责积分采集、签到和健康状态；**模型必须登记为上游**才能被 `/v1/*` 转发。两种方式：
+
+**A. 本机 DSH 模型网关（推荐，最简单的把 Trae / WorkBuddy / MiniMax 模型接进来）**
+
+- DSH 本体默认在 `127.0.0.1:8326` 暴露 OpenAI 兼容网关（`/v1/models`、`/v1/chat/completions`），其中包含 DSH 已登录平台（Trae / WorkBuddy / MiniMax 等）的模型。
+- t430 上用 `socat` 把 `127.0.0.1:8326` 桥接到容器可达的 `0.0.0.0:18326`（systemd 服务 `dsh-gateway-bridge.service`），并放行容器网桥到宿主 18326。
+- 容器环境需要：
+
+```dotenv
+DSH_MODEL_GATEWAY_URL=http://172.19.0.1:18326
+DSH_MODEL_GATEWAY_KEY_FILE=/app/data/dsh-gateway-key   # 或 DSH_MODEL_GATEWAY_KEY=...
+```
+
+- 控制台「模型与路由」顶部出现「本机 DSH 模型网关」面板，点「拉取本机网关模型」即可自动发现模型并注册为上游「本机 DSH 模型网关」（幂等，不重复创建）。
+- 拉取成功后，客户端把模型名写为上游模型 ID（如 `trae/deepseek-v4.1-flash` 或 `workbuddy/glm-5.3-flash`），请求发到本服务的 `/v1`。
+
+**B. 手动新增上游**
+
+「模型与路由」→「新增上游」，填名称、类型（openai / anthropic / ofm / omniroute）、Base URL、API Key、模型清单；创建后点「连通测试」确认健康并自动拉取模型。
+
+### 三、账号轮换逻辑设置
+
+「系统设置 → 账号轮换逻辑」可配置并保存：
+
+| 设置 | 说明 |
+|---|---|
+| 轮换策略 | `priority` 按优先级（数值越小越优先）；`weighted` 按权重随机；`round-robin` 轮询；`least-recently-used` 最久未用优先 |
+| 失败冷却时间 | 连续失败达到阈值后的冷却时长（分钟） |
+| 连续失败阈值 | 达到该次数后进入冷却；成功后自动清零并解除冷却 |
+| 启用账号轮换 | 关闭后不做健康过滤与冷却 |
+
+轮换状态按账号记录成功/失败次数、最近使用时间与冷却截止时间，随 `data/platform.json` 持久化；页面提供「查看当前轮换状态」与「重置全部冷却」。账号级优先级与权重仍在「账号池 → 编辑账号」设置。
+
+### 四、账号接入与凭据同步
+
+账号来自凭据目录，不在网页里填账号密码：
+
+- **MiniMax**：控制台「账号池 → 添加账号 → 获取设备码」，浏览器确认授权后点「检查登录状态」，新账号写入本服务 MiniMax 账号池。
+- **WorkBuddy / Trae**：登录桌面 App（或插件登录）后，本机凭据变化由 `cred_hub_watch` 自动推送到 t430 中转库并分发到挂载目录；控制台点「立即同步账号池」立即重扫。
+- 手动刷新：`POST /api/platform/credentials/sync`。
+
+### 五、MCP / API 接入
+
+- MCP API Key 在「访问密钥 → MCP 客户端 API Key」创建（read / read,write），用于 `/mcp/*` 与 `/api/*`。
+- MCP SSE：`GET http://192.168.188.11:3100/mcp/sse?key=你的API_KEY`，消息 `POST /mcp/message`。
+- 网关虚拟 Key（`cp_...`）只用于 `/v1/*` 模型转发，二者互不通用。
+
+### 六、常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 拉取本机网关模型提示「未配置」 | 容器缺 `DSH_MODEL_GATEWAY_URL / DSH_MODEL_GATEWAY_KEY`，或 t430 桥接服务未启动 |
+| `/v1/models` 返回 503 没有健康上游 | 「模型与路由」里没有启用且健康的上游，先新增或点连通测试 |
+| 账号池看不到新账号 | 先在平台完成登录/设备码授权，再点「添加账号 → 立即同步账号池」 |
+| 请求 401 | 虚拟 Key 不存在或已吊销；重新在「访问密钥」创建并复制完整 `cp_...` |

@@ -29,6 +29,9 @@ services:
       TOKEN_DIR: /app/data/tokens
       # 刷新权归本机（唯一刷新方）；容器只读消费，避免两处轮换互相踢掉
       ALLOW_SELF_REFRESH: ${ALLOW_SELF_REFRESH:-0}
+      # 本机 DSH 模型网关桥接（t430 上由 dsh-gateway-bridge.service 提供 18326 -> 127.0.0.1:8326）
+      DSH_MODEL_GATEWAY_URL: ${DSH_MODEL_GATEWAY_URL:-http://172.19.0.1:18326}
+      DSH_MODEL_GATEWAY_KEY_FILE: ${DSH_MODEL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
       CRED_SYNC_URL: ${CRED_SYNC_URL:-}
       CRED_SYNC_TOKEN: ${CRED_SYNC_TOKEN:-}
       USERS_FILE: /app/data/users.json
