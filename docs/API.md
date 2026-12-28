@@ -167,6 +167,7 @@
 
 `GET /v1/models` 返回 `{"object":"list","data":[...]}`：
 
+- 不包含 WorkBuddy 平台内置三档模式（`fast-model` / `balanced-model` / `deep-model`），它们不对外暴露，直接调用返回 `404 model_not_found`。
 - 最前为启用中的三档自动模式：`auto-free` → `auto-speed` → `auto-performance`；
 - 其后为已暴露模型，按实时 `credit_multiplier` 升序（0 倍率最前，无费率最后，同费率按 id 排序）；
 - 每条模型包含 `id`、`object`、`created`、`owned_by: "Credit Atlas"`、`name`、`platforms`、`available`，有数据时附带 `context_length`、`max_output_tokens`、`credit_multiplier`；

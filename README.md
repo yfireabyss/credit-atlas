@@ -336,6 +336,10 @@ curl http://192.168.188.11:3100/v1/messages \
 | `POST /api/platform/models/runtime/reset` | 清除模型运行态冷却与计数 |
 | `GET /v1/models`（虚拟 Key） | 只返回已暴露的合并模型 |
 
+### 七b、WorkBuddy 平台内置三档模式（不对外暴露）
+
+WorkBuddy 平台的三种内置「模式」模型——`fast-model`（快速）、`balanced-model`（均衡）、`deep-model`（极致）——仅平台自用，**不对外暴露**：种子默认隐藏且带 `hidden: true` 标记；历史数据里曾被暴露过的会在加载时被强制纠正；控制台「平台模型目录」中它们的暴露开关被替换为「平台内部」标识；`PATCH /api/platform/models/:id` 不允许把它们的 `exposed` 设为 `true`（报错），批量暴露会跳过它们；`GET /v1/models` 不返回它们，直接调用返回 `404 model_not_found`。
+
 ### 八、三档自动模式（auto-free / auto-speed / auto-performance）
 
 「模型与路由 → 自动模式」提供三档，可单独开关。调用方把 `model` 写成对应名字即可，平台按规则自动选模型，候选失败会自动换下一个：
