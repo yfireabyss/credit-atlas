@@ -93,4 +93,36 @@ def test_login_expiry_and_cancel():
     assert al.get_login(r["loginId"])["authMode"] == "code"
     assert al.cancel_login(r["loginId"])["ok"] is True
     assert al.get_login(r["loginId"]) is None
-    assert al.poll_login(r["loginId"])["state"] == "error"
+    assert asyncio.run(al.poll_login(r["loginId"]))["state"] == "error"
+
+
+def test_provider_list_exposes_login_metadata():
+    from app import api
+    providers = {p["id"]: p for p in api._provider_list()}
+    wb, tr = providers.get("workbuddy"), providers.get("trae")
+    assert wb and tr
+    assert "login" in wb["capabilities"] and "checkin" in wb["capabilities"]
+    assert tr["ui"]["authCode"] is True and tr["ui"]["authCodeLabel"]
+    assert wb["ui"]["region"] is True and wb["ui"]["authCode"] is False
+    assert wb["color"] and wb["glyph"] and wb["checkinInfo"]
+
+
+def test_probe_account_status_readonly(monkeypatch):
+    import httpx
+    from app import account_probe
+
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"code": 0}
+
+    class FakeClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **kw): return FakeResp()
+
+    monkeypatch.setattr(account_probe.httpx, "AsyncClient", lambda **kw: FakeClient())
+    monkeypatch.setattr(account_probe.workbuddy_direct, "read_vault_document", lambda cred_dir, aid: {
+        "doc": {"auth": {"accessToken": "t", "domain": "www.codebuddy.cn"}, "account": {"uid": "u1"}}})
+    res = asyncio.run(account_probe.probe_account({"platform": "WorkBuddy", "accountId": "u1"}))
+    assert res["ok"] is True and res["status"] == "active"
