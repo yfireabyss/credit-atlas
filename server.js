@@ -174,10 +174,14 @@ const platform = new PlatformService({
       try {
         const u = auth.getUser(owner);
         const bal = Number(u?.credits) || 0;
-        if (bal <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
-        const hold = Math.round(Math.min(bal, Math.max(0.01, Number(info.estimate) || 0.01)) * 10000) / 10000;
-        const holdRes = auth.chargeUserCredits(owner, hold);
-        if (!holdRes.ok) return { ok: false, error: holdRes.error || '预扣费失败' };
+        const role = auth.normalizeRole(u?.role);
+        const privileged = role === 'admin' || role === 'superadmin';
+        if (bal <= 0 && !privileged) return { ok: false, error: '用户积分不足，请联系管理员充值' };
+        const hold = bal > 0 ? Math.round(Math.min(bal, Math.max(0.01, Number(info.estimate) || 0.01)) * 10000) / 10000 : 0;
+        if (hold > 0) {
+          const holdRes = auth.chargeUserCredits(owner, hold);
+          if (!holdRes.ok) return { ok: false, error: holdRes.error || '预扣费失败' };
+        }
         const id = crypto.randomUUID();
         platform.db.prepare(`INSERT INTO billing_reservations (id, key_id, owner, model, provider, reserved, settled, status, created_at)
           VALUES (?, ?, ?, ?, ?, ?, 0, 'held', ?)`).run(id, info.keyId || '', owner, info.model || '', '', hold, Date.now());
