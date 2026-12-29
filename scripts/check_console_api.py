@@ -7,6 +7,13 @@ html = open(os.path.join(ROOT, "frontend", "console.html"), encoding="utf-8").re
 src = open(os.path.join(ROOT, "backend_py", "app", "api.py"), encoding="utf-8").read()
 called = {c.lstrip("'") for c in re.findall(r"'/api/[a-zA-Z0-9_/\-{}]+", html)}
 routes = set(re.findall(r'@app\.(?:get|post|put|patch|delete)\("(/api/[^"]+)"', src))
+# 插件路由：register_route("GET", "/api/...", handler)
+plug_dir = os.path.join(ROOT, "plugins", "py")
+if os.path.isdir(plug_dir):
+    for fn in os.listdir(plug_dir):
+        if fn.endswith(".py"):
+            psrc = open(os.path.join(plug_dir, fn), encoding="utf-8").read()
+            routes.update(re.findall(r'register_route\(\s*["\'](?:GET|POST|PUT|PATCH|DELETE)["\']\s*,\s*["\'](/api/[^"\']+)["\']', psrc))
 def norm(p):
     p = re.sub(r"\{[^}]+\}", "*", p); p = re.sub(r"/\*.*", "", p); return p
 missing = sorted(c for c in called if c.startswith("/api/") and not any(norm(c).startswith(norm(r)) or norm(r).startswith(norm(c)) for r in routes))

@@ -3,9 +3,16 @@
 - 供应商声明（capabilities 含 provider）：进入 /api/platform/providers 的供应商清单；
 - 状态路由 GET /api/plugins/workbuddy：插件清单测试要求，只读、不输出任何凭据明文；
 - 账号摘要 GET /api/plugins/workbuddy/accounts：账号池脱敏快照（不含 token / masked）；
-- 凭据：data/credentials/workbuddy-vault/cn/*.json（由 backend_py/app/workbuddy_direct.py 读取）；
-- 直连转发：backend_py/app/gateway.py 的 _relay_workbuddy（按 platform == workbuddy 分发）。
+- 凭据：data/credentials/workbuddy-vault/cn/*.json（由本插件 workbuddy_impl/direct.py 读取）；
+- 供应商实现：workbuddy_impl/*（转发/登录/签到/探测/费率/免费窗口/搜索）通过 ctx.register_provider 注册到核心 provider_hub；
+- 直连测试路由：POST /api/platform/workbuddy/direct/test 由本插件注册。
 """
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 
 def _get(ctx, key, default=None):
@@ -40,6 +47,9 @@ def _admin_guard(auth, request):
 
 
 def on_load(ctx):
+    from workbuddy_impl import (relay as relay_mod, login as login_mod, credential as credential_mod,
+                                checkin as checkin_mod, probe as probe_mod, rates as rates_mod,
+                                search as search_mod, free_quota as free_quota_mod, direct_test)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     ps = None
@@ -123,16 +133,60 @@ def on_load(ctx):
         return {"ok": True, "plugin": "workbuddy", "platform": "workbuddy",
                 "accounts": rows, "total": len(rows)}
 
+    async def direct_test_route(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        return await direct_test.direct_test(body or {})
+
     if callable(register_route):
         register_route("GET", "/api/plugins/workbuddy", status)
         register_route("GET", "/api/plugins/workbuddy/accounts", accounts_view)
+        register_route("POST", "/api/platform/workbuddy/direct/test", direct_test_route)
+        register_route("POST", "/v1/api/platform/workbuddy/direct/test", direct_test_route)
+
+    # 把 WorkBuddy 平台能力注册到核心 provider_hub：核心只保留通用调度/调度循环
+    hooks = {
+        "platform": "WorkBuddy",
+        "tag": "wb",
+        "relay": relay_mod.relay_workbuddy,
+        "login_start": login_mod.start_workbuddy_login,
+        "login_poll": login_mod.poll_workbuddy,
+        "persist_account": login_mod.persist_account,
+        "save_credential": credential_mod.save_manual_credential,
+        "checkin": checkin_mod.checkin_workbuddy,
+        "probe": probe_mod.probe_workbuddy,
+        "fetch_rates": rates_mod.fetch_workbuddy_rates,
+        "search": search_mod.search_workbuddy,
+        "search_status": search_mod.search_status,
+        "free_quota_tick": free_quota_mod.free_quota_tick,
+        "tick": free_quota_mod.free_quota_tick,
+        "direct_test": direct_test.direct_test,
+    }
+    reg = _get(ctx, "register_provider")
+    hub = _get(ctx, "provider_hub")
+    try:
+        if callable(reg):
+            reg("workbuddy", hooks)
+        elif hub is not None and hasattr(hub, "register"):
+            hub.register("workbuddy", hooks)
+    except Exception:
+        pass
     return status
 
 
 plugin = {
     "id": "workbuddy",
     "name": "WorkBuddy 供应商插件",
-    "version": "1.0.0",
+    "providerName": "WorkBuddy",
+    "version": "1.1.0",
+    "color": "#6ea8ff",
+    "glyph": "WB",
+    "tag": "wb",
     "apiVersion": 1,
     "description": "WorkBuddy 平台供应商：账号池、凭据 vault、授权登录、签到、免费配额窗口与直连转发。",
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",

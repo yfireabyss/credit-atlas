@@ -4,7 +4,17 @@ import sys
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
 from app import account_login as al
+from app import provider_hub
+from workbuddy_impl import login as wb_login, probe as wb_probe
+
+provider_hub.register("workbuddy", {
+    "platform": "WorkBuddy",
+    "login_start": wb_login.start_workbuddy_login,
+    "login_poll": wb_login.poll_workbuddy,
+    "probe": wb_probe.probe_workbuddy,
+})
 
 
 def _clear():
@@ -68,7 +78,7 @@ def test_workbuddy_start_and_poll(monkeypatch):
         return 200, {"code": 0, "data": {"state": "st-1", "authUrl": "https://example.test/auth?state=st-1"}}
 
     monkeypatch.setattr(al, "_request_json", fake_start)
-    r = asyncio.run(al.start_workbuddy_login("cn"))
+    r = asyncio.run(wb_login.start_workbuddy_login("cn"))
     assert r["ok"] is True and r["authUrl"].startswith("https://example.test/auth")
     lid = r["loginId"]
 
@@ -97,8 +107,19 @@ def test_login_expiry_and_cancel():
 
 
 def test_provider_list_exposes_login_metadata():
+    import importlib.util
+    from pathlib import Path
     from app import api
-    providers = {p["id"]: p for p in api._provider_list()}
+    plugin_path = Path(__file__).resolve().parents[2] / "plugins" / "py" / "workbuddy.py"
+    spec = importlib.util.spec_from_file_location("wb_provider_list_test", plugin_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    old_manifests = api.PLUGIN_RESULT.get("manifests")
+    api.PLUGIN_RESULT["manifests"] = [mod.plugin]
+    try:
+        providers = {p["id"]: p for p in api._provider_list()}
+    finally:
+        api.PLUGIN_RESULT["manifests"] = old_manifests
     wb, tr = providers.get("workbuddy"), providers.get("trae")
     assert wb and tr
     assert "login" in wb["capabilities"] and "checkin" in wb["capabilities"]
@@ -122,7 +143,7 @@ def test_probe_account_status_readonly(monkeypatch):
         async def post(self, url, **kw): return FakeResp()
 
     monkeypatch.setattr(account_probe.httpx, "AsyncClient", lambda **kw: FakeClient())
-    monkeypatch.setattr(account_probe.workbuddy_direct, "read_vault_document", lambda cred_dir, aid: {
+    monkeypatch.setattr(wb_probe.direct, "read_vault_document", lambda cred_dir, aid: {
         "doc": {"auth": {"accessToken": "t", "domain": "www.codebuddy.cn"}, "account": {"uid": "u1"}}})
     res = asyncio.run(account_probe.probe_account({"platform": "WorkBuddy", "accountId": "u1"}))
     assert res["ok"] is True and res["status"] == "active"

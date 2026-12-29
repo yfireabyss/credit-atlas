@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 
 from .config import settings
 from .db import db
-from .gateway import RelayError, relay_chat, auto_library, _auto_candidates as _auto_candidates_fn, _load_catalog
+from .gateway import RelayError, relay_chat, auto_library, _auto_candidates as _auto_candidates_fn, _load_catalog, _platform_tag
 from .platform_state import (
     find_virtual_key,
     get_auth_settings,
@@ -35,7 +35,7 @@ from .platform_state import (
 )
 from .store import balances, credits_detail, dashboard, expiring, monitor_snapshot, usage_query
 from . import checkins as _checkins
-from . import free_quota as _free_quota
+from . import provider_hub
 from . import account_login as _account_login
 from . import rate_refresh as _rate_refresh
 from . import account_probe as _account_probe
@@ -69,6 +69,7 @@ PLUGIN_MANAGER: Any = None
 PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "slots": []}
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
 CHECKIN_TASK: asyncio.Task | None = None
+PROVIDER_TASK: asyncio.Task | None = None
 FREE_QUOTA_TASK: asyncio.Task | None = None
 
 
@@ -252,7 +253,7 @@ def _reload_plugins(force: bool = True) -> dict[str, Any]:
     global PLUGIN_RESULT
     if PLUGIN_MANAGER is None:
         return PLUGIN_RESULT
-    services = {"db": db, "settings": settings, "auth": _security, "security": _security}
+    services = {"db": db, "settings": settings, "auth": _security, "security": _security, "provider_hub": provider_hub}
     try:
         from . import store as _store
         services["store"] = _store
@@ -286,7 +287,7 @@ def _make_plugin_endpoint(handler: Any):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER, CHECKIN_TASK
+    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(
@@ -304,11 +305,11 @@ async def lifespan(application: FastAPI):
     except Exception:
         CHECKIN_TASK = None
     try:
-        FREE_QUOTA_TASK = asyncio.create_task(_free_quota.free_quota_scheduler_loop())
+        PROVIDER_TASK = asyncio.create_task(provider_hub.tick_loop())
     except Exception:
-        FREE_QUOTA_TASK = None
+        PROVIDER_TASK = None
     yield
-    for _task in (CHECKIN_TASK, FREE_QUOTA_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK):
         if _task is not None:
             _task.cancel()
             try:
@@ -790,12 +791,6 @@ def _write_provider_state(state: dict) -> None:
 
 
 BUILTIN_PROVIDERS = [
-    {"id": "workbuddy", "name": "WorkBuddy", "color": "#6ea8ff", "glyph": "WB", "builtin": True,
-     "checkinInfo": "接口签到",
-     "capabilities": ["credentials", "collectUsage", "collectBalances", "collectAccountUsage",
-                      "checkin", "refresh", "login", "relay"],
-     "ui": {"region": True, "regionLabel": "WorkBuddy 区域", "authCode": False, "manualToken": True,
-            "loginHint": "WorkBuddy 授权完成后网页提示成功即可；无需授权码。"}},
     {"id": "trae", "name": "Trae", "color": "#3ddba8", "glyph": "TR", "builtin": True,
      "checkinInfo": "接口签到",
      "capabilities": ["credentials", "collectUsage", "collectBalances", "collectAccountUsage",
@@ -813,7 +808,7 @@ def _provider_list() -> list[dict]:
     """合并内置供应商 + providers.json 自定义 + 插件声明（按 id 去重），并应用启停状态。"""
     state = _read_provider_state()
     disabled = {str(x).lower() for x in state.get("disabled") or []}
-    plugins = (PLUGIN_RESULT.get("manifests") or []) if PLUGIN_MANAGER else []
+    plugins = PLUGIN_RESULT.get("manifests") or []
     data = get_platform()
     out: list[dict] = []
 
@@ -840,9 +835,13 @@ def _provider_list() -> list[dict]:
                     "loginHint": f"{spec.get('name') or pid} 为自定义供应商：请使用「手动填写 accessToken」导入账号。"}})
     for m in plugins:
         if "provider" in (m.get("capabilities") or []):
-            add({"id": m["id"], "name": m.get("name") or m["id"], "builtin": bool(m.get("builtin", False)),
+            add({"id": m["id"], "name": m.get("providerName") or m.get("name") or m["id"],
+                 "color": m.get("color") or "#8fb4ff",
+                 "glyph": m.get("glyph") or str(m.get("name") or m["id"])[:2],
+                 "builtin": bool(m.get("builtin", False)),
                  "checkinInfo": "接口签到" if "checkin" in (m.get("capabilities") or []) else "不支持",
-                 "capabilities": m.get("capabilities") or [], "ui": m.get("ui") or {"manualToken": True}})
+                 "capabilities": m.get("capabilities") or [], "ui": m.get("ui") or {"manualToken": True},
+                 "plugin": True, "tag": m.get("tag") or ""})
     return out
 
 
@@ -931,7 +930,7 @@ async def api_platform_accounts(request: Request):
     data = get_platform()
     accounts = data.get("accounts") or []
     keys = [_public_key(k) for k in (data.get("virtualKeys") or [])]
-    return {"accounts": accounts, "keys": keys,
+    return {"accounts": accounts, "data": accounts, "keys": keys,
             "onlineAccountCount": sum(1 for a in accounts if a.get("connected") or a.get("enabled", True)),
             "totalAccountCount": len(accounts), "totalKeyCount": len(keys),
             "activeKeyCount": sum(1 for k in keys if k.get("enabled", True) and not k.get("revokedAt"))}
@@ -985,7 +984,7 @@ async def api_platform_auto_modes(request: Request):
         enabled = settings_map.get("autoModesEnabled", True) is not False and settings_map.get(setting_key, True) is not False
         cands = []
         for ent in _auto_candidates_fn(mid):
-            cands.append({"id": f"{ent['id']}-{'wb' if ent.get('platform') == 'workbuddy' else ent.get('platform')}",
+            cands.append({"id": f"{ent['id']}-{ent.get('tag') or _platform_tag(ent.get('platform'))}",
                           "catalogId": ent.get("id"), "platform": ent.get("platform")})
         modes.append({"id": mid, "mode": mid.split("-", 1)[1], "name": name, "description": desc, "enabled": enabled,
                       "library": library.get(mid, []), "candidates": [c["id"] for c in cands][:8],
@@ -1034,7 +1033,7 @@ async def api_platform_auto_modes_available(request: Request):
         for p, b in (e.get("bindings") or {}).items():
             if not isinstance(b, dict) or b.get("enabled", True) is False:
                 continue
-            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else str(p))
+            tag = _platform_tag(p)
             rate = b.get("creditMultiplier")
             items.append({"id": f"{e.get('id')}-{tag}", "catalogId": e.get("id"), "name": e.get("name") or e.get("id"),
                           "platform": p, "rate": float(rate) if isinstance(rate, (int, float)) else None})
@@ -1432,7 +1431,7 @@ async def relay_models(request: Request):
         for p in bindings:
             if not isinstance(bindings.get(p), dict) or bindings[p].get("enabled", True) is False:
                 continue
-            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else str(p))
+            tag = _platform_tag(p)
             items.append(_model_item(e, p, tag))
     return {"object": "list", "data": items}
 
@@ -1480,19 +1479,18 @@ async def _relay_search(request: Request) -> Any:
     query = str(body.get("query") or body.get("q") or request.query_params.get("query") or request.query_params.get("q") or "").strip()
     if not query:
         raise RelayError(400, "缺少 query 参数", "missing_query")
-    from . import workbuddy_direct as _wb
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
-    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
     last = "没有可用的搜索账号"
-    for acc in accounts[:5]:
-        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
-        if not found:
-            continue
-        r = await _wb.search_with_account(found["doc"], query, int(body.get("max_results") or body.get("limit") or 10),
-                                           bool(body.get("agentic")))
-        if r.get("ok"):
-            return r
-        last = r.get("error") or last
+    for _hook in provider_hub.all().values():
+        fn = _hook.get("search")
+        if callable(fn):
+            try:
+                r = await fn(query, int(body.get("max_results") or body.get("limit") or 10), bool(body.get("agentic")))
+            except Exception as exc:
+                last = str(exc)[:160]
+                continue
+            if isinstance(r, dict) and r.get("ok"):
+                return r
+            last = (r or {}).get("error") or last
     return _json({"error": {"message": "服务暂时不可用，请稍后重试", "type": "server_error", "code": "upstream_unavailable"}}, 502)
 
 
@@ -1567,13 +1565,6 @@ async def api_platform_account_import(request: Request):
             creds.append({"userId": account_id, "accessToken": token, "host": "https://api.trae.cn"})
         os.makedirs(settings.cred_dir, exist_ok=True)
         json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-    elif platform.lower() == "workbuddy":
-        vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
-        os.makedirs(vdir, exist_ok=True)
-        doc = {"version": 1, "accountId": account_id, "auth": {"accessToken": token, "domain": "www.codebuddy.cn"},
-               "account": {"uid": account_id, "nickname": account}}
-        safe_id = account_id.replace("/", "_") or aid[:16]
-        json.dump(doc, open(os.path.join(vdir, f"{safe_id}.json"), "w", encoding="utf-8"), ensure_ascii=False)
     elif platform.lower() in ("deepseek-web", "deepseek web端"):
         # DeepSeek web 端：凭据池 data/credentials/deepseek-web.json（明文 token 只落凭据文件）
         try:
@@ -1592,6 +1583,15 @@ async def api_platform_account_import(request: Request):
             _dsw.write_credentials(accounts_pool)
         except Exception as exc:
             return _err(f"写入 DeepSeek web端 凭据失败: {str(exc)[:120]}", 500)
+    else:
+        hook = provider_hub.get(platform.lower())
+        if hook and callable(hook.get("save_credential")):
+            try:
+                res = hook["save_credential"](account, account_id, token, body, aid)
+            except Exception as exc:
+                return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
+            if isinstance(res, dict) and res.get("ok") is False:
+                return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
     save_platform(data)
     return {"ok": True, "id": aid, "platform": platform}
 
@@ -1760,7 +1760,7 @@ async def api_platform_accounts_model_probe(request: Request):
 @app.post("/api/platform/accounts/{account_id}/reauthorize")
 @app.post("/v1/api/platform/accounts/{account_id}/reauthorize")
 async def api_platform_account_reauthorize(account_id: str, request: Request):
-    """为已有账号重新发起授权登录（WorkBuddy 授权链接 / Trae PKCE 授权码）。"""
+    """为已有账号重新发起授权登录：核心 Trae PKCE 授权码；其他平台由供应商插件 login_start 钩子提供。"""
     _, err = _require_admin(request)
     if err:
         return err
@@ -1769,13 +1769,14 @@ async def api_platform_account_reauthorize(account_id: str, request: Request):
     if not acc:
         return _err("账号不存在", 404)
     plat = str(acc.get("platform") or "").strip().lower()
-    if plat == "workbuddy":
-        region = "global" if ".workbuddy.ai" in str(acc.get("domain") or "") else "cn"
-        result = await _account_login.start_workbuddy_login(region)
-    elif plat == "trae":
+    if plat == "trae":
         result = await _account_login.start_trae_login()
     else:
-        return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
+        hook = provider_hub.get(plat)
+        if hook and callable(hook.get("login_start")):
+            result = await hook["login_start"](acc)
+        else:
+            return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
     if result.get("ok"):
         result["platform"] = acc.get("platform")
         result["account"] = acc.get("account")
@@ -1963,19 +1964,31 @@ def _freeze_list(data: dict, active_only: bool = False) -> list[dict]:
 
 
 def _free_quota_list(data: dict) -> list[dict]:
-    """WorkBuddy 免费模型 24h 配额窗口：下次可激活/重置倒计时。"""
+    """平台免费模型 24h 配额窗口：下次可激活/重置倒计时。"""
     now = int(time.time() * 1000)
     out = []
     for key, w in (data.get("freeQuotaWindows") or {}).items():
         if not isinstance(w, dict):
             continue
         next_at = float(w.get("nextAt") or 0)
-        out.append({"key": key, "accountId": w.get("accountId"), "platform": w.get("platform") or "workbuddy",
+        out.append({"key": key, "accountId": w.get("accountId"), "platform": w.get("platform") or "",
                     "modelId": w.get("modelId"), "startedAt": w.get("startedAt"), "nextAt": next_at,
                     "remainingMs": max(0, int(next_at - now)), "updatedAt": w.get("updatedAt"),
                     "lastResult": w.get("lastResult"), "activatedCount": w.get("activatedCount") or 0})
     out.sort(key=lambda x: x["nextAt"])
     return out
+
+
+def _platform_display_name(pkey: str) -> str:
+    hook = provider_hub.get(pkey)
+    if hook and hook.get("platform"):
+        return str(hook["platform"])
+    if str(pkey).lower() == "trae":
+        return "Trae"
+    for m in (PLUGIN_RESULT.get("manifests") or []):
+        if str(m.get("id")) == str(pkey) and m.get("name"):
+            return str(m["name"])
+    return str(pkey)
 
 
 @app.get("/api/platform/account-models")
@@ -1994,7 +2007,7 @@ async def api_account_models(request: Request):
         for pkey, binding in (e.get("bindings") or {}).items():
             if not isinstance(binding, dict) or binding.get("enabled", True) is False:
                 continue
-            platform = "WorkBuddy" if pkey == "workbuddy" else ("Trae" if pkey == "trae" else str(pkey))
+            platform = _platform_display_name(pkey)
             plat_accounts = [a for a in accounts if str(a.get("platform")) == platform]
             if not plat_accounts:
                 continue
@@ -2032,13 +2045,24 @@ async def api_account_model_freezes(request: Request):
 async def api_platform_free_quota_tick(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return await _free_quota.free_quota_tick()
+    checked = activated = 0
+    for hook in provider_hub.all().values():
+        fn = hook.get("free_quota_tick")
+        if callable(fn):
+            try:
+                r = await fn()
+            except Exception:
+                continue
+            if isinstance(r, dict):
+                checked += int(r.get("checked") or 0)
+                activated += int(r.get("activated") or 0)
+    return {"checked": checked, "activated": activated}
 
 
 @app.get("/api/platform/free-quota")
 @app.get("/v1/api/platform/free-quota")
 async def api_platform_free_quota(request: Request):
-    """WorkBuddy 免费模型配额窗口与倒计时（供前端展示）。"""
+    """平台免费模型配额窗口与倒计时（供前端展示）。"""
     _, err = _require_admin(request)
     if err: return err
     data = get_platform()
@@ -2175,8 +2199,19 @@ async def api_web_search_status(request: Request):
     _, err = _require_admin(request)
     if err: return err
     st = get_platform().get("settings") or {}
+    accounts = ready = 0
+    for hook in provider_hub.all().values():
+        fn = hook.get("search_status")
+        if callable(fn):
+            try:
+                r = fn() or {}
+            except Exception:
+                continue
+            accounts += int(r.get("accounts") or 0)
+            ready += int(r.get("ready") or 0)
     return {"enabled": st.get("webSearchEnabled", True), "defaultLimit": st.get("webSearchDefaultLimit", 10),
-            "defaultAgentic": st.get("webSearchDefaultAgentic") is True, "workbuddyAccounts": 0, "workbuddyReady": 0}
+            "defaultAgentic": st.get("webSearchDefaultAgentic") is True, "workbuddyAccounts": accounts, "workbuddyReady": ready,
+            "searchAccounts": accounts, "searchReady": ready}
 
 
 @app.get("/api/platform/model-gateway/local")
@@ -2253,49 +2288,35 @@ async def api_keys_list(request: Request):
 def _persist_login_account(platform: str, acc: dict) -> dict:
     """把授权得到的账号写入凭据池（vault/收据池）与 platform.json，不记录明文 token。"""
     import hashlib
+    if platform != "Trae":
+        hook = provider_hub.get(platform)
+        if hook and callable(hook.get("persist_account")):
+            return hook["persist_account"](acc)
+        return acc
     data = get_platform()
     accounts = data.setdefault("accounts", [])
-    now = int(time.time() * 1000)
-    if platform == "WorkBuddy":
-        uid = str(acc.get("uid") or acc.get("accountId") or "")
-        nickname = str(acc.get("nickname") or acc.get("account") or uid)
-        doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
-               "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                        "expiresAt": acc.get("expiresAtMs"), "domain": acc.get("domain") or "www.codebuddy.cn"},
-               "account": {"uid": uid, "nickname": nickname}}
-        vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
-        os.makedirs(vdir, exist_ok=True)
-        fname = f"{uid}.json"
-        json.dump(doc, open(os.path.join(vdir, fname), "w", encoding="utf-8"), ensure_ascii=False)
-        file_rel = f"workbuddy-vault/cn/{fname}"
-        aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()
-        acct_name, acct_id = nickname, uid
-    elif platform == "Trae":
-        uid = str(acc.get("userId") or acc.get("accountId") or "")
-        name = str(acc.get("accountName") or acc.get("account") or uid)
-        pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
-        try: pool = json.load(open(pool_path, encoding="utf-8"))
-        except Exception: pool = {"version": 1, "credentials": []}
-        creds = pool.setdefault("credentials", [])
-        for c in creds:
-            if str(c.get("userId")) == uid:
-                c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                          "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                          "expiresAtMs": acc.get("expiresAtMs")})
-                break
-        else:
-            creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                          "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                          "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
-        os.makedirs(settings.cred_dir, exist_ok=True)
-        json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-        file_rel = ".trae-auth.cn.json"
-        aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
-        acct_name, acct_id = name, uid
+    uid = str(acc.get("userId") or acc.get("accountId") or "")
+    name = str(acc.get("accountName") or acc.get("account") or uid)
+    pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
+    try: pool = json.load(open(pool_path, encoding="utf-8"))
+    except Exception: pool = {"version": 1, "credentials": []}
+    creds = pool.setdefault("credentials", [])
+    for c in creds:
+        if str(c.get("userId")) == uid:
+            c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                      "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
+                      "expiresAtMs": acc.get("expiresAtMs")})
+            break
     else:
-        return acc
+        creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                      "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
+                      "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
+    os.makedirs(settings.cred_dir, exist_ok=True)
+    json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
+    file_rel = ".trae-auth.cn.json"
+    aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
     existing = next((a for a in accounts if str(a.get("id")) == aid), None)
-    entry = {"id": aid, "platform": platform, "account": acct_name, "accountId": acct_id, "file": file_rel,
+    entry = {"id": aid, "platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
              "present": True, "enabled": True, "healthy": True, "status": "active",
              "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
@@ -2304,7 +2325,7 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
     else:
         accounts.append(entry)
     save_platform(data)
-    return {"platform": platform, "account": acct_name, "accountId": acct_id, "id": aid}
+    return {"platform": "Trae", "account": name, "accountId": uid, "id": aid}
 
 
 @app.post("/api/platform/account-login/start")
@@ -2314,10 +2335,11 @@ async def api_account_login_start(request: Request):
     if err: return err
     body = await _body(request)
     platform = str(body.get("platform") or "").strip()
-    if platform == "WorkBuddy":
-        return await _account_login.start_workbuddy_login(str(body.get("region") or "cn"))
     if platform == "Trae":
         return await _account_login.start_trae_login()
+    hook = provider_hub.get(platform)
+    if hook and callable(hook.get("login_start")):
+        return await hook["login_start"](str(body.get("region") or "cn"))
     return {"ok": False, "error": f"平台 {platform or '(空)'} 暂不支持授权登录", "platform": platform}
 
 
@@ -2345,7 +2367,8 @@ async def api_account_login_poll(login_id: str, request: Request):
     result = await _account_login.poll_login(login_id)
     if result.get("state") == "done" and result.get("account"):
         acc = result["account"]
-        platform = "Trae" if ("userId" in acc or "accountName" in acc) else "WorkBuddy"
+        info = _account_login.get_login(login_id) or {}
+        platform = str(info.get("platform") or ("Trae" if ("userId" in acc or "accountName" in acc) else ""))
         try:
             saved = _persist_login_account(platform, acc)
             result["account"] = {**acc, **saved}
@@ -2392,57 +2415,23 @@ async def api_rates_refresh(request: Request):
 async def api_web_search_test(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    from . import workbuddy_direct as _wb
     body = await _body(request)
     query = str(body.get("query") or "").strip()
     if not query:
         return _err("搜索词 query 不能为空", 400)
-    data = get_platform()
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
-    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
-    last = "没有可用的 WorkBuddy 账号"
-    for acc in accounts[:5]:
-        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
-        if not found:
-            continue
-        r = await _wb.search_with_account(found["doc"], query, int(body.get("maxResults") or body.get("limit") or 10),
-                                           bool(body.get("agentic")))
-        if r.get("ok"):
-            return r
-        last = r.get("error") or last
+    last = "没有可用的搜索账号"
+    for _hook in provider_hub.all().values():
+        fn = _hook.get("search")
+        if callable(fn):
+            try:
+                r = await fn(query, int(body.get("maxResults") or body.get("limit") or 10), bool(body.get("agentic")))
+            except Exception as exc:
+                last = str(exc)[:160]
+                continue
+            if isinstance(r, dict) and r.get("ok"):
+                return r
+            last = (r or {}).get("error") or last
     return {"ok": False, "error": last}
-
-
-@app.post("/api/platform/workbuddy/direct/test")
-@app.post("/v1/api/platform/workbuddy/direct/test")
-async def api_workbuddy_direct_test(request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    from . import workbuddy_direct as _wb
-    body = await _body(request)
-    model_id = str(body.get("modelId") or "hy4.1-flash")
-    data = get_platform()
-    salt = _wb.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
-    if not salt:
-        return {"ok": False, "error": "WorkBuddy 设备盐缺失", "results": []}
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
-    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
-    results = []
-    ok_any = False
-    for acc in accounts[:5]:
-        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
-        if not found:
-            continue
-        try:
-            r, u = await _wb.chat_complete(found["doc"], salt, model_id,
-                                           {"messages": [{"role": "user", "content": "reply OK"}], "stream": False}, 20000)
-            content = ((r.get("choices") or [{}])[0].get("message") or {}).get("content", "")
-            results.append({"account": acc.get("account"), "ok": True, "content": str(content)[:80]})
-            ok_any = True
-            break
-        except Exception as exc:
-            results.append({"account": acc.get("account"), "ok": False, "error": str(exc)[:160]})
-    return {"ok": ok_any, "modelId": model_id, "results": results}
 
 
 # ---------- 用户 CRUD（补齐 PATCH/DELETE） ----------

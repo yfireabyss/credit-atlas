@@ -6,9 +6,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 files = []
 for base in (os.path.join(ROOT, "backend_py", "app"), os.path.join(ROOT, "plugins", "py")):
     if os.path.isdir(base):
-        for name in os.listdir(base):
-            if name.endswith(".py"):
-                files.append(os.path.join(base, name))
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for name in filenames:
+                if name.endswith(".py"):
+                    files.append(os.path.join(dirpath, name))
 front = os.path.join(ROOT, "frontend", "server.py")
 if os.path.isfile(front):
     files.append(front)

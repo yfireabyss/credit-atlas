@@ -464,6 +464,12 @@ class PluginManager:
         next_routes: dict[str, Any] = {}
         next_manifests: list[dict] = []
         errors: dict[str, str] = {}
+        hub = services.get("provider_hub")
+        if hub is not None and callable(getattr(hub, "clear", None)):
+            try:
+                hub.clear()
+            except Exception:
+                pass
 
         for item in files:
             pid = item["id"]
@@ -517,6 +523,8 @@ class PluginManager:
                 ctx = {
                     "registerRoute": register_route,
                     "register_route": register_route,
+                    "register_provider": (lambda pid, hooks, _h=hub: (_h.register(pid, hooks) if _h is not None else None)),
+                    "provider_hub": hub,
                     "logger": log,
                     "config": config,
                     "app_services": services,
@@ -558,6 +566,10 @@ class PluginManager:
                     "description": pl.get("description") or pl.get("meta", {}).get("description") or "",
                     "capabilities": list(pl.get("capabilities") or []),
                     "ui": ui,
+                    "color": pl.get("color") or "",
+                    "glyph": pl.get("glyph") or "",
+                    "providerName": pl.get("providerName") or "",
+                    "tag": pl.get("tag") or "",
                     "configSchema": schema,
                     "config": config,
                     "slots": list(pl.get("slots") or []),

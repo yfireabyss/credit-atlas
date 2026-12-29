@@ -4,7 +4,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import workbuddy_direct as wb
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+from workbuddy_impl import direct as wb
 
 
 def test_openai_chunk_preserves_cache_fields_from_prompt_tokens_details():

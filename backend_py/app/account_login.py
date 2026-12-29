@@ -1,8 +1,6 @@
-"""账号授权登录（Python 版）：WorkBuddy 授权链接轮询 / Trae PKCE 授权码模式。
+"""账号授权登录（Python 版）：核心提供 Trae PKCE 授权码模式与通用会话管理；
+其余平台（如 WorkBuddy）由供应商插件注册 login_start / login_poll / persist_account 钩子。
 
-- WorkBuddy：POST {billing}/v2/plugin/auth/state 取 state 与 authUrl，浏览器登录后
-  轮询 GET {billing}/v2/plugin/auth/token?state=... 换取 accessToken/refreshToken，
-  再读 /v2/plugin/account 取账号资料。
 - Trae：生成 PKCE（code_verifier / S256 code_challenge），构造 traecli 授权链接
   （auth_from=traecli、auth_type=code、auth_callback_url=http://127.0.0.1:1/authorize）。
   用户在浏览器登录后页面会展示 10 分钟有效的授权码；提交授权码后，后台用 code_verifier
@@ -23,9 +21,8 @@ from typing import Any
 
 import httpx
 
-WB_CN_BASE = "https://www.codebuddy.cn"
-WB_GLOBAL_BASE = "https://www.workbuddy.ai"
-WB_API_PREFIX = "/v2/plugin"
+from . import provider_hub
+
 TRAE_CLIENT_ID = "ono9krqynydwx5"
 TRAE_HOST = "https://api.trae.cn"
 TRAE_APP_VERSION = "1.107.1"
@@ -109,88 +106,6 @@ async def _request_json(method: str, url: str, **kwargs: Any) -> tuple[int, Any]
         except Exception:
             doc = None
         return status, doc
-
-
-# ================= WorkBuddy =================
-
-
-async def start_workbuddy_login(region: str = "cn") -> dict[str, Any]:
-    """开始 WorkBuddy 授权：申请 state 并返回授权链接。"""
-    base = WB_GLOBAL_BASE if region == "global" else WB_CN_BASE
-    try:
-        status, doc = await _request_json(
-            "POST", f"{base}{WB_API_PREFIX}/auth/state?platform=workbuddy",
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            json={},
-        )
-    except Exception as exc:
-        return {"ok": False, "error": f"无法连接 WorkBuddy 授权服务：{str(exc)[:120]}"}
-    if not isinstance(doc, dict):
-        return {"ok": False, "error": f"WorkBuddy 授权服务返回非 JSON（HTTP {status}）"}
-    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
-    state = _first_str(data, ["state", "State"])
-    if not state:
-        return {"ok": False, "error": f"WorkBuddy 授权服务未返回 state（HTTP {status} {_first_str(doc, ['msg', 'message'])}）"}
-    auth_url = _first_str(data, ["authUrl", "auth_url", "url", "Url"]) or (
-        f"{base}/login?platform=workbuddy&state={state}")
-    login_id = _new_login_id("wb")
-    _SESSIONS[login_id] = {
-        "platform": "WorkBuddy", "loginId": login_id, "base": base, "state": state,
-        "region": region, "authUrl": auth_url, "createdAtMs": _now_ms(),
-        "expiresAtMs": _now_ms() + LOGIN_TTL_MS, "done": False, "error": "", "account": None,
-    }
-    return {
-        "ok": True, "loginId": login_id, "platform": "WorkBuddy", "authUrl": auth_url,
-        "expiresInSec": LOGIN_TTL_MS // 1000,
-        "instruction": "请在浏览器打开授权链接并登录 WorkBuddy 账号，完成后点击「我已完成授权」。",
-    }
-
-
-async def _poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
-    try:
-        status, doc = await _request_json(
-            "GET", f"{session['base']}{WB_API_PREFIX}/auth/token?state={session['state']}",
-            headers={"Accept": "application/json"},
-        )
-    except Exception:
-        return {"done": False}
-    if not isinstance(doc, dict):
-        return {"done": False}
-    code = doc.get("code") if isinstance(doc.get("code"), int) else -1
-    if code not in (0, 200):
-        return {"done": False, "pendingMessage": "等待浏览器完成授权…"}
-    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
-    access_token = _first_str(data, ["accessToken", "access_token", "AccessToken"])
-    if not access_token:
-        return {"done": False}
-    refresh_token = _first_str(data, ["refreshToken", "refresh_token", "RefreshToken"])
-    domain = _first_str(data, ["domain", "Domain"]) or session["base"].split("//", 1)[-1]
-    expires_at_ms = _expiry_ms(data, ["expiresAt", "expires_at"], ["expiresIn", "expires_in"])
-    jwt = _jwt_claims(access_token)
-    profile: dict[str, Any] = {}
-    for path in (f"{WB_API_PREFIX}/account", f"{WB_API_PREFIX}/login/account"):
-        try:
-            _st, j = await _request_json(
-                "GET", f"{session['base']}{path}",
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json", "X-Domain": domain},
-                timeout=20.0,
-            )
-            p = j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else {}
-            if _first_str(p, ["uid", "Uid", "userId", "UserID"]):
-                profile = p
-                break
-        except Exception:
-            continue
-    uid = (_first_str(profile, ["uid", "Uid", "userId", "UserID"])
-           or _first_str(jwt, ["sub", "Sub"]) or _first_str(jwt, ["uid", "Uid"]))
-    if not uid:
-        return {"done": True, "error": "登录成功但无法识别账号身份（资料接口与令牌均未返回 uid），请重试或改用桌面端登录。"}
-    nickname = (_first_str(profile, ["nickname", "NickName"])
-                or _first_str(jwt, ["nickname", "NickName", "preferred_username", "preferredUsername"]) or uid)
-    return {"done": True, "account": {
-        "accessToken": access_token, "refreshToken": refresh_token, "expiresAtMs": expires_at_ms,
-        "domain": domain, "uid": uid, "nickname": nickname,
-    }}
 
 
 # ================= Trae =================
@@ -328,7 +243,14 @@ async def poll_login(login_id: str) -> dict[str, Any]:
         session["error"] = "授权会话已过期，请重新发起。"
         return {"state": "error", "error": session["error"]}
     try:
-        result = await (_poll_workbuddy(session) if session["platform"] == "WorkBuddy" else _poll_trae(session))
+        if session["platform"] == "Trae":
+            result = await _poll_trae(session)
+        else:
+            hook = provider_hub.get(session["platform"]) or {}
+            fn = hook.get("login_poll")
+            if not callable(fn):
+                raise RuntimeError(f"平台 {session['platform']} 未注册授权登录适配器")
+            result = await fn(session)
     except Exception as exc:
         return {"state": "pending", "pendingMessage": f"检查授权状态时出错，稍后重试：{str(exc)[:80]}"}
     if not result.get("done"):

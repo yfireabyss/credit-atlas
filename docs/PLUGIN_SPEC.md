@@ -210,3 +210,31 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 - 插件加载失败（语法错误、`plugin` 字段不合法、`configSchema` 校验失败等）不会中断其他插件：失败项出现在 `GET /api/plugins` 的 `errors[id]`，`plugins` 列表不含该项，修复源码后再 `PUT` 或 `POST /api/hot-reload/apply` 即可恢复。
 - `GET /api/plugins/{id}` 这种两段路径留给插件自有状态路由（例如 `/api/plugins/workbuddy`），核心管理 CRUD 统一使用 `/detail`、`/config` 等子路径，互不冲突。
 
+
+## 8. 供应商插件钩子契约（provider_hub）
+
+核心只保留通用网关、登录会话框架、签到调度、账号探测框架与费率刷新汇总；具体平台的协议能力由供应商插件在 `on_load(ctx)` 中通过 `ctx.register_provider(platform, hooks)`（或 `ctx.provider_hub.register`）注册到 `backend_py/app/provider_hub.py`。插件重载时核心先 `clear()` 再重新注册。
+
+| 钩子键 | 形态 | 说明 |
+|---|---|---|
+| `platform` | string | 账号 `platform` 显示名，如 `WorkBuddy`；核心按小写 key 查找 |
+| `tag` | string | 模型别名后缀，如 `wb`（`/v1/models` 中为 `{modelId}-wb`） |
+| `relay` | `async (request, vkey, entry, model, body, path, started)` | 转发 `/chat/completions` 等；由 `gateway._dispatch_entry` 调用，可用 `app.gateway` 的账号排序/冷却/日志等辅助 |
+| `login_start` | `async (region_or_account)` | 发起授权登录，返回 `{ok, loginId, authUrl, ...}` |
+| `login_poll` | `async (session)` | 轮询会话；核心 `account_login.poll_login` 在会话 `platform` 不是 Trae 时调用 |
+| `persist_account` | `sync (acc) -> dict` | 授权成功后把账号写入凭据池与 `platform.json` |
+| `save_credential` | `sync (account, account_id, token, body, aid) -> {ok}` | 手动导入 accessToken 时写入供应商凭据文件 |
+| `checkin` | `async (account) -> dict` | 每日签到；核心 `checkins.checkin_account` 按账号 platform 调用 |
+| `probe` | `async (account) -> {ok,status,error}` | 只读账号探测 |
+| `fetch_rates` | `async () -> {ok,rates,reasoning?,error}` | 实时倍率读取；核心 `rate_refresh.refresh_platform_rates` 汇总 |
+| `search` | `async (query, max_results, agentic) -> {ok,...}` | 联网搜索（`/search`、`/web_search` 与 `/api/platform/web-search/test`） |
+| `search_status` | `sync () -> {accounts, ready}` | 联网搜索可用账号统计（核心合并为 `workbuddyAccounts/workbuddyReady` 等前端兼容字段） |
+| `free_quota_tick` | `async () -> {checked, activated}` | 免费模型配额窗口重激活；前端 `POST /api/platform/free-quota/tick` 触发 |
+| `tick` | `async () -> dict` | 通用后台调度（核心 `provider_hub.tick_loop` 约每 60 秒调用，供定时任务使用） |
+| `direct_test` | `async (body) -> dict` | 供应商直连测试；WorkBuddy 插件同时注册 `POST /api/platform/workbuddy/direct/test` |
+
+约定：
+
+- 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
+- 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/workbuddy_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
+- WorkBuddy 的完整实现位于 `plugins/py/workbuddy_impl/`（direct / relay / login / checkin / probe / rates / search / free_quota / credential / direct_test），核心 `backend_py/app` 不再包含 WorkBuddy 平台协议代码。

@@ -1,15 +1,9 @@
-"""WorkBuddy 免费模型 24h 配额窗口：记录与自动重激活（对应旧 Node #noteFreeModelWindow / #freeQuotaTick）。
-
-- 请求成功调用 0 倍率 WorkBuddy 模型：记录 startedAt=now，nextAt=now+24h01m。
-- 429 带上游重置时间：nextAt=重置时间+1分钟。
-- 后台每分钟检查到点的窗口，发一次 min tokens=1 的请求重新激活 24h 计时。
-"""
+"""WorkBuddy 免费模型 24h 配额窗口：记录与自动重激活（由 WorkBuddy 供应商插件提供）。"""
 from __future__ import annotations
-import asyncio, json, time
+import asyncio, time
 from datetime import datetime, timezone
 
-from .config import settings
-from .platform_state import get_platform, save_platform
+from ._core import core
 
 _BUSY: set[str] = set()
 
@@ -19,36 +13,8 @@ def _now_ms() -> int:
 
 
 def _iso_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{datetime.now(timezone.utc).microsecond // 1000:03d}Z"
-
-
-def note_free_model_window(account_id: str, platform: str, model_id: str, binding: dict | None, reset_at_ms: float | None = None) -> None:
-    if str(platform or "").lower() != "workbuddy":
-        return
-    rate = None
-    if isinstance(binding, dict):
-        try:
-            rate = float(binding.get("creditMultiplier"))
-        except Exception:
-            rate = None
-    if rate != 0:
-        return
-    data = get_platform()
-    wins = data.get("freeQuotaWindows")
-    if not isinstance(wins, dict):
-        wins = {}
-        data["freeQuotaWindows"] = wins
-    key = f"{account_id}|{model_id}"
-    now = _now_ms()
-    w = wins.get(key) if isinstance(wins.get(key), dict) else {"accountId": account_id, "platform": "workbuddy", "modelId": model_id}
-    if reset_at_ms and float(reset_at_ms) > now:
-        w["nextAt"] = int(float(reset_at_ms)) + 60_000
-    else:
-        w["startedAt"] = now
-        w["nextAt"] = now + 24 * 3600 * 1000 + 60_000
-    w["updatedAt"] = _iso_now()
-    wins[key] = w
-    save_platform(data)
+    d = datetime.now(timezone.utc)
+    return d.strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
 
 
 def _parse_reset(text: str) -> int | None:
@@ -65,9 +31,40 @@ def _parse_reset(text: str) -> int | None:
         return None
 
 
+def note_free_model_window(account_id: str, platform: str, model_id: str, binding: dict | None, reset_at_ms: float | None = None) -> None:
+    if str(platform or "").lower() != "workbuddy":
+        return
+    rate = None
+    if isinstance(binding, dict):
+        try:
+            rate = float(binding.get("creditMultiplier"))
+        except Exception:
+            rate = None
+    if rate != 0:
+        return
+    ps = core("platform_state")
+    data = ps.get_platform()
+    wins = data.get("freeQuotaWindows")
+    if not isinstance(wins, dict):
+        wins = {}
+        data["freeQuotaWindows"] = wins
+    key = f"{account_id}|{model_id}"
+    now = _now_ms()
+    w = wins.get(key) if isinstance(wins.get(key), dict) else {"accountId": account_id, "platform": "workbuddy", "modelId": model_id}
+    if reset_at_ms and float(reset_at_ms) > now:
+        w["nextAt"] = int(float(reset_at_ms)) + 60_000
+    else:
+        w["startedAt"] = now
+        w["nextAt"] = now + 24 * 3600 * 1000 + 60_000
+    w["updatedAt"] = _iso_now()
+    wins[key] = w
+    ps.save_platform(data)
+
+
 async def free_quota_tick() -> dict:
     """到点的窗口发一次最小 token 请求，重新开始 24 小时计时。"""
-    data = get_platform()
+    ps = core("platform_state")
+    data = ps.get_platform()
     wins = data.get("freeQuotaWindows")
     if not isinstance(wins, dict) or not wins:
         return {"checked": 0, "activated": 0}
@@ -82,9 +79,11 @@ async def free_quota_tick() -> dict:
         _BUSY.add(key)
         checked += 1
         try:
-            from . import workbuddy_direct as wb
-            data = get_platform()
-            acc = next((a for a in (data.get("accounts") or []) if str(a.get("id")) == str(w.get("accountId")) or str(a.get("accountId")) == str(w.get("accountId"))), None)
+            from . import direct as wb
+            settings = core("config").settings
+            data = ps.get_platform()
+            acc = next((a for a in (data.get("accounts") or [])
+                        if str(a.get("id")) == str(w.get("accountId")) or str(a.get("accountId")) == str(w.get("accountId"))), None)
             if not acc:
                 w["nextAt"] = now + 3600_000
                 continue
@@ -96,9 +95,9 @@ async def free_quota_tick() -> dict:
                 continue
             model_id = str(w.get("modelId") or "")
             try:
-                res, usage = await wb.chat_complete(found["doc"], salt, model_id,
-                                                    {"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1, "stream": False},
-                                                    30000)
+                await wb.chat_complete(found["doc"], salt, model_id,
+                                       {"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1, "stream": False},
+                                       30000)
                 w["lastAttemptAt"] = _iso_now()
                 w["lastResult"] = "ok"
                 w["startedAt"] = now
@@ -115,20 +114,7 @@ async def free_quota_tick() -> dict:
             w["nextAt"] = now + 30 * 60 * 1000
         finally:
             _BUSY.discard(key)
-    data = get_platform()
+    data = ps.get_platform()
     data["freeQuotaWindows"] = wins
-    save_platform(data)
+    ps.save_platform(data)
     return {"checked": checked, "activated": activated}
-
-
-async def free_quota_scheduler_loop():
-    await asyncio.sleep(20)
-    while True:
-        try:
-            await free_quota_tick()
-        except Exception:
-            pass
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            return

@@ -1,0 +1,127 @@
+"""WorkBuddy 授权登录（授权链接轮询 + 凭据 vault 落盘），由供应商插件对外提供。"""
+from __future__ import annotations
+import hashlib, json, os, time
+from typing import Any
+
+from ._core import core
+
+WB_CN_BASE = "https://www.codebuddy.cn"
+WB_GLOBAL_BASE = "https://www.workbuddy.ai"
+WB_API_PREFIX = "/v2/plugin"
+
+
+async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
+    """开始 WorkBuddy 授权：申请 state 并返回授权链接；region 也可传账号 dict 以按其域名选 global/cn。"""
+    al = core("account_login")
+    if isinstance(region, dict):
+        region = "global" if ".workbuddy.ai" in str(region.get("domain") or "") else "cn"
+    region = str(region or "cn")
+    base = WB_GLOBAL_BASE if region == "global" else WB_CN_BASE
+    try:
+        status, doc = await al._request_json(
+            "POST", f"{base}{WB_API_PREFIX}/auth/state?platform=workbuddy",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            json={},
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"无法连接 WorkBuddy 授权服务：{str(exc)[:120]}"}
+    if not isinstance(doc, dict):
+        return {"ok": False, "error": f"WorkBuddy 授权服务返回非 JSON（HTTP {status}）"}
+    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
+    state = al._first_str(data, ["state", "State"])
+    if not state:
+        return {"ok": False, "error": f"WorkBuddy 授权服务未返回 state（HTTP {status} {al._first_str(doc, ['msg', 'message'])}）"}
+    auth_url = al._first_str(data, ["authUrl", "auth_url", "url", "Url"]) or (
+        f"{base}/login?platform=workbuddy&state={state}")
+    login_id = al._new_login_id("wb")
+    al._SESSIONS[login_id] = {
+        "platform": "WorkBuddy", "loginId": login_id, "base": base, "state": state,
+        "region": region, "authUrl": auth_url, "createdAtMs": al._now_ms(),
+        "expiresAtMs": al._now_ms() + al.LOGIN_TTL_MS, "done": False, "error": "", "account": None,
+    }
+    return {
+        "ok": True, "loginId": login_id, "platform": "WorkBuddy", "authUrl": auth_url,
+        "expiresInSec": al.LOGIN_TTL_MS // 1000,
+        "instruction": "请在浏览器打开授权链接并登录 WorkBuddy 账号，完成后点击「我已完成授权」。",
+    }
+
+
+async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
+    """轮询 WorkBuddy 授权状态；done=True 时返回 account。"""
+    al = core("account_login")
+    try:
+        status, doc = await al._request_json(
+            "GET", f"{session['base']}{WB_API_PREFIX}/auth/token?state={session['state']}",
+            headers={"Accept": "application/json"},
+        )
+    except Exception:
+        return {"done": False}
+    if not isinstance(doc, dict):
+        return {"done": False}
+    code = doc.get("code") if isinstance(doc.get("code"), int) else -1
+    if code not in (0, 200):
+        return {"done": False, "pendingMessage": "等待浏览器完成授权…"}
+    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
+    access_token = al._first_str(data, ["accessToken", "access_token", "AccessToken"])
+    if not access_token:
+        return {"done": False}
+    refresh_token = al._first_str(data, ["refreshToken", "refresh_token", "RefreshToken"])
+    domain = al._first_str(data, ["domain", "Domain"]) or session["base"].split("//", 1)[-1]
+    expires_at_ms = al._expiry_ms(data, ["expiresAt", "expires_at"], ["expiresIn", "expires_in"])
+    jwt = al._jwt_claims(access_token)
+    profile: dict[str, Any] = {}
+    for path in (f"{WB_API_PREFIX}/account", f"{WB_API_PREFIX}/login/account"):
+        try:
+            _st, j = await al._request_json(
+                "GET", f"{session['base']}{path}",
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json", "X-Domain": domain},
+                timeout=20.0,
+            )
+            p = j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else {}
+            if al._first_str(p, ["uid", "Uid", "userId", "UserID"]):
+                profile = p
+                break
+        except Exception:
+            continue
+    uid = (al._first_str(profile, ["uid", "Uid", "userId", "UserID"])
+           or al._first_str(jwt, ["sub", "Sub"]) or al._first_str(jwt, ["uid", "Uid"]))
+    if not uid:
+        return {"done": True, "error": "登录成功但无法识别账号身份（资料接口与令牌均未返回 uid），请重试或改用桌面端登录。"}
+    nickname = (al._first_str(profile, ["nickname", "NickName"])
+                or al._first_str(jwt, ["nickname", "NickName", "preferred_username", "preferredUsername"]) or uid)
+    return {"done": True, "account": {
+        "accessToken": access_token, "refreshToken": refresh_token, "expiresAtMs": expires_at_ms,
+        "domain": domain, "uid": uid, "nickname": nickname,
+    }}
+
+
+def persist_account(acc: dict) -> dict:
+    """授权成功后把 WorkBuddy 账号写入 vault 凭据文件与 platform.json。"""
+    ps = core("platform_state")
+    settings = core("config").settings
+    data = ps.get_platform()
+    accounts = data.setdefault("accounts", [])
+    now = int(time.time() * 1000)
+    uid = str(acc.get("uid") or acc.get("accountId") or "")
+    nickname = str(acc.get("nickname") or acc.get("account") or uid)
+    doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
+           "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                    "expiresAt": acc.get("expiresAtMs"), "domain": acc.get("domain") or "www.codebuddy.cn"},
+           "account": {"uid": uid, "nickname": nickname}}
+    vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
+    os.makedirs(vdir, exist_ok=True)
+    fname = f"{uid}.json"
+    json.dump(doc, open(os.path.join(vdir, fname), "w", encoding="utf-8"), ensure_ascii=False)
+    file_rel = f"workbuddy-vault/cn/{fname}"
+    aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()
+    entry = {"id": aid, "platform": "WorkBuddy", "account": nickname, "accountId": uid, "file": file_rel,
+             "present": True, "enabled": True, "healthy": True, "status": "active",
+             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+             "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
+    existing = next((a for a in accounts if str(a.get("id")) == aid), None)
+    if existing:
+        existing.update({k: v for k, v in entry.items() if k != "createdAt"})
+    else:
+        accounts.append(entry)
+    ps.save_platform(data)
+    return {"platform": "WorkBuddy", "account": nickname, "accountId": uid, "id": aid}

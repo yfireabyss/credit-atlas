@@ -8,11 +8,21 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .db import db
 from .config import settings
 from .platform_state import find_virtual_key, get_platform
-from . import workbuddy_direct, trae_direct
-from .free_quota import note_free_model_window
+from . import trae_direct, provider_hub
 
 _ACCOUNT_COOLDOWN: dict[str, float] = {}
 _ACCOUNT_COOLDOWN_UNTIL_FILE = None
+
+
+def _platform_tag(platform: str) -> str:
+    """平台模型 ID 后缀标签：优先取供应商插件注册的 tag，trae 兜底。"""
+    p = str(platform or "")
+    tag = provider_hub.tag_of(p, None)
+    if tag:
+        return str(tag)
+    if p == "trae":
+        return "trae"
+    return p
 
 
 def _cool_file():
@@ -183,8 +193,9 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
     err = None
     streaming = bool(body.get("stream"))
     try:
-        if platform == "workbuddy" and body.get("messages") is not None:
-            return await _relay_workbuddy(request, vkey, entry, model, body, path, started)
+        provider = provider_hub.get(platform)
+        if provider and provider.get("relay") and body.get("messages") is not None:
+            return await provider["relay"](request, vkey, entry, model, body, path, started)
         if platform == "trae" and body.get("messages") is not None:
             return await _relay_trae(request, vkey, entry, model, body, path, started)
         if platform == "deepseek-web" and body.get("messages") is not None:
@@ -265,22 +276,23 @@ def _auto_candidates(model: str) -> list[dict]:
         if not rid or rid in seen:
             continue
         seen.add(rid)
-        # 带平台后缀的 ID 精确匹配；基础 ID 自动展开为 trae 优先、workbuddy 次之的多平台候选
-        if rid.endswith("-trae") or rid.endswith("-wb") or rid.endswith("-deepseek-web"):
-            entry = cache.get(rid)
-            if entry:
+        if rid in cache:
+            entry = cache[rid]
+            if entry.get("alias"):
+                # 带平台后缀的 ID 精确匹配（如 xxx-trae / xxx-wb）
+                out.append(entry)
+                continue
+            # 基础 ID：展开为该模型在各平台上的别名候选（trae 优先）
+            aliases = [e for k, e in cache.items() if k != rid and e.get("id") == rid and e.get("platform") and e.get("alias")]
+            if aliases:
+                aliases.sort(key=lambda e: (0 if e.get("platform") == "trae" else 1,))
+                out.extend(aliases)
+            else:
                 out.append(entry)
             continue
-        expanded = False
-        for p, tag in (("trae", "trae"), ("workbuddy", "wb")):
-            ent = cache.get(f"{rid}-{tag}")
-            if ent:
-                out.append(ent)
-                expanded = True
-        if not expanded:
-            entry = cache.get(rid)
-            if entry:
-                out.append(entry)
+        entry = cache.get(rid)
+        if entry:
+            out.append(entry)
     return out
 
 
@@ -304,121 +316,19 @@ def _load_catalog() -> dict:
                     up = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
                     break
         out[str(bid)] = {"id": bid, "platform": next(iter(bindings), "") if isinstance(bindings, dict) else "",
-                         "upstreamModel": first.get("modelId") or bid, "upstream": up}
+                         "upstreamModel": first.get("modelId") or bid, "upstream": up,
+                         "binding": first, "alias": False, "tag": ""}
         for p, b in (bindings.items() if isinstance(bindings, dict) else []):
-            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else p)
+            tag = _platform_tag(p)
             bup = b.get("upstream") or up
             if not bup.get("baseUrl"):
                 for u in data.get("upstreams", []):
                     if u.get("enabled", True) and u.get("baseUrl"):
                         bup = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
                         break
-            out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup}
+            out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup,
+                                   "binding": b, "alias": True, "tag": tag}
     return out
-
-
-async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
-    data = get_platform()
-    accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "workbuddy"
-                and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts = _order_accounts(accounts)
-    timeout_ms = _stream_timeout_ms()
-    salt = workbuddy_direct.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
-    if not salt:
-        raise RelayError(503, "服务暂时不可用，请稍后重试", "upstream_unavailable")
-    model_id = entry.get("upstreamModel") or model
-    last_err = "没有可用的 WorkBuddy 账号"
-    for acc in accounts:
-        found = workbuddy_direct.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
-        if not found:
-            continue
-        try:
-            if body.get("stream"):
-                # 先拿到第一个真实 chunk 再开始向客户端发送，确保账号失败/限流时能无损切换到下一个账号
-                agen = workbuddy_direct.chat_direct(found["doc"], salt, model_id, body, timeout_ms)
-                first = None
-                try:
-                    async for c in agen:
-                        if c:
-                            first = c
-                            break
-                    if first is None:
-                        raise RuntimeError("WorkBuddy 流为空")
-                except Exception as e:
-                    try: await agen.aclose()
-                    except Exception: pass
-                    last_err = str(e)[:300]
-                    continue
-                try:
-                    note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
-                                           (entry.get("binding") or {}))
-                except Exception:
-                    pass
-                async def gen():
-                    saw_finish = False
-                    cid = first.get("id") or "chatcmpl"
-                    try:
-                        if (first.get("choices") or [{}])[0].get("finish_reason"):
-                            saw_finish = True
-                        yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
-                        it = agen.__aiter__()
-                        while True:
-                            try:
-                                chunk = await asyncio.wait_for(it.__anext__(), timeout=15)
-                            except asyncio.TimeoutError:
-                                yield ": keep-alive\n\n"
-                                continue
-                            except StopAsyncIteration:
-                                break
-                            if not chunk:
-                                continue
-                            if (chunk.get("choices") or [{}])[0].get("finish_reason"):
-                                saw_finish = True
-                            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        pass
-                    # 正常结束（含上游中断）后补齐 finish_reason 与 [DONE]，不在 finally 里 yield（避免 GeneratorExit 异常）
-                    if not saw_finish:
-                        tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
-                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-                        yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    try:
-                        await agen.aclose()
-                    except Exception:
-                        pass
-                    log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
-                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
-            result, usage = await workbuddy_direct.chat_complete(found["doc"], salt, model_id, body, timeout_ms)
-            if not (result.get("choices") or [{}])[0].get("message"):
-                raise RuntimeError("WorkBuddy 返回空消息")
-            try:
-                note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id, entry.get("binding") or {})
-            except Exception:
-                pass
-            log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000),
-                        usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
-            return result
-        except Exception as e:
-            msg = str(e)
-            last_err = msg[:300]
-            _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 300, 60))
-            if "429" in msg:
-                try:
-                    from .free_quota import _parse_reset
-                    note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
-                                           entry.get("binding") or {}, _parse_reset(msg))
-                except Exception:
-                    pass
-                try:
-                    _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
-                except Exception:
-                    pass
-            continue
-    log_request(vkey.get("id"), "workbuddy", model, 502, int((time.monotonic()-started)*1000), path, error=last_err, owner=vkey.get("owner"))
-    raise RelayError(*_public_upstream_error(last_err))
 
 
 async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
@@ -593,9 +503,17 @@ async def _relay_deepseek_web(request: Request, vkey: dict, entry: dict, model: 
 
 
 def _parse_reset_simple(msg: str) -> int | None:
+    """从上游 429 文案解析“重置于 YYYY-MM-DD HH:MM:SS UTC+8”→ 绝对毫秒时间戳。"""
+    import datetime, re as _re
+    m = _re.search(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?", str(msg or ""))
+    if not m:
+        return None
     try:
-        from .free_quota import _parse_reset
-        return _parse_reset(msg)
+        y, mo, d, h, mi = (int(x) for x in m.groups()[:5])
+        sec = int(m.group(6) or 0)
+        dt = datetime.datetime(y, mo, d, h, mi, sec, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+        until = int(dt.timestamp() * 1000)
+        return until if until > int(time.time() * 1000) else None
     except Exception:
         return None
 
@@ -614,7 +532,7 @@ def _freeze_account_model(acc: dict, model_id: str, reason: str, error: str, unt
         prev = fm.get(key) if isinstance(fm.get(key), dict) else {}
         now = int(time.time() * 1000)
         until = until_ms if until_ms and until_ms > now else now + int((data.get("settings") or {}).get("accountModelCooldownMs") or 1800000)
-        rec = {"accountId": aid, "platform": acc.get("platform") or "WorkBuddy", "account": acc.get("account"),
+        rec = {"accountId": aid, "platform": acc.get("platform") or "", "account": acc.get("account"),
                "accountIdText": acc.get("accountId"), "modelId": model_id, "modelKey": str(model_id).lower(),
                "reason": reason, "error": str(error or "")[:300],
                "consecutiveFreezes": int(prev.get("consecutiveFreezes") or 0) + 1,

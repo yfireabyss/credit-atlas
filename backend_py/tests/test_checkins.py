@@ -1,6 +1,9 @@
 import asyncio, sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import checkins as ck
+from app import provider_hub
+
+provider_hub.register("workbuddy", {"platform": "WorkBuddy", "checkin": lambda a: {"ok": True, "status": "claimed"}})
 
 def test_pending_skips_today_done_and_respects_gap():
     import time

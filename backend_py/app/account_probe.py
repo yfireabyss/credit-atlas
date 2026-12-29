@@ -1,6 +1,6 @@
 """账号凭据只读探测与账号-模型巡检（Python 版，对应旧 Node #probeOne / probeAccountModels）。
 
-- WorkBuddy：POST {base}/v2/billing/meter/checkin-activity-status（只读，不消耗积分）
+- 供应商插件平台（如 WorkBuddy）：由插件注册的 probe 钩子探测
 - Trae：POST {base}/trae/api/v2/ug/checkin_credits/status（只读）
 - deepseek-web：走 deepseek_web_direct.verify
 - 其他：按账号 healthy 字段兜底
@@ -14,56 +14,13 @@ import time
 import httpx
 
 from .config import settings
-from . import workbuddy_direct
+from . import provider_hub
 
 SEVEN_DAYS_MS = 7 * 86400000
 
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-
-
-def _wb_base(domain: str) -> str:
-    return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
-
-
-async def _probe_workbuddy(acc: dict) -> dict:
-    found = workbuddy_direct.read_vault_document(settings.cred_dir, str(acc.get("accountId") or ""))
-    doc = (found or {}).get("doc") or {}
-    auth = doc.get("auth") or {}
-    token = str(auth.get("accessToken") or "")
-    if not token:
-        return {"ok": False, "status": "invalid", "error": "缺少 WorkBuddy accessToken"}
-    domain = str(auth.get("domain") or "")
-    base = _wb_base(domain)
-    headers = {
-        "Authorization": f"Bearer {token}", "Accept": "application/json",
-        "Content-Type": "application/json", "User-Agent": "WorkBuddy",
-        "X-Requested-With": "XMLHttpRequest", "X-CodeBuddy-Request": "1",
-        "Origin": base, "Referer": f"{base}/",
-    }
-    uid = (doc.get("account") or {}).get("uid")
-    if uid:
-        headers["X-User-Id"] = str(uid)
-    if domain:
-        headers["X-Domain"] = domain
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.post(f"{base}/v2/billing/meter/checkin-activity-status", headers=headers, content=b"{}")
-    except Exception as exc:
-        return {"ok": False, "status": "error", "error": f"探测失败：{str(exc)[:120]}"}
-    if r.status_code in (401, 403):
-        return {"ok": False, "status": "invalid", "error": f"鉴权失败 HTTP {r.status_code}"}
-    if r.status_code >= 400:
-        return {"ok": False, "status": "error", "error": f"状态查询失败 HTTP {r.status_code}"}
-    try:
-        j = r.json()
-    except Exception:
-        j = None
-    if isinstance(j, dict) and isinstance(j.get("code"), int) and j.get("code") != 0:
-        suffix = f" · {str(j.get('msg'))[:80]}" if j.get("msg") else ""
-        return {"ok": False, "status": "error", "error": f"平台返回 code={j.get('code')}{suffix}"}
-    return {"ok": True, "status": "active", "error": ""}
 
 
 async def _probe_trae(acc: dict) -> dict:
@@ -115,8 +72,9 @@ async def probe_account(acc: dict) -> dict:
     """只读探测一个账号，返回 {ok, status, error}。"""
     plat = str(acc.get("platform") or "").strip().lower()
     try:
-        if plat == "workbuddy":
-            return await _probe_workbuddy(acc)
+        hook = provider_hub.get(plat)
+        if hook and hook.get("probe"):
+            return await hook["probe"](acc)
         if plat == "trae":
             return await _probe_trae(acc)
         if plat in ("deepseek-web", "deepseek web端"):
