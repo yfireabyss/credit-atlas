@@ -30,6 +30,9 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.188.11:3100}
       HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:8080}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:8080}
+      PLUGIN_DIR: /app/plugins
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
@@ -57,9 +60,24 @@ services:
     volumes:
       - ./data:/app/data
       - ./release-src:/app/release-src:ro
+      - ./plugins:/app/plugins:ro
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
+  credit-frontend:
+    build: ./frontend
+    image: credit-frontend:1.0
+    container_name: credit-frontend
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      API_BASE: ${CONSOLE_API_BASE:-http://192.168.188.11:3100}
+    ports:
+      - "192.168.1.5:8080:8080"
+      - "192.168.188.11:8080:8080"
+    depends_on:
+      - credit-mcp
+    # 前端为静态页面：更新页面时只需 docker compose up -d --build credit-frontend，后端与数据库不受影响
   mysql:
     image: mysql:8.4.4
     container_name: credit-mysql
