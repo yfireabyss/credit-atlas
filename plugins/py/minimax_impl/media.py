@@ -972,6 +972,54 @@ async def t2a_websocket_bidi(token: str, body: dict, site: str = "cn", timeout: 
             "segments": len(chunks), "sentences": sentences, "model": model}
 
 
+# ---------------------------------------------------------------------------
+# 官方 OpenAI / Anthropic 兼容端点（api.minimax.cn，按量付费 API Key）
+#   POST /v1/chat/completions
+#   POST /anthropic/v1/messages
+#   POST /anthropic/v1/messages/count_tokens
+# ---------------------------------------------------------------------------
+async def chat_openai(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/chat/completions —— 官方 OpenAI 兼容端点。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    if not isinstance(body.get("messages"), list) or not body.get("messages"):
+        return {"ok": False, "error": "缺少 messages"}
+    code, data, _ = await _request(token, "POST", "/v1/chat/completions", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def chat_anthropic(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /anthropic/v1/messages —— 官方 Anthropic 兼容端点（含 cache_control 主动缓存）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    if not isinstance(body.get("messages"), list) or not body.get("messages"):
+        return {"ok": False, "error": "缺少 messages"}
+    code, data, _ = await _request(token, "POST", "/anthropic/v1/messages", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data,
+            "usage": (data.get("usage") if isinstance(data, dict) else None) or {}}
+
+
+async def chat_anthropic_count_tokens(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /anthropic/v1/messages/count_tokens —— Anthropic 兼容端点的 Token 计数。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    code, data, _ = await _request(token, "POST", "/anthropic/v1/messages/count_tokens", site=site,
+                                   json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "input_tokens": int((data or {}).get("input_tokens") or 0),
+            "raw": data}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -1050,6 +1098,12 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
     if act == "model-get":
         return await model_get(token, str(b.get("modelId") or b.get("model_id") or ""),
                                style=str(b.get("style") or "openai"), site=site)
+    if act == "chat-openai":
+        return await chat_openai(token, b, site)
+    if act == "chat-anthropic":
+        return await chat_anthropic(token, b, site)
+    if act == "chat-anthropic-count-tokens":
+        return await chat_anthropic_count_tokens(token, b, site)
     if act == "text-chat-v2":
         return await text_chat_v2(token, b, site)
     if act == "t2a-ws":

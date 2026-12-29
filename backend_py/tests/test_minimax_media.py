@@ -597,3 +597,18 @@ def test_image_stream_returns_sse(monkeypatch):
     out2 = asyncio.run(m.image_edit("sk", {"model": "MiniMax-H3-Image", "prompt": "cat",
                                            "images": [{"image_url": "u"}], "stream": True}))
     assert out2["ok"] and out2.get("stream") is True
+
+
+def test_official_openai_and_anthropic_endpoints(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"choices": [{"message": {"content": "hi"}}]})
+    out = asyncio.run(m.chat_openai("sk", {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "x"}]}))
+    assert out["ok"] and cap["url"].endswith("/v1/chat/completions")
+    cap2 = _install(monkeypatch, m, {"content": [{"type": "text", "text": "hi"}],
+                                     "usage": {"input_tokens": 5, "output_tokens": 2}})
+    out2 = asyncio.run(m.chat_anthropic("sk", {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "x"}]}))
+    assert out2["ok"] and out2["usage"]["input_tokens"] == 5
+    assert cap2["url"].endswith("/anthropic/v1/messages")
+    _install(monkeypatch, m, {"input_tokens": 12})
+    out3 = asyncio.run(m.chat_anthropic_count_tokens("sk", {"model": "MiniMax-M4", "messages": []}))
+    assert out3["ok"] and out3["input_tokens"] == 12
