@@ -53,3 +53,27 @@ def test_parse_reset_ms_alignment(monkeypatch):
     assert gateway._parse_reset_ms("没有时间") is None
     assert gateway._cooldown_for("HTTP 429 频率限制", 300, 60) > 0
     assert gateway._cooldown_for("HTTP 500", 300, 60) == 60
+
+
+def test_checkin_after_grant_runs_for_new_account(monkeypatch):
+    store = {"accounts": [
+        {"id": "new1", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "checkin": {"enabled": True, "lastStatus": "never", "lastRunAt": None}},
+    ], "settings": {}, "checkins": []}
+    monkeypatch.setattr(ck, "get_platform", lambda: store)
+    monkeypatch.setattr(ck, "save_platform", lambda d: None)
+    called = []
+
+    async def fake(account):
+        called.append(account["id"])
+        return {"ok": True, "status": "claimed", "message": "ok"}
+
+    monkeypatch.setattr(ck, "checkin_account", fake)
+    r = asyncio.run(ck.checkin_after_grant("new1", "WorkBuddy"))
+    assert called == ["new1"] and r and r["ok"] is True
+
+
+def test_checkin_after_grant_skips_platform_without_hook(monkeypatch):
+    store = {"accounts": [{"id": "x1", "platform": "NoSuchPlatform", "enabled": True}], "settings": {}}
+    monkeypatch.setattr(ck, "get_platform", lambda: store)
+    assert asyncio.run(ck.checkin_after_grant("x1", "NoSuchPlatform")) is None

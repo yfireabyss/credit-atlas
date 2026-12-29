@@ -1682,6 +1682,11 @@ async def api_platform_account_import(request: Request):
             save_platform(data)
     except Exception:
         pass
+    # 新增账号成功后立即签到一次（核心统一负责，失败不影响账号落库）
+    try:
+        await _checkins.checkin_after_grant(aid, platform)
+    except Exception:
+        pass
     return {"ok": True, "id": aid, "platform": platform}
 
 
@@ -2683,6 +2688,11 @@ async def api_account_login_poll(login_id: str, request: Request):
             probed = {}
         if probed:
             result["account"] = {**acct, **probed}
+        # 授权（新增或重新授权）成功后立即签到一次
+        try:
+            await _checkins.checkin_after_grant(str(acct.get("id") or acct.get("accountId") or ""), platform)
+        except Exception:
+            pass
     return result
 
 

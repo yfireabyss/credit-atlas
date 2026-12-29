@@ -121,6 +121,36 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
     return pending
 
 
+async def checkin_after_grant(account_id: str, platform: str = "") -> dict | None:
+    """新增账号 / 重新授权成功后由核心立即执行一次签到。
+
+    签到失败不影响账号落库（调用方用 try 包住）：这里只返回结果，不抛异常。
+    签到的账号是刚写入 platform.json 的那条记录（按 id 或 accountId 定位）。
+    """
+    try:
+        data = get_platform()
+        target = None
+        want = str(account_id or "")
+        for a in data.get("accounts") or []:
+            if want and (str(a.get("id")) == want or str(a.get("accountId")) == want):
+                target = a
+                break
+        if target is None and platform:
+            # 兜底：刚授权时只有 accountId 没拿全，取该平台最近更新的账号
+            cands = [a for a in (data.get("accounts") or [])
+                     if str(a.get("platform") or "").lower() == str(platform).lower()]
+            if len(cands) == 1:
+                target = cands[0]
+        if target is None:
+            return None
+        hook = provider_hub.get(str(target.get("platform") or ""))
+        if not hook or not hook.get("checkin"):
+            return None
+        return await run_checkins(str(target.get("id")))
+    except Exception:
+        return None
+
+
 async def automatic_checkin_tick() -> dict | None:
     """后台单轮：每轮只签一个待签账号（调用间隔由调度循环控制）。"""
     data = get_platform()
