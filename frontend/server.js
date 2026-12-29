@@ -1,7 +1,7 @@
 // 独立前端容器：提供静态控制台页面，并把 /api、/v1、/mcp 等请求反向代理到后端容器。
 // 容器间通过 Docker Compose 服务名/容器名 DNS（credit-mcp:3100）寻址，不写死任何 IP。
 import http from 'node:http';
-import { consoleHtml } from './lib/console.js';
+import { consoleHtml } from '../lib/console.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const API_TARGET = (process.env.API_TARGET || 'http://credit-mcp:3100').replace(/\/+$/, '');
