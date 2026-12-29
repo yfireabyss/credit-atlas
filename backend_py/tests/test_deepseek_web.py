@@ -357,3 +357,32 @@ def test_auth_headers_keep_stable_device_id():
     h3 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A"})
     h4 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-B"})
     assert h3["x-device-id"] == h4["x-device-id"]  # token 换了 deviceId 不变
+
+
+def test_identity_keys_extract_phone():
+    """PLUGIN_SPEC 第11节：DeepSeek web 端以手机号为稳定身份键（账号池防重必须命中）。"""
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay = importlib.import_module("deepseek_web_impl.relay")
+    keys = relay.identity_keys({"accountId": "deepseek-web-18653762913",
+                                "account": "DeepSeek web端 · 18653762913"})
+    assert keys == ["18653762913"]
+
+
+def test_plugin_registers_keepalive_and_identity_keys_hooks():
+    """钩子注册表符合 PLUGIN_SPEC 8.3 / 第12节：keepalive + identity_keys 均已注册。"""
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    mod = importlib.import_module("deepseek_web")
+    seen = {}
+
+    class Ctx:
+        def register_route(self, *a, **k):
+            pass
+
+        def register_provider(self, k, hooks):
+            seen["hooks"] = hooks
+
+    mod.on_load(Ctx())
+    h = seen["hooks"]
+    assert callable(h.get("keepalive")) and callable(h.get("identity_keys"))

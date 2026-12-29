@@ -118,31 +118,55 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
     dsw.write_credentials(pool)
     try:
         _sync_platform_accounts(str(hit.get("id") or ""), str(hit.get("label") or ""), exp, now)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("deepseek_expiry_sync_failed", exc, account=str(hit.get("label") or ""))
     return {"ok": True, "expiresAtMs": exp}
 
 
 def _sync_platform_accounts(account_id: str, label: str, expires_at_ms: int, obtained_at_ms: int = 0) -> None:
-    """把到期时间写回 platform.json 的账号行（核心 refresh 调度按它判定窗口）。"""
+    """把到期时间写回 platform.json 的账号行（核心 refresh 调度按它判定窗口）。
+
+    走 `platform_state.update_platform` 原子读改写（ARCHITECTURE：读→await→写必须用 update_platform），
+    账号定位走 `accounts.find_account_by_any`（不内联遍历 accounts）。
+    """
+    from ._core import core as _core
+    ps = _core("platform_state")
+    accounts = _core("accounts")
+
+    def _mut(d):
+        hit = None
+        for key in (account_id, label):
+            if key:
+                hit = accounts.find_account_by_any(d, key)
+                if hit is not None:
+                    break
+        if hit is None:
+            for a in accounts.accounts_for_platform(d, "DeepSeek web端"):
+                if (account_id and str(a.get("accountId") or "") == account_id) or (
+                        label and str(a.get("account") or "") == label):
+                    hit = a
+                    break
+        if hit is None:
+            return None
+        hit["expiresAtMs"] = int(expires_at_ms or 0)
+        if obtained_at_ms:
+            hit["obtainedAtMs"] = int(obtained_at_ms)
+        hit["refreshable"] = True
+        hit.pop("refreshRevoked", None)
+        return True
+
+    try:
+        ps.update_platform(_mut)
+    except Exception as exc:
+        _log_error("deepseek_expiry_sync_failed", exc, account=label, accountId=account_id)
+
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
     try:
         from ._core import core as _core
-        ps = _core("platform_state")
-        data = ps.get_platform()
-        changed = False
-        for a in data.get("accounts") or []:
-            if str(a.get("platform") or "").lower() not in ("deepseek web端", "deepseek-web"):
-                continue
-            if (account_id and str(a.get("accountId") or "") == account_id) or (
-                    label and str(a.get("account") or "") == label):
-                a["expiresAtMs"] = int(expires_at_ms or 0)
-                if obtained_at_ms:
-                    a["obtainedAtMs"] = int(obtained_at_ms)
-                a["refreshable"] = True
-                a.pop("refreshRevoked", None)
-                changed = True
-        if changed:
-            ps.save_platform(data)
+        _core("error_log").error(event, exc, component="deepseek_web", plugin_id="deepseek-web",
+                                 origin="plugin", **context)
     except Exception:
         pass
 
@@ -203,18 +227,39 @@ def _ensure_expiry(acc: dict) -> int:
     try:
         from ._core import core as _core
         ps = _core("platform_state")
-        data = ps.get_platform()
-        for a in data.get("accounts") or []:
-            if str(a.get("platform") or "").lower() in ("deepseek web端", "deepseek-web") and (
-                    str(a.get("id") or "") == str(acc.get("id") or "")
-                    or str(a.get("accountId") or "") == str(acc.get("accountId") or "")):
-                a["expiresAtMs"] = exp
-                a["obtainedAtMs"] = now
-                a["refreshable"] = True
-        ps.save_platform(data)
-    except Exception:
-        pass
+        accounts = _core("accounts")
+        aid = str(acc.get("id") or "")
+        acct_id = str(acc.get("accountId") or "")
+
+        def _mut(d):
+            hit = accounts.find_account_by_any(d, aid, acct_id)
+            if hit is None:
+                return None
+            hit["expiresAtMs"] = exp
+            hit["obtainedAtMs"] = now
+            hit["refreshable"] = True
+            return True
+
+        ps.update_platform(_mut)
+    except Exception as exc:
+        _log_error("deepseek_expiry_sync_failed", exc, account=str(acc.get("account") or ""),
+                   accountId=str(acc.get("accountId") or ""))
     return exp
+
+
+def identity_keys(acc: dict) -> list[str]:
+    """插件专有身份键（PLUGIN_SPEC 第 11 节）：DeepSeek web 端同一号是手机号。
+
+    账号行 accountId 形如 deepseek-web-18653762913、account 形如「DeepSeek web端 · 18653762913」，
+    把其中的 11 位手机号提出来作为稳定身份键，重复账号检测/导入防重才能命中。
+    """
+    import re as _re
+    keys: list[str] = []
+    for k in ("accountId", "account"):
+        m = _re.search(r"1\d{10}", str(acc.get(k) or ""))
+        if m and m.group(0) not in keys:
+            keys.append(m.group(0))
+    return keys
 
 
 async def probe(acc: dict) -> dict:
@@ -249,6 +294,6 @@ async def keepalive(acc: dict) -> dict:
         return {"ok": False, "status": "invalid", "error": "DeepSeek web端 token 已失效，请重新授权"}
     try:
         _ensure_expiry(acc)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("deepseek_keepalive_expiry_failed", exc, account=str(acc.get("account") or ""))
     return {"ok": True, "status": "active", "error": ""}
