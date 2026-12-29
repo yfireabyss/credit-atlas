@@ -1,0 +1,146 @@
+"""Trae 供应商插件（Python 契约 v1）。
+
+- 全部 Trae 平台能力由本插件提供：授权登录（PKCE 授权码）、签到、账号探测、费率刷新、
+  协议级转发 attempt（核心 gateway 通用引擎负责并发/轮换/流式）；
+- 凭据：data/credentials/.trae-auth.cn.json（由本插件 trae_impl/direct.py 读取）；
+- 路由：GET /api/plugins/trae、GET /api/plugins/trae/accounts、GET /api/platform/trae/callback。
+"""
+from __future__ import annotations
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+
+def _get(ctx, key, default=None):
+    if isinstance(ctx, dict):
+        return ctx.get(key, default)
+    return getattr(ctx, key, default)
+
+
+def _platform_module():
+    try:
+        from app import platform_state  # 容器内：/app/app
+    except ImportError:
+        from backend_py.app import platform_state
+    return platform_state
+
+
+def _admin_guard(auth, request):
+    if auth is None or not hasattr(request, "headers"):
+        return None
+    try:
+        ident = auth.identify(request)
+    except Exception:
+        ident = None
+    if not ident:
+        return {"ok": False, "error": "未授权：请登录或提供 API Key"}
+    role = str(ident.get("role") or (ident.get("user") or {}).get("role") or "user").lower()
+    if role not in ("admin", "superadmin"):
+        return {"ok": False, "error": "需要管理员权限"}
+    return None
+
+
+def on_load(ctx):
+    from trae_impl import (relay as relay_mod, login as login_mod, checkin as checkin_mod,
+                           probe as probe_mod, rates as rates_mod)
+    register_route = _get(ctx, "register_route")
+    auth = _get(ctx, "auth") or _get(ctx, "security")
+    try:
+        ps = _platform_module()
+    except Exception:
+        ps = None
+
+    def _data():
+        try:
+            return ps.get_platform() if ps is not None else {}
+        except Exception:
+            return {}
+
+    def _accounts(data):
+        return [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").lower() == "trae"]
+
+    def status(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        data = _data()
+        accounts = _accounts(data)
+        enabled = [a for a in accounts if a.get("enabled", True) is not False and a.get("present", True) is not False]
+        healthy = [a for a in enabled if a.get("healthy") or a.get("status") == "active"]
+        return {"ok": True, "plugin": "trae", "platform": "trae", "name": "Trae",
+                "accounts": {"total": len(accounts), "enabled": len(enabled), "healthy": len(healthy)}}
+
+    def accounts_view(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        data = _data()
+        rows = []
+        for a in _accounts(data):
+            ck = a.get("checkin") or {}
+            rows.append({"id": a.get("id"), "account": a.get("account"), "accountId": a.get("accountId"),
+                         "enabled": a.get("enabled", True) is not False, "status": a.get("status") or "",
+                         "healthy": bool(a.get("healthy")), "priority": a.get("priority"),
+                         "present": a.get("present", True) is not False,
+                         "checkin": {"lastRunAt": ck.get("lastRunAt"), "lastStatus": ck.get("lastStatus")},
+                         "expiresAtMs": a.get("expiresAtMs")})
+        return {"ok": True, "plugin": "trae", "platform": "trae", "accounts": rows, "total": len(rows)}
+
+    def trae_callback(request):
+        qp = getattr(request, "query_params", {}) or {}
+        return login_mod.accept_callback(qp.get("code") or "", qp.get("state") or "", qp.get("login_id") or "")
+
+    if callable(register_route):
+        register_route("GET", "/api/plugins/trae", status)
+        register_route("GET", "/api/plugins/trae/accounts", accounts_view)
+        register_route("GET", "/api/platform/trae/callback", trae_callback)
+        register_route("GET", "/v1/api/platform/trae/callback", trae_callback)
+
+    hooks = {
+        "platform": "Trae",
+        "tag": "trae",
+        "prepare_account": relay_mod.prepare_account,
+        "stream_attempt": relay_mod.stream_attempt,
+        "complete_attempt": relay_mod.complete_attempt,
+        "login_start": login_mod.start_trae_login,
+        "login_poll": login_mod.poll_trae,
+        "login_submit_code": login_mod.submit_code,
+        "login_callback": login_mod.accept_callback,
+        "persist_account": login_mod.persist_account,
+        "save_credential": login_mod.save_credential,
+        "checkin": checkin_mod.checkin_trae,
+        "probe": probe_mod.probe_trae,
+        "fetch_rates": rates_mod.fetch_trae_rates,
+    }
+    reg = _get(ctx, "register_provider")
+    hub = _get(ctx, "provider_hub")
+    try:
+        if callable(reg):
+            reg("trae", hooks)
+        elif hub is not None and hasattr(hub, "register"):
+            hub.register("trae", hooks)
+    except Exception:
+        pass
+    return status
+
+
+plugin = {
+    "id": "trae",
+    "name": "Trae 供应商插件",
+    "providerName": "Trae",
+    "version": "1.0.0",
+    "color": "#3ddba8",
+    "glyph": "TR",
+    "tag": "trae",
+    "apiVersion": 1,
+    "description": "Trae 平台供应商：授权登录、凭据池、签到、探测、费率刷新与协议级转发 attempt。",
+    "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
+                     "collectAccountUsage", "checkin", "refresh", "login", "relay"],
+    "ui": {"region": False, "authCode": True,
+           "authCodeLabel": "Trae 授权码（授权页上显示的 10 分钟有效码）：", "manualToken": True,
+           "loginHint": "Trae 授权完成后页面会显示 10 分钟有效的授权码，请复制并粘贴到下方。"},
+    "on_load": on_load,
+}

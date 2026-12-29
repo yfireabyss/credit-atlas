@@ -1,4 +1,4 @@
-"""自动签到与错峰调度（Trae 核心内置；其余平台由供应商插件注册 checkin 钩子）。
+"""自动签到与错峰调度（核心提供错峰/历史/开关框架；具体平台签到由供应商插件注册 checkin 钩子）。
 
 - 每个 checkinAccountGapMs（未设置时用 checkinIntervalMs，默认 5 分钟）只签一个待签账号，
   实现同一供应商多账号自动错开时间，避免同时请求触发平台限流。
@@ -13,7 +13,7 @@ from .config import settings
 from .platform_state import get_platform, save_platform
 from . import provider_hub
 
-CHECKIN_PLATFORMS = {"Trae"}
+CHECKIN_PLATFORMS: set[str] = set()
 
 
 def _checkin_platforms() -> set[str]:
@@ -38,61 +38,8 @@ async def _post(client: httpx.AsyncClient, url: str, headers: dict, timeout: flo
     return await client.post(url, headers=headers, content=b"{}", timeout=timeout)
 
 
-async def checkin_trae(account: dict) -> dict:
-    try:
-        pool = json.load(open(f"{settings.cred_dir}/.trae-auth.cn.json", encoding="utf-8"))
-    except Exception:
-        raise RuntimeError("找不到 Trae 账号凭据")
-    credential = next((c for c in (pool.get("credentials") or [])
-                       if str(c.get("userId")) == str(account.get("accountId"))), None)
-    if not credential:
-        raise RuntimeError("找不到 Trae 账号凭据")
-    base = str(credential.get("host") or "https://api.trae.cn")
-    dev = account.get("device") or {}
-    device_id = str(dev.get("sessionId") or dev.get("machineId") or "")
-    headers = {
-        "Authorization": f"Cloud-IDE-JWT {credential.get('accessToken') or ''}",
-        "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0",
-        "Origin": "https://www.trae.cn",
-        "Referer": "https://www.trae.cn/",
-    }
-    if device_id:
-        headers["x-device-id"] = device_id
-
-    def _msg(resp: httpx.Response):
-        try: return resp.json()
-        except Exception: return None
-
-    async with httpx.AsyncClient() as client:
-        before = await _post(client, f"{base}/trae/api/v2/ug/checkin_credits/status", headers)
-        bj = _msg(before)
-        if not before.is_success:
-            return {"ok": False, "status": "failed", "message": f"状态查询失败 HTTP {before.status_code}"}
-        if isinstance(bj, dict) and bj.get("checked_in") is True:
-            return {"ok": True, "status": "already", "credit": float(bj.get("credits") or 0), "message": "今天已领取"}
-        if isinstance(bj, dict) and bj.get("enable") is False:
-            return {"ok": False, "status": "failed", "message": "当前账号签到活动未启用"}
-        claim = await _post(client, f"{base}/trae/api/v2/ug/checkin_credits/claim", headers)
-        cj = _msg(claim)
-        code = (cj or {}).get("code", -1) if isinstance(cj, dict) else -1
-        try: code = int(code)
-        except Exception: code = -1
-        if not claim.is_success or code != 0:
-            suffix = "；请稍后重试，勿高频重复领取" if code == 9074 else ("；该设备今日已有领取记录" if code == 9095 else "")
-            msg = ((cj or {}).get("message") if isinstance(cj, dict) else None) or f"领取失败 code={code}"
-            return {"ok": False, "status": "failed", "code": code, "message": (msg + suffix)[:240]}
-        after = await _post(client, f"{base}/trae/api/v2/ug/checkin_credits/status", headers)
-        aj = _msg(after)
-        if not isinstance(aj, dict) or aj.get("checked_in") is not True:
-            return {"ok": False, "status": "failed", "message": "领取接口已返回，但状态尚未确认到账"}
-        return {"ok": True, "status": "claimed", "credit": float(aj.get("credits") or 0), "message": "签到已确认"}
-
-
 async def checkin_account(account: dict) -> dict:
     platform = str(account.get("platform") or "")
-    if platform == "Trae":
-        return await checkin_trae(account)
     hook = provider_hub.get(platform)
     if hook and hook.get("checkin"):
         return await hook["checkin"](account)

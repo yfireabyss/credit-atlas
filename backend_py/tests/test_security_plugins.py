@@ -353,7 +353,7 @@ def test_plugin_update_in_place_and_builtin_readonly(isolated):
     )
     # 内置插件直接改源码应拒绝（只读）
     (isolated["plugin_dir"] / "builtin_demo.py").write_text(
-        PLUGIN_CODE.replace('"id": "demo"', '"id": "builtin_demo"'), encoding="utf-8")
+        PLUGIN_CODE.replace('"id": "demo"', '"id": "builtin_demo"').replace('/api/plugins/demo', '/api/plugins/builtin_demo'), encoding="utf-8")
     denied = mgr.update("builtin_demo", code="# changed\n")
     assert denied["ok"] is False and denied.get("builtin") is True
     assert mgr.update("not-exist", code="x")["ok"] is False

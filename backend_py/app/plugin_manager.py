@@ -267,6 +267,9 @@ class PluginManager:
         self.routes: dict[str, Any] = {}
         self.manifests: list[dict] = []
         self.errors: dict[str, str] = {}
+        self.error_details: dict[str, dict] = {}
+        self.quarantined: dict[str, dict] = {}
+        self.startup_report: dict[str, Any] = {}
         self._file_hashes: dict[str, str] = {}
 
     # ---------- 状态持久化 ----------
@@ -293,6 +296,11 @@ class PluginManager:
         else:
             disabled.add(pid)
         st["disabled"] = sorted(disabled)
+        if enabled and isinstance(st.get("quarantined"), dict):
+            norm = pid.replace("_", "-").lower()
+            for k in list(st["quarantined"].keys()):
+                if k == pid or str(k).replace("_", "-").lower() == norm:
+                    st["quarantined"].pop(k, None)
         st["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
         self.save_state(st)
         return {"ok": True, "id": pid, "enabled": bool(enabled)}
@@ -302,7 +310,7 @@ class PluginManager:
         found: dict[str, dict] = {}
         for directory in (self.builtin_dir, self.user_dir):
             try:
-                names = sorted(n for n in os.listdir(directory) if n.endswith(".py") and not n.startswith("."))
+                names = sorted(n for n in os.listdir(directory) if n.endswith(".py") and n != "__init__.py" and not n.startswith("."))
             except OSError:
                 continue
             for name in names:
@@ -361,6 +369,8 @@ class PluginManager:
         disabled = set(st.get("disabled") or [])
         disabled.discard(pid)
         st["disabled"] = sorted(disabled)
+        if isinstance(st.get("quarantined"), dict):
+            st["quarantined"].pop(pid, None)
         st["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
         self.save_state(st)
         self._file_hashes = self._snapshot(self.list_files())
@@ -408,6 +418,7 @@ class PluginManager:
                 except OSError:
                     pass
         self._file_hashes = self._snapshot(self.list_files())
+        self._clear_quarantine(pid)
         return {"ok": True, "id": pid, "file": str(target),
                 "hasUi": bool(self.ui_module_path(pid))}
 
@@ -431,6 +442,35 @@ class PluginManager:
         self._file_hashes = self._snapshot(self.list_files())
         return {"ok": True, "id": pid, "removed": True}
 
+    # ---------- 启动校验 / 失败隔离 / 错误日志 ----------
+    def _write_error_log(self, record: dict) -> None:
+        """把插件失败详情追加写入 data/plugin-errors.log（JSONL，方便事后修复）。"""
+        try:
+            path = Path(settings.data_dir) / "plugin-errors.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _clear_quarantine(self, plugin_id: str) -> None:
+        st = self.load_state()
+        q = st.get("quarantined")
+        if not isinstance(q, dict):
+            return
+        norm = str(plugin_id).replace("_", "-").lower()
+        hit = [k for k in q if k == plugin_id or str(k).replace("_", "-").lower() == norm]
+        if hit:
+            for k in hit:
+                q.pop(k, None)
+            st["quarantined"] = q
+            self.save_state(st)
+
+    def get_quarantine(self) -> dict:
+        st = self.load_state()
+        q = st.get("quarantined")
+        return q if isinstance(q, dict) else {}
+
     # ---------- 加载 ----------
     def _load_module(self, item: dict):
         path = item["file"]
@@ -449,7 +489,7 @@ class PluginManager:
 
     def load(self, app_services: dict | None = None, logger: Any = None,
              force: bool = False) -> dict[str, Any]:
-        """加载所有已启用插件，原子替换路由表；返回 {routes, manifests, errors, slots}。"""
+        """加载所有已启用插件：逐插件启动校验，失败记录日志并隔离（不中断其它插件与系统启动）。"""
         services = dict(self.app_services)
         if app_services:
             services.update(app_services)
@@ -458,12 +498,20 @@ class PluginManager:
         snapshot = self._snapshot(files)
         if not force and not self.needs_reload() and self.manifests:
             return {"routes": dict(self.routes), "manifests": list(self.manifests),
-                    "errors": dict(self.errors), "slots": list(self.slots)}
+                    "errors": dict(self.errors), "errorDetails": dict(self.error_details),
+                    "quarantined": dict(self.quarantined), "summary": dict(self.startup_report),
+                    "slots": list(self.slots)}
 
-        disabled = set(self.load_state().get("disabled") or [])
+        state = self.load_state()
+        disabled = set(state.get("disabled") or [])
+        prev_q = state.get("quarantined") if isinstance(state.get("quarantined"), dict) else {}
         next_routes: dict[str, Any] = {}
         next_manifests: list[dict] = []
         errors: dict[str, str] = {}
+        details: dict[str, dict] = {}
+        quarantined: dict[str, dict] = {}
+        loaded_ids: set[str] = set()
+        stats = {"loaded": 0, "failed": 0, "disabled": 0, "quarantined": 0}
         hub = services.get("provider_hub")
         if hub is not None and callable(getattr(hub, "clear", None)):
             try:
@@ -471,12 +519,63 @@ class PluginManager:
             except Exception:
                 pass
 
+        def _fail(pid: str, stage: str, exc: BaseException, item: dict, plugin_id: str = "") -> None:
+            msg = str(exc).strip()[:300] or exc.__class__.__name__
+            tb = traceback.format_exc()[:4000]
+            rec = {"id": pid, "pluginId": plugin_id or pid, "stage": stage, "error": msg,
+                   "traceback": tb, "file": str(item.get("file") or ""),
+                   "fingerprint": snapshot.get(pid), "at": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+            errors[pid] = f"{stage}: {msg}"
+            details[pid] = rec
+            quarantined[pid] = rec
+            stats["failed"] += 1
+            self._write_error_log(rec)
+            try:
+                log.error("[plugins] FAILED id=%s stage=%s error=%s", pid, stage, msg)
+            except Exception:
+                pass
+            try:
+                print(f"[plugins] FAILED id={pid} stage={stage} error={msg}", flush=True)
+            except Exception:
+                pass
+
         for item in files:
             pid = item["id"]
             if pid in disabled:
+                stats["disabled"] += 1
                 continue
+            fp = snapshot.get(pid)
+            oldq = prev_q.get(pid) if isinstance(prev_q.get(pid), dict) else None
+            if oldq and oldq.get("fingerprint") == fp:
+                # 上次启动失败且文件未变：直接隔离跳过，但错误仍然可见（接口/日志）
+                quarantined[pid] = oldq
+                errors[pid] = f"quarantined({oldq.get('stage')}): {oldq.get('error')}"
+                details[pid] = {**oldq, "quarantined": True, "file": str(item["file"])}
+                stats["quarantined"] += 1
+                try:
+                    log.warning("[plugins] SKIP quarantined id=%s stage=%s error=%s", pid, oldq.get("stage"), oldq.get("error"))
+                except Exception:
+                    pass
+                continue
+            staged_routes: dict[str, Any] = {}
+            staged_providers: dict[str, tuple[str, dict]] = {}
+            registered: list[str] = []
+            stage = "read"
+            plugin_id = ""
             try:
+                path = item["file"]
+                try:
+                    src = path.read_text(encoding="utf-8")
+                except Exception as exc:
+                    raise RuntimeError(f"读取失败: {exc}") from exc
+                stage = "syntax"
+                try:
+                    compile(src, str(path), "exec")
+                except SyntaxError as exc:
+                    raise ValueError(f"语法错误 line {exc.lineno}: {exc.msg}") from exc
+                stage = "import"
                 mod = self._load_module(item)
+                stage = "manifest"
                 pl = getattr(mod, "plugin", None)
                 if pl is None:
                     default = getattr(mod, "default", None)
@@ -484,23 +583,44 @@ class PluginManager:
                         pl = default
                     elif callable(getattr(mod, "apply", None)):
                         pl = {
-                            "id": pid,
-                            "apply": getattr(mod, "apply"),
+                            "id": pid, "apply": getattr(mod, "apply"),
                             "inject": getattr(mod, "inject", []),
                             "configSchema": getattr(mod, "Config", getattr(mod, "configSchema", None)),
                         }
                     else:
-                        continue
+                        raise ValueError("缺少 plugin 清单或 apply 入口")
                 if not isinstance(pl, dict):
                     raise TypeError("plugin 必须是字典")
                 plugin_id = str(pl.get("id") or pid).strip()
                 if not ID_RE.fullmatch(plugin_id):
                     raise ValueError(f"插件 ID 非法: {plugin_id}")
+                if pid in disabled or plugin_id in disabled:
+                    stats["disabled"] += 1
+                    continue
+                if plugin_id in loaded_ids:
+                    raise ValueError(f"插件 ID 重复: {plugin_id}")
                 api_version = pl.get("apiVersion", 1)
-                if int(api_version) != 1:
+                try:
+                    api_int = int(api_version)
+                except Exception as exc:
+                    raise ValueError(f"apiVersion 非法: {api_version}") from exc
+                if api_int != 1:
                     raise ValueError(f"apiVersion 仅支持 1，收到 {api_version}")
-
+                caps = pl.get("capabilities")
+                if caps is not None and not isinstance(caps, list):
+                    raise ValueError("capabilities 必须是数组")
+                ui_pl = pl.get("ui")
+                if ui_pl is not None and not isinstance(ui_pl, dict):
+                    raise ValueError("ui 必须是对象")
                 schema = pl.get("configSchema") or pl.get("Config")
+                if schema is not None and not isinstance(schema, dict):
+                    raise ValueError("configSchema 必须是对象")
+                apply_fn = pl.get("apply")
+                on_load = pl.get("onLoad") or pl.get("on_load")
+                init_fn = apply_fn if callable(apply_fn) else (on_load if callable(on_load) else None)
+                if init_fn is None:
+                    raise ValueError("缺少可调用的 on_load / onLoad / apply")
+                stage = "config"
                 config = self.config_store.get(plugin_id, schema if isinstance(schema, dict) else None)
                 if isinstance(schema, dict):
                     validated = self.config_store.set(plugin_id, schema, config)
@@ -508,27 +628,42 @@ class PluginManager:
                         raise ValueError(f"Config 校验失败: {validated['error']}")
                     config = validated["config"]
 
-                registered: list[str] = []
-
-                def register_route(method: str, path: str, handler: Any, _pid: str = plugin_id, _out: list = registered):
+                def register_route(method: str, rpath: str, handler: Any):
                     m = str(method or "GET").upper()
-                    p = str(path or "")
+                    if m not in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
+                        raise ValueError(f"不支持的 HTTP 方法: {method}")
+                    p = str(rpath or "")
+                    if not p:
+                        raise ValueError("路由路径为空")
                     if not p.startswith("/"):
                         p = "/" + p
+                    if not callable(handler):
+                        raise ValueError(f"路由处理器不可调用: {m} {p}")
                     key = f"{m} {p}"
-                    next_routes[key] = _normalize_handler(handler)
-                    _out.append(key)
+                    if key in staged_routes or key in next_routes:
+                        raise ValueError(f"路由冲突: {key}")
+                    staged_routes[key] = _normalize_handler(handler)
+                    registered.append(key)
                     return key
+
+                def register_provider(platform: str, hooks: dict[str, Any], _sp=staged_providers):
+                    pkey = str(platform or "").strip().lower()
+                    if not pkey:
+                        raise ValueError("provider platform 不能为空")
+                    if not isinstance(hooks, dict):
+                        raise ValueError("provider hooks 必须是字典")
+                    if pkey in _sp or (hub is not None and hasattr(hub, "get") and hub.get(pkey)):
+                        raise ValueError(f"供应商钩子冲突: {pkey}")
+                    _sp[pkey] = (str(platform).strip(), hooks)
 
                 ctx = {
                     "registerRoute": register_route,
                     "register_route": register_route,
-                    "register_provider": (lambda pid, hooks, _h=hub: (_h.register(pid, hooks) if _h is not None else None)),
+                    "register_provider": register_provider,
                     "provider_hub": hub,
                     "logger": log,
                     "config": config,
                     "app_services": services,
-                    # Cordis 风格别名，便于插件访问核心服务
                     "db": services.get("db"),
                     "auth": services.get("auth"),
                     "store": services.get("store"),
@@ -538,24 +673,24 @@ class PluginManager:
                     "effect": lambda fn: fn,
                     "on": lambda event, fn: fn,
                 }
-                apply_fn = pl.get("apply")
-                on_load = pl.get("onLoad") or pl.get("on_load")
-                result = None
-                if callable(apply_fn):
-                    result = apply_fn(ctx, config)
-                elif callable(on_load):
-                    result = on_load(ctx)
+                stage = "on_load"
+                result = apply_fn(ctx, config) if callable(apply_fn) else init_fn(ctx)
                 if result is not None and hasattr(result, "__await__"):
-                    import asyncio
                     try:
-                        asyncio.get_running_loop()
-                    except RuntimeError:
-                        asyncio.run(result)
-                    else:
-                        # 已在事件循环中：提交为后台任务，不阻塞主流程
-                        asyncio.get_running_loop().create_task(result)
-
-                ui = pl.get("ui")
+                        result.close()
+                    except Exception:
+                        pass
+                    raise ValueError("on_load/apply 返回了 awaitable；启动校验要求同步初始化（异步任务请在插件内自行 create_task 并捕获异常）")
+                # 成功后才提交：路由、provider 钩子、manifest 一起生效；失败则全部丢弃
+                for k, v in staged_routes.items():
+                    if k in next_routes:
+                        raise ValueError(f"路由冲突: {k}")
+                next_routes.update(staged_routes)
+                if hub is not None and hasattr(hub, "register"):
+                    for _pkey, (orig_platform, hooks) in staged_providers.items():
+                        hub.register(orig_platform, hooks)
+                loaded_ids.add(plugin_id)
+                ui = ui_pl
                 if ui is None and self.ui_module_path(plugin_id):
                     ui = {"id": plugin_id, "module": f"/api/ui/plugins/{plugin_id}/module"}
                 manifest = {
@@ -580,21 +715,46 @@ class PluginManager:
                     "uiModulePath": self.ui_module_path(plugin_id),
                 }
                 next_manifests.append(manifest)
-            except Exception as exc:
-                msg = str(exc).strip()[:300] or exc.__class__.__name__
-                errors[pid] = msg
+                stats["loaded"] += 1
                 try:
-                    log.error("[plugins] load failed %s: %s", pid, msg)
+                    log.info("[plugins] loaded id=%s version=%s routes=%d", plugin_id, manifest["version"], len(registered))
                 except Exception:
                     pass
+            except BaseException as exc:
+                _fail(pid, stage, exc, item, plugin_id)
+                continue
 
-        # 原子替换运行态
+        # 持久化隔离表：只保留当前失败的；文件改动/成功加载/卸载后自动解除
+        if quarantined != prev_q:
+            try:
+                st = self.load_state()
+                st["quarantined"] = quarantined
+                st["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+                self.save_state(st)
+            except Exception:
+                pass
         self.routes = next_routes
         self.manifests = next_manifests
         self.errors = errors
+        self.error_details = details
+        self.quarantined = quarantined
+        self.startup_report = {"at": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                               **stats, "total": len(files)}
         self._file_hashes = snapshot
+        try:
+            log.info("[plugins] load summary: loaded=%s failed=%s quarantined=%s disabled=%s total=%s",
+                     stats["loaded"], stats["failed"], stats["quarantined"], stats["disabled"], len(files))
+        except Exception:
+            pass
+        try:
+            print(f"[plugins] summary loaded={stats['loaded']} failed={stats['failed']} "
+                  f"quarantined={stats['quarantined']} disabled={stats['disabled']} total={len(files)}", flush=True)
+        except Exception:
+            pass
         return {"routes": dict(next_routes), "manifests": list(next_manifests),
-                "errors": dict(errors), "slots": list(self.slots)}
+                "errors": dict(errors), "errorDetails": dict(details),
+                "quarantined": dict(quarantined), "summary": dict(self.startup_report),
+                "slots": list(self.slots)}
 
     def slots_for(self, slot_name: str) -> list[dict]:
         """返回注册到指定 slot 的 UI 模块清单。"""

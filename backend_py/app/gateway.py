@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .db import db
 from .config import settings
 from .platform_state import find_virtual_key, get_platform
-from . import trae_direct, provider_hub
+from . import provider_hub
 
 _ACCOUNT_COOLDOWN: dict[str, float] = {}
 _ACCOUNT_COOLDOWN_UNTIL_FILE = None
@@ -234,8 +234,6 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
             return await _relay_provider(request, vkey, entry, model, body, path, started, provider)
         if provider and provider.get("relay") and body.get("messages") is not None:
             return await provider["relay"](request, vkey, entry, model, body, path, started)
-        if platform == "trae" and body.get("messages") is not None:
-            return await _relay_trae(request, vkey, entry, model, body, path, started)
         if platform == "deepseek-web" and body.get("messages") is not None:
             return await _relay_deepseek_web(request, vkey, entry, model, body, path, started)
         upstream = entry.get("upstream") or {}
@@ -277,6 +275,69 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
     except RelayError:
         log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000), path, error=err, owner=vkey.get("owner"))
         raise
+
+
+# ---------- 会话 ↔ 账号亲和（提高上游 prompt 缓存命中：同会话固定优先使用同一账号） ----------
+_AFFINITY: dict[str, tuple[str, float]] = {}
+_AFFINITY_TTL_SEC = 1800
+
+
+def _cache_affinity_key(model_id: str, body: dict) -> str | None:
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list):
+        return None
+    system = ""
+    first_user = ""
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True)
+        if role == "system" and not system:
+            system = text
+        elif role == "user" and not first_user:
+            s = text.lstrip()
+            if s.startswith(("Time sampled while preparing turn", "Current runtime context.", "<system-reminder>")):
+                continue
+            first_user = text
+        if system and first_user:
+            break
+    if not first_user:
+        return None
+    import hashlib
+    return hashlib.sha256(f"{model_id}\x00{system}\x00{first_user}".encode()).hexdigest()[:32]
+
+
+def _affinity_prefer(accounts: list[dict], key: str | None) -> list[dict]:
+    if not key:
+        return accounts
+    rec = _AFFINITY.get(key)
+    if not rec or rec[1] <= time.time():
+        return accounts
+    aid = rec[0]
+    if _cooling(aid):
+        return accounts
+    first = [a for a in accounts if str(a.get("id") or a.get("accountId")) == aid]
+    if not first:
+        return accounts
+    return first + [a for a in accounts if str(a.get("id") or a.get("accountId")) != aid]
+
+
+def _remember_affinity(key: str | None, acc_id: str) -> None:
+    if not key:
+        return
+    now = time.time()
+    if len(_AFFINITY) > 20000:
+        for k, v in list(_AFFINITY.items()):
+            if v[1] <= now:
+                _AFFINITY.pop(k, None)
+    _AFFINITY[key] = (acc_id, now + _AFFINITY_TTL_SEC)
+
+
+def _forget_affinity(key: str | None, acc_id: str) -> None:
+    if key and _AFFINITY.get(key) and _AFFINITY[key][0] == acc_id:
+        _AFFINITY.pop(key, None)
 
 
 # ---------- 通用供应商插件转发引擎（核心持有：账号轮换/冷却/并发限流/流式保活/日志） ----------
@@ -323,6 +384,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == acc_platform
                 and a.get("enabled", True) and a.get("status") != "disabled"]
     accounts = _order_accounts(accounts)
+    affinity_key = _cache_affinity_key(str(entry.get("upstreamModel") or model), body)
+    accounts = _affinity_prefer(accounts, affinity_key)
     timeout_ms = _stream_timeout_ms()
     model_id = entry.get("upstreamModel") or model
     last_err = f"没有可用的 {hook.get('platform') or platform_id} 账号"
@@ -367,6 +430,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         except Exception: pass
                         got_global = False
                     continue
+                _remember_affinity(affinity_key, aid)
                 try:
                     if callable(hook.get("on_success")):
                         hook["on_success"](acc, entry, model_id)
@@ -420,6 +484,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             result, usage = await hook["complete_attempt"](handle, model_id, body, timeout_ms)
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("上游返回空消息")
+            _remember_affinity(affinity_key, aid)
             try:
                 if callable(hook.get("on_success")):
                     hook["on_success"](acc, entry, model_id)
@@ -433,6 +498,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
         except Exception as e:
             msg = str(e)
             last_err = msg[:300]
+            _forget_affinity(affinity_key, aid)
             _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             if "429" in msg:
                 try:
@@ -543,58 +609,6 @@ def _load_catalog() -> dict:
             out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup,
                                    "binding": b, "alias": True, "tag": tag}
     return out
-
-
-async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
-    data = get_platform()
-    accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "trae"
-                and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts = _order_accounts(accounts)
-    timeout_ms = _stream_timeout_ms()
-    creds = {str(c.get("userId")): c for c in trae_direct.read_credentials(settings.cred_dir)}
-    model_id = entry.get("upstreamModel") or model
-    last_err = "没有可用的 Trae 账号"
-    streaming = bool(body.get("stream"))
-    for acc in accounts:
-        cred = creds.get(str(acc.get("accountId") or ""))
-        if not cred:
-            continue
-        try:
-            res = await trae_direct.chat_direct(cred, model_id, body, timeout_ms)
-            usage = res.get("usage") or {}
-            message = {"role": "assistant", "content": res.get("content") or ""}
-            if res.get("reasoning"):
-                message["reasoning_content"] = res["reasoning"]
-            if res.get("toolCalls"):
-                message["tool_calls"] = res["toolCalls"]
-            finish = "tool_calls" if res.get("toolCalls") else (res.get("finishReason") or "stop")
-            cid = f"chatcmpl-trae-{uuid.uuid4().hex}"
-            now = int(time.time())
-            prompt_tokens = int(usage.get("input") or 0)
-            completion_tokens = int(usage.get("output") or 0)
-            usage_out = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
-                         "total_tokens": prompt_tokens + completion_tokens,
-                         "prompt_tokens_details": {"cached_tokens": int(usage.get("cacheRead") or 0)}}
-            if streaming:
-                async def gen():
-                    try:
-                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': message['content']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
-                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}], 'usage': usage_out}, ensure_ascii=False)}\n\n"
-                        yield "data: [DONE]\n\n"
-                    finally:
-                        log_request(vkey.get("id"), "trae", model, 200, int((time.monotonic()-started)*1000), prompt_tokens, completion_tokens, path, owner=vkey.get("owner"))
-                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
-            result = {"id": cid, "object": "chat.completion", "created": now, "model": model,
-                      "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage_out}
-            log_request(vkey.get("id"), "trae", model, 200, int((time.monotonic()-started)*1000), prompt_tokens, completion_tokens, path, owner=vkey.get("owner"))
-            return result
-        except Exception as e:
-            msg = str(e)
-            last_err = msg[:300]
-            _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 120, 30))
-            continue
-    log_request(vkey.get("id"), "trae", model, 502, int((time.monotonic()-started)*1000), path, error=last_err, owner=vkey.get("owner"))
-    raise RelayError(*_public_upstream_error(last_err))
 
 
 async def _relay_deepseek_web(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:

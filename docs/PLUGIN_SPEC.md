@@ -250,3 +250,26 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 - 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
 - 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/workbuddy_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
 - WorkBuddy 的完整实现位于 `plugins/py/workbuddy_impl/`（direct / relay / login / checkin / probe / rates / search / free_quota / credential / direct_test），核心 `backend_py/app` 不再包含 WorkBuddy 平台协议代码。
+
+## 9. 启动校验、失败隔离与错误日志
+
+参考 DSH 的插件启动保护，`PluginManager.load()` 对每个插件按阶段逐项校验，任一阶段失败都不会中断其它插件或系统启动：
+
+| 阶段 | 校验内容 |
+|---|---|
+| `read` | 读取插件 `.py` 源码（权限/编码/缺失） |
+| `syntax` | `compile()` 语法预检 |
+| `import` | 模块加载执行（捕获任意异常，含 `SystemExit` 等 BaseException） |
+| `manifest` | 必须有 `plugin` 字典（或 `default`/`apply` 兼容入口）；`id` 合法且不重复；`apiVersion==1`；`capabilities` 为数组、`ui`/`configSchema` 为对象、`on_load/onLoad/apply` 可调用 |
+| `config` | 按 `configSchema` 校验并合并默认值 |
+| `on_load` | 同步初始化（返回 awaitable 会被判为校验失败并关闭协程）；**路由与 provider 钩子先暂存，成功后才提交**，失败整体回滚，不会留下半注册路由 |
+
+失败处理：
+
+- `errors[pid] = "<stage>: <message>"`；`errorDetails[pid]` 含 `stage/error/traceback/file/fingerprint/at`，通过 `GET /api/plugins`、`POST /api/hot-reload/apply`、`GET /health` 的 `pluginErrors/pluginSummary` 暴露（`/health` 只暴露 id 与计数）。
+- 每次失败追加写入 `DATA_DIR/plugin-errors.log`（JSONL，含堆栈），同时写容器 stdout/stderr：`[plugins] FAILED id=... stage=... error=...` 与 `[plugins] summary loaded=... failed=... quarantined=...`。
+- 隔离：失败插件的文件指纹（size:mtime）记入 `data/plugin-manager.json` 的 `quarantined`；后续启动/重载在文件未变时直接跳过且错误仍然可见（`SKIP quarantined` 日志），避免反复触发故障；文件改动、`update`、重新 `install` 或管理员重新启用后自动解除隔离并重试。
+- 路由冲突（两个插件注册同一 `METHOD /path`）会把后加载插件判为失败并隔离；provider 钩子冲突同理。
+- 前端「插件管理」页新增「启动失败 / 已隔离插件」区域，展示阶段、错误信息与堆栈详情。
+
+Trae 供应商实现同样已迁入 `plugins/py/trae.py` + `plugins/py/trae_impl/`（direct/login/checkin/probe/rates/relay），核心不再包含 Trae 平台协议代码。

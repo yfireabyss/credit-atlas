@@ -66,7 +66,7 @@ RELAY_ROOT_PATHS = (
     "/audio/speech", "/audio/transcriptions",
 )
 PLUGIN_MANAGER: Any = None
-PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "slots": []}
+PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "errorDetails": {}, "quarantined": {}, "summary": {}, "slots": []}
 # FastAPI 应用实例（热重载时用来替换插件路由表）
 _APP: Any = None
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
@@ -290,15 +290,23 @@ def _register_plugin_routes(application: FastAPI) -> None:
         kept.append(r)
     application.router.routes = kept
     for key, handler in routes.items():
-        parts = str(key).split(" ", 1)
-        if len(parts) != 2:
-            continue
-        method, path = parts[0].upper(), parts[1]
-        if method not in CORS_METHODS:
-            continue
-        endpoint = _make_plugin_endpoint(handler)
-        setattr(endpoint, "_credit_atlas_plugin_route", True)
-        application.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
+        try:
+            parts = str(key).split(" ", 1)
+            if len(parts) != 2:
+                raise ValueError("路由键格式应为 METHOD /path")
+            method, path = parts[0].upper(), parts[1]
+            if method not in CORS_METHODS:
+                continue
+            endpoint = _make_plugin_endpoint(handler)
+            setattr(endpoint, "_credit_atlas_plugin_route", True)
+            application.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
+        except Exception as exc:
+            msg = f"route {key}: {str(exc)[:180]}"
+            PLUGIN_RESULT.setdefault("errors", {})[str(key)] = msg
+            try:
+                print(f"[plugins] ROUTE FAILED {msg}", flush=True)
+            except Exception:
+                pass
 
 def _make_plugin_endpoint(handler: Any):
     async def endpoint(request: Request) -> Any:
@@ -321,6 +329,10 @@ async def lifespan(application: FastAPI):
             _register_plugin_routes(application)
         except Exception as exc:
             PLUGIN_RESULT["errors"]["plugin_manager"] = str(exc)
+            try:
+                print(f"[plugins] manager init failed: {str(exc)[:300]}", flush=True)
+            except Exception:
+                pass
     try:
         CHECKIN_TASK = asyncio.create_task(_checkins.checkin_scheduler_loop())
     except Exception:
@@ -376,8 +388,12 @@ async def health():
     except Exception:
         pass
     try:
+        errs = PLUGIN_RESULT.get("errors") or {}
+        summary = PLUGIN_RESULT.get("summary") or {}
         return {"ok": ok, "db": db_ok, "lastPoll": HOT_RELOAD_STATE.get("lastPoll"),
-                "errors": len(PLUGIN_RESULT.get("errors") or {}),
+                "errors": len(errs),
+                "pluginErrors": sorted(errs.keys()),
+                "pluginSummary": summary,
                 "platform": {"version": "2.0-py", "plugins": len(PLUGIN_RESULT.get("manifests") or [])}}
     except Exception:
         return {"ok": True}
@@ -544,6 +560,9 @@ async def api_plugins_list(request: Request):
     return {"routes": sorted((result.get("routes") or {}).keys()),
             "plugins": result.get("manifests") or [],
             "errors": result.get("errors") or {},
+            "errorDetails": result.get("errorDetails") or {},
+            "quarantined": result.get("quarantined") or {},
+            "summary": result.get("summary") or {},
             "slots": result.get("slots") or []}
 
 
@@ -781,6 +800,9 @@ async def api_hot_reload_apply(request: Request):
     result = _reload_plugins(force=not body.get("dryRun"))
     return {"ok": True, "dryRun": bool(body.get("dryRun")),
             "plugins": len(result.get("manifests") or []), "errors": result.get("errors") or {},
+            "errorDetails": result.get("errorDetails") or {},
+            "quarantined": result.get("quarantined") or {},
+            "summary": result.get("summary") or {},
             "intervalMs": settings.hot_reload_interval_ms}
 
 
