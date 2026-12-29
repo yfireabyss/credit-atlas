@@ -140,15 +140,18 @@ Set-Cookie: ct_refresh=<opaque>; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age
 ```
 
 ```http
-GET /api/platform/account-login/start  {"platform":"MiniMax"}
+POST /api/platform/account-login/start  {"platform":"Trae"}
 200 OK
 {
-  "ok": true, "loginId": "mm_...", "platform": "MiniMax",
-  "authUrl": "https://account.minimax.cn/oauth-authorize?user_code=XXXX-XXXX",
-  "userCode": "XXXX-XXXX", "expiresInSec": 300,
-  "instruction": "请在浏览器打开 MiniMax 授权页并输入用户码 XXXX-XXXX…"
+  "ok": true, "loginId": "trae_...", "platform": "Trae",
+  "authUrl": "https://www.trae.cn/authorization?auth_from=traecli&auth_type=code&code_challenge_method=S256…",
+  "expiresInSec": 600, "authMode": "code",
+  "instruction": "打开授权链接并登录 Trae 账号，页面会显示 10 分钟有效的授权码…"
 }
 ```
+
+只有 `WorkBuddy` 与 `Trae` 支持浏览器授权登录（其余平台用 `/api/platform/accounts/import` 手动导入 accessToken）。
+`POST /api/platform/accounts/{id}/reauthorize` 为已有账号重新发起同一流程。
 
 错误示例：
 ```json
