@@ -201,7 +201,7 @@ plugin = {
     "apiVersion": 1,
     "description": "WorkBuddy 平台供应商：账号池、凭据 vault、授权登录、签到、免费配额窗口与直连转发。",
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
-                     "collectAccountUsage", "checkin", "refresh", "login", "relay"],
+                     "checkin", "refresh", "login", "relay"],
     "ui": {"region": True, "regionLabel": "WorkBuddy 区域", "authCode": False,
            "manualToken": True,
            "loginHint": "WorkBuddy 授权完成后网页提示成功即可；无需授权码。"},

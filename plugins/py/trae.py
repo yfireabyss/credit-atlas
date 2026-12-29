@@ -154,7 +154,7 @@ plugin = {
     "apiVersion": 1,
     "description": "Trae 平台供应商：授权登录、凭据池、签到、探测、费率刷新与协议级转发 attempt。",
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
-                     "collectAccountUsage", "checkin", "refresh", "login", "relay"],
+                     "checkin", "refresh", "login", "relay"],
     "ui": {"region": False, "authCode": True,
            "authCodeLabel": "Trae 授权码（授权页上显示的 10 分钟有效码）：", "manualToken": True,
            "loginHint": "Trae 授权完成后页面会显示 10 分钟有效的授权码，请复制并粘贴到下方。"},

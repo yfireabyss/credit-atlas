@@ -242,6 +242,56 @@ def parse_sse_events(text: str) -> list[dict]:
     return out
 
 
+def _tool_call_of_event(d: dict) -> dict | None:
+    """把 Trae 的 tool_call 事件解析成 OpenAI tool_call（含 run_mcp 包装还原）。"""
+    tid = str(d.get("toolcall_id") or d.get("tool_call_id") or d.get("call_id") or "")
+    tname = str(d.get("tool_name") or d.get("name") or "")
+    args = d.get("arguments") if d.get("arguments") is not None else d.get("args") if d.get("args") is not None else d.get("parameters") or ""
+    if not isinstance(args, str):
+        args = json.dumps(args, ensure_ascii=False)
+    real_name, real_args = tname, args
+    try:
+        aj = json.loads(args) if isinstance(args, str) and args.strip().startswith("{") else None
+    except Exception:
+        aj = None
+    if isinstance(aj, dict):
+        inner = aj.get("tool_name") or aj.get("name")
+        if tname in ("run_mcp", "run_mcp_tool", "call_mcp_tool", "mcp_call", "run_tool") and inner:
+            real_name = str(inner)
+            inner_args = aj.get("args") if "args" in aj else aj.get("arguments")
+            if inner_args is None:
+                inner_args = {}
+            real_args = inner_args if isinstance(inner_args, str) else json.dumps(inner_args, ensure_ascii=False)
+        elif tname.startswith("client_"):
+            real_name = tname[len("client_"):]
+    elif tname.startswith("client_"):
+        real_name = tname[len("client_"):]
+    if not real_name and not tid:
+        return None
+    return {"id": tid or f"call_{os.urandom(9).hex()}", "type": "function",
+            "function": {"name": real_name, "arguments": real_args}}
+
+
+def _usage_of_event(d: dict) -> dict | None:
+    """token_usage 事件 → 统一 usage 字典；不像 usage 事件时返回 None。"""
+    if not isinstance(d, dict) or ("prompt_tokens" not in d and "input_tokens" not in d):
+        return None
+    prompt = int(float(d.get("prompt_tokens", d.get("input_tokens", 0)) or 0))
+    cache_read = int(float(d.get("cache_read_input_tokens", d.get("prompt_cache_hit_tokens", d.get("cached_tokens", 0))) or 0))
+    cache_write = int(float(d.get("cache_creation_input_tokens", 0) or 0))
+    return {"input": prompt, "output": int(float(d.get("completion_tokens", d.get("output_tokens", 0)) or 0)),
+            "cacheRead": cache_read, "cacheWrite": cache_write,
+            "credit": float(d.get("credits", d.get("credit", 0)) or 0),
+            "prompt_tokens_details": {"cached_tokens": cache_read, "cache_write_tokens": cache_write}}
+
+
+def _text_of_event(d: dict) -> tuple[str, str]:
+    """thought/output/message 事件 → (正文增量, 推理增量)。"""
+    t = str(d.get("thought") if d.get("thought") is not None else d.get("response") if d.get("response") is not None else d.get("content") if d.get("content") is not None else d.get("message") or "")
+    r = str(d.get("reasoning_content") or d.get("reasoning") or "")
+    return t, r
+
+
 async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: int = 180000) -> dict:
     uid = str(credential.get("userId") or "")
     device_id = _hex_of("trae-device:" + uid, 32)
@@ -270,46 +320,17 @@ async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: i
         d = ev["data"] if isinstance(ev["data"], dict) else {}
         name = ev["name"]
         if name in ("thought", "output", "message"):
-            t = str(d.get("thought") if d.get("thought") is not None else d.get("response") if d.get("response") is not None else d.get("content") if d.get("content") is not None else d.get("message") or "")
-            r = str(d.get("reasoning_content") or d.get("reasoning") or "")
+            t, r = _text_of_event(d)
             content += t
             reasoning += r
         elif name == "tool_call":
-            tid = str(d.get("toolcall_id") or d.get("tool_call_id") or d.get("call_id") or "")
-            tname = str(d.get("tool_name") or d.get("name") or "")
-            args = d.get("arguments") if d.get("arguments") is not None else d.get("args") if d.get("args") is not None else d.get("parameters") or ""
-            if not isinstance(args, str):
-                args = json.dumps(args, ensure_ascii=False)
-            # Trae 的 MCP/客户端工具会以 run_mcp(tool_name=..., server_name=..., args={...}) 包装返回，
-            # 网关必须还原成调用方声明的原始工具名与参数，否则客户端会报工具不存在。
-            real_name, real_args = tname, args
-            try:
-                aj = json.loads(args) if isinstance(args, str) and args.strip().startswith("{") else None
-            except Exception:
-                aj = None
-            if isinstance(aj, dict):
-                inner = aj.get("tool_name") or aj.get("name")
-                if tname in ("run_mcp", "run_mcp_tool", "call_mcp_tool", "mcp_call", "run_tool") and inner:
-                    real_name = str(inner)
-                    inner_args = aj.get("args") if "args" in aj else aj.get("arguments")
-                    if inner_args is None:
-                        inner_args = {}
-                    real_args = inner_args if isinstance(inner_args, str) else json.dumps(inner_args, ensure_ascii=False)
-                elif tname.startswith("client_"):
-                    real_name = tname[len("client_"):]
-            elif tname.startswith("client_"):
-                real_name = tname[len("client_"):]
-            if real_name or tid:
-                tool_calls.append({"id": tid or f"call_{os.urandom(9).hex()}", "type": "function",
-                                   "function": {"name": real_name, "arguments": real_args}})
+            tc = _tool_call_of_event(d)
+            if tc:
+                tool_calls.append(tc)
         elif name == "token_usage":
-            prompt = int(float(d.get("prompt_tokens", d.get("input_tokens", 0)) or 0))
-            cache_read = int(float(d.get("cache_read_input_tokens", d.get("prompt_cache_hit_tokens", d.get("cached_tokens", 0))) or 0))
-            cache_write = int(float(d.get("cache_creation_input_tokens", 0) or 0))
-            usage = {"input": prompt, "output": int(float(d.get("completion_tokens", d.get("output_tokens", 0)) or 0)),
-                     "cacheRead": cache_read, "cacheWrite": cache_write,
-                     "credit": float(d.get("credits", d.get("credit", 0)) or 0),
-                     "prompt_tokens_details": {"cached_tokens": cache_read, "cache_write_tokens": cache_write}}
+            u = _usage_of_event(d)
+            if u:
+                usage = u
         elif name == "turn_completion":
             fr = d.get("finish_reason") or d.get("finishReason")
             if fr:
@@ -320,3 +341,80 @@ async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: i
         raise RuntimeError("Trae agent-v3 未返回内容")
     return {"ok": True, "status": 200, "content": content, "reasoning": reasoning, "toolCalls": tool_calls,
             "usage": usage, "finishReason": "tool_calls" if tool_calls else finish_reason}
+
+async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: int = 180000):
+    """真流式：边读上游 SSE 边 yield 事件，不等整段响应结束。
+
+    yield 的中间对象（供 relay.stream_attempt 转 OpenAI chunk）：
+      {"kind": "text", "content": str, "reasoning": str}
+      {"kind": "tool_call", "tool_call": {...}}
+      {"kind": "usage", "usage": {...}}
+      {"kind": "finish", "finish_reason": str}
+    流内 error 事件当场 raise RuntimeError（引擎可在首个 chunk 前发现并轮换账号）。
+    """
+    uid = str(credential.get("userId") or "")
+    device_id = _hex_of("trae-device:" + uid, 32)
+    machine_id = _hex_of(uid, 64)
+    body_obj = build_body(payload, model, credential, device_id)
+    encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
+    headers = build_headers(credential, device_id, machine_id, encrypted)
+    timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
+    finish_reason = "stop"
+    saw_any = False
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream("POST", ORIGIN + CREATE_PATH, headers=headers,
+                                 content=encrypted["body"].encode()) as resp:
+            if resp.status_code >= 400:
+                text = (await resp.aread()).decode("utf-8", "replace")
+                msg = text[:300]
+                try:
+                    j = json.loads(text)
+                    if j.get("message") or j.get("error"):
+                        msg = f"code={j.get('code','')} {j.get('message') or json.dumps(j.get('error'), ensure_ascii=False)}"
+                except Exception:
+                    pass
+                raise RuntimeError(f"Trae HTTP {resp.status_code} · {msg[:240]}")
+            name = ""
+            data_lines: list[str] = []
+            async for raw in resp.aiter_lines():
+                line = raw.rstrip("\r")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif line == "":
+                    if not name and not data_lines:
+                        continue
+                    ev_name, name = name, ""
+                    raw_data = "\n".join(data_lines)
+                    data_lines = []
+                    try:
+                        d = json.loads(raw_data)
+                    except Exception:
+                        d = {}
+                    if not isinstance(d, dict):
+                        continue
+                    if ev_name == "error":
+                        raise RuntimeError("Trae agent-v3 流内错误：" + json.dumps(d, ensure_ascii=False)[:200])
+                    if ev_name in ("thought", "output", "message"):
+                        t, r = _text_of_event(d)
+                        if t or r:
+                            saw_any = True
+                            yield {"kind": "text", "content": t, "reasoning": r}
+                    elif ev_name == "tool_call":
+                        tc = _tool_call_of_event(d)
+                        if tc:
+                            saw_any = True
+                            yield {"kind": "tool_call", "tool_call": tc}
+                    elif ev_name == "token_usage":
+                        u = _usage_of_event(d)
+                        if u:
+                            yield {"kind": "usage", "usage": u}
+                    elif ev_name == "turn_completion":
+                        fr = d.get("finish_reason") or d.get("finishReason")
+                        if fr:
+                            finish_reason = str(fr)
+    if not saw_any:
+        raise RuntimeError("Trae agent-v3 未返回内容")
+    yield {"kind": "finish", "finish_reason": finish_reason}
+
