@@ -431,3 +431,91 @@ def test_plugin_multipart_parser_handles_fields_and_files(monkeypatch):
     assert out["ok"] is True
     assert seen["fields"]["model"] == "MiniMax-H3-Image" and seen["fields"]["prompt"] == "cat"
     assert seen["images"][0][0] == "a.png" and seen["images"][0][1] == b"PNGDATA"
+
+
+# ---------------- 旧版视频/图片、音乐、模板、Responses、账单 ----------------
+def test_video_v1_create_and_query(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"task_id": "106916112212032", "base_resp": {"status_code": 0}})
+    out = asyncio.run(m.video_v1_create("sk", {"model": "MiniMax-Hailuo-2.3", "prompt": "x",
+                                               "duration": 6, "resolution": "1080P"}))
+    assert out["ok"] and out["taskId"] == "106916112212032"
+    assert cap["url"].endswith("/v1/video_generation")
+    assert asyncio.run(m.video_v1_create("sk", {}))["ok"] is False
+
+    cap2 = _install(monkeypatch, m, {"task_id": "t", "status": "Success", "file_id": "f1"})
+    q = asyncio.run(m.video_v1_query("sk", "t"))
+    assert q["ok"] and q["status"] == "Success" and q["file_id"] == "f1"
+    assert cap2["params"] == {"task_id": "t"}
+    assert cap2["url"].endswith("/v1/query/video_generation")
+
+
+def test_image_v1_generate(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"data": {"image_urls": ["https://i"]},
+                                    "metadata": {"success_count": "1"}, "id": "img1"})
+    out = asyncio.run(m.image_v1_generate("sk", {"model": "image-01", "prompt": "cat"}))
+    assert out["ok"] and out["data"]["image_urls"] == ["https://i"] and out["id"] == "img1"
+    assert cap["url"].endswith("/v1/image_generation")
+    assert asyncio.run(m.image_v1_generate("sk", {"model": "image-01"}))["ok"] is False
+
+
+def test_music_and_lyrics_endpoints(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"data": {"audio": "4855"}, "base_resp": {"status_code": 0}})
+    out = asyncio.run(m.music_generate("sk", {"model": "music-3.0", "prompt": "pop", "lyrics": "la"}))
+    assert out["ok"]
+    bad = asyncio.run(m.music_generate("sk", {"model": "music-cover", "prompt": "x"}))
+    assert bad["ok"] is False and "audio_url" in bad["error"]
+
+    _install(monkeypatch, m, {"lyrics": "[Verse] la"})
+    lg = asyncio.run(m.lyrics_generate("sk", {"mode": "write_full_song", "prompt": "x"}))
+    assert lg["ok"]
+    assert asyncio.run(m.lyrics_generate("sk", {}))["ok"] is False
+
+    _install(monkeypatch, m, {"cover_feature_id": "cf1"})
+    cp = asyncio.run(m.music_cover_preprocess("sk", {"audio_url": "https://a.mp3"}))
+    assert cp["ok"] and cp["raw"]["cover_feature_id"] == "cf1"
+    assert asyncio.run(m.music_cover_preprocess("sk", {}))["ok"] is False
+
+
+def test_video_template_endpoints(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"task_id": "tt1"})
+    out = asyncio.run(m.video_template_create("sk", {"template_id": "T1"}))
+    assert out["ok"] and out["taskId"] == "tt1"
+    assert asyncio.run(m.video_template_create("sk", {}))["ok"] is False
+    _install(monkeypatch, m, {"task_id": "tt1", "status": "Success"})
+    q = asyncio.run(m.video_template_query("sk", "tt1"))
+    assert q["ok"]
+
+
+def test_responses_and_input_tokens(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"id": "resp_1", "output": []})
+    out = asyncio.run(m.responses_create("sk", {"model": "MiniMax-M4", "input": "hi"}))
+    assert out["ok"]
+    assert asyncio.run(m.responses_create("sk", {"model": "MiniMax-M4"}))["ok"] is False
+    _install(monkeypatch, m, {"object": "response.input_tokens", "input_tokens": 12})
+    t = asyncio.run(m.responses_input_tokens("sk", {"model": "MiniMax-M4", "input": "hi"}))
+    assert t["ok"] and t["raw"]["input_tokens"] == 12
+
+
+def test_admin_billing_costs_requires_start_time(monkeypatch):
+    m = _load()
+    assert asyncio.run(m.admin_billing_costs("adm", {}))["ok"] is False
+    cap = _install(monkeypatch, m, {"data": [{"start_time": 1, "results": []}]})
+    out = asyncio.run(m.admin_billing_costs("adm", {"start_time": 1, "bucket_width": "1d",
+                                                    "group_by": ["fee_id"]}))
+    assert out["ok"] and cap["url"].endswith("/v1/admin/billing/costs")
+    assert cap["params"]["group_by"] == ["fee_id"]
+    assert cap["params"]["bucket_width"] == "1d"
+
+
+def test_dispatch_routes_new_actions(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"task_id": "a"})
+    assert asyncio.run(m.dispatch("video-v1-create", "sk", {"model": "MiniMax-Hailuo-2.3", "prompt": "x"}))["ok"]
+    _install(monkeypatch, m, {"lyrics": "l"})
+    assert asyncio.run(m.dispatch("lyrics-generate", "sk", {"mode": "write_full_song"}))["ok"]
+    assert asyncio.run(m.dispatch("nope", "sk", {}))["ok"] is False

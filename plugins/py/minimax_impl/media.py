@@ -599,6 +599,189 @@ async def admin_api_key_delete(admin_key: str, api_key_id: str, site: str = "cn"
 # ---------------------------------------------------------------------------
 # 调用方（插件路由）统一入口：把上面的函数按 action 分发
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 旧版视频生成（v1）—— Hailuo-2.3 / Hailuo-02 / Director / S2V-01
+#   POST /v1/video_generation  (t2v / i2v / fl2v / s2v 共用一个端点，用 body 字段区分)
+#   GET  /v1/query/video_generation?task_id=...   （status: Preparing|Queueing|Processing|Success|Fail）
+# ---------------------------------------------------------------------------
+async def video_v1_create(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/video_generation —— 旧版视频生成（文生/图生/首尾帧/主体参考）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（如 MiniMax-Hailuo-2.3 / MiniMax-Hailuo-02 / S2V-01）"}
+    code, data, _ = await _request(token, "POST", "/v1/video_generation", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "raw": data}
+
+
+async def video_v1_query(token: str, task_id: str, site: str = "cn") -> dict:
+    """GET /v1/query/video_generation?task_id=... —— 旧版视频任务状态（含 file_id）。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺少 task_id"}
+    code, data, _ = await _request(token, "GET", "/v1/query/video_generation", site=site,
+                                   params={"task_id": tid}, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": data.get("status"), "file_id": data.get("file_id"), "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 旧版图片生成（v1）—— image-01 / image-01-live
+#   POST /v1/image_generation
+# ---------------------------------------------------------------------------
+async def image_v1_generate(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/image_generation —— 旧版图片生成（返回 data.image_urls 或 image_base64）。"""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    if not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（image-01 / image-01-live）"}
+    if not str(body.get("prompt") or "").strip():
+        return {"ok": False, "error": "缺少 prompt"}
+    code, data, _ = await _request(token, "POST", "/v1/image_generation", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "data": data.get("data") or {},
+            "metadata": data.get("metadata") or {}, "id": data.get("id"), "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 音乐 / 歌词
+#   POST /v1/music_generation
+#   POST /v1/lyrics_generation
+#   POST /v1/music_cover_preprocess
+# ---------------------------------------------------------------------------
+async def music_generate(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/music_generation —— 音乐生成（music-3.0 / music-2.6 / music-cover）。"""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    if not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（music-3.0 / music-2.6 / music-cover）"}
+    if body.get("model") == "music-cover" and not str(body.get("audio_url") or "").strip() \
+            and not str(body.get("cover_feature_id") or "").strip():
+        return {"ok": False, "error": "music-cover 需要 audio_url 或 cover_feature_id"}
+    code, data, _ = await _request(token, "POST", "/v1/music_generation", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def lyrics_generate(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/lyrics_generation —— 歌词生成（mode: write_full_song / edit）。"""
+    if not isinstance(body, dict) or not str(body.get("mode") or "").strip():
+        return {"ok": False, "error": "缺少 mode（write_full_song / edit）"}
+    code, data, _ = await _request(token, "POST", "/v1/lyrics_generation", site=site,
+                                   json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def music_cover_preprocess(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/music_cover_preprocess —— 翻唱前处理（取 cover_feature_id 与歌词结构）。"""
+    if not isinstance(body, dict) or not str(body.get("audio_url") or "").strip():
+        return {"ok": False, "error": "缺少 audio_url"}
+    code, data, _ = await _request(token, "POST", "/v1/music_cover_preprocess", site=site,
+                                   json_body=body, timeout=300.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 视频模板生成（video agent）
+#   POST /v1/video_template_generation
+#   GET  /v1/query/video_template_generation?task_id=...
+# ---------------------------------------------------------------------------
+async def video_template_create(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/video_template_generation —— 按模板生成视频（template_id + 文本/媒体输入）。"""
+    if not isinstance(body, dict) or not str(body.get("template_id") or "").strip():
+        return {"ok": False, "error": "缺少 template_id"}
+    code, data, _ = await _request(token, "POST", "/v1/video_template_generation", site=site,
+                                   json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "raw": data}
+
+
+async def video_template_query(token: str, task_id: str, site: str = "cn") -> dict:
+    """GET /v1/query/video_template_generation?task_id=... —— 模板任务状态。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺少 task_id"}
+    code, data, _ = await _request(token, "GET", "/v1/query/video_template_generation", site=site,
+                                   params={"task_id": tid}, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# Responses API（OpenAI Responses 兼容）
+#   POST /v1/responses
+#   POST /v1/responses/input_tokens
+# ---------------------------------------------------------------------------
+async def responses_create(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/responses —— Responses 兼容对话生成（流式由 stream=true 触发 SSE）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    if body.get("input") in (None, "", []):
+        return {"ok": False, "error": "缺少 input"}
+    code, data, _ = await _request(token, "POST", "/v1/responses", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def responses_input_tokens(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/responses/input_tokens —— 估算输入 Token（不生成）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    code, data, _ = await _request(token, "POST", "/v1/responses/input_tokens", site=site,
+                                   json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# Admin 按量付费账单
+#   GET /v1/admin/billing/costs
+# ---------------------------------------------------------------------------
+async def admin_billing_costs(admin_key: str, params: dict, site: str = "cn") -> dict:
+    """GET /v1/admin/billing/costs —— 按时间桶查询按量付费费用（T+1，UTC+8 对齐）。"""
+    if not isinstance(params, dict) or params.get("start_time") in (None, ""):
+        return {"ok": False, "error": "缺少 start_time（Unix 秒）"}
+    q: dict[str, Any] = {"start_time": params.get("start_time")}
+    for k_src, k_dst in (("end_time", "end_time"), ("bucket_width", "bucket_width"),
+                         ("limit", "limit"), ("page", "page")):
+        if params.get(k_src) not in (None, ""):
+            q[k_dst] = params.get(k_src)
+    for key in ("group_by", "product_ids", "fee_ids", "api_key_ids"):
+        v = params.get(key)
+        if v:
+            q[key] = v if isinstance(v, list) else [v]
+    code, data, _ = await _request(admin_key, "GET", "/v1/admin/billing/costs", site=site,
+                                   params=q, timeout=60.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -652,4 +835,26 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
     if act == "admin-api-keys":
         return await admin_api_keys(token, page=int(b.get("page") or 1),
                                     page_size=int(b.get("pageSize") or b.get("page_size") or 20), site=site)
+    if act == "admin-billing-costs":
+        return await admin_billing_costs(token, b, site)
+    if act == "video-v1-create":
+        return await video_v1_create(token, b, site)
+    if act == "video-v1-query":
+        return await video_v1_query(token, str(b.get("taskId") or b.get("task_id") or ""), site)
+    if act == "image-v1-generate":
+        return await image_v1_generate(token, b, site)
+    if act == "music-generate":
+        return await music_generate(token, b, site)
+    if act == "lyrics-generate":
+        return await lyrics_generate(token, b, site)
+    if act == "music-cover-preprocess":
+        return await music_cover_preprocess(token, b, site)
+    if act == "video-template-create":
+        return await video_template_create(token, b, site)
+    if act == "video-template-query":
+        return await video_template_query(token, str(b.get("taskId") or b.get("task_id") or ""), site)
+    if act == "responses":
+        return await responses_create(token, b, site)
+    if act == "responses-input-tokens":
+        return await responses_input_tokens(token, b, site)
     return {"ok": False, "error": f"未知 action: {action}"}

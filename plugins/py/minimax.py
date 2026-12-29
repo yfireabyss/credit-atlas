@@ -713,6 +713,8 @@ def on_load(ctx):
                 return await mm_media.admin_api_key_update(admin_key, str(body.get("apiKeyId") or body.get("api_key_id") or ""), body.get("body") or {}, str(cfg.get("site") or "cn"))
             if action == "admin-api-key-delete":
                 return await mm_media.admin_api_key_delete(admin_key, str(body.get("apiKeyId") or body.get("api_key_id") or ""), str(cfg.get("site") or "cn"))
+            if action == "admin-billing-costs":
+                return await mm_media.admin_billing_costs(admin_key, body, str(cfg.get("site") or "cn"))
             return {"ok": False, "error": f"未知 admin action: {action}"}
         # 媒体请求体：去掉 action/apiKey 等控制字段，其余原样透传给官方接口
         payload = {k: v for k, v in body.items() if k not in ("action", "apiKey", "accessToken", "adminKey")}
