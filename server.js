@@ -155,7 +155,7 @@ const platform = new PlatformService({
     check(owner) {
       const u = auth.getUser(owner);
       if (!u || u.disabled) return { ok: false, error: '用户不存在或已被禁用' };
-      if (u.role !== 'admin' && (Number(u.credits) || 0) <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
+      if (!['admin', 'superadmin'].includes(u.role) && (Number(u.credits) || 0) <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
       return { ok: true, credits: Number(u.credits) || 0 };
     },
     charge(owner, cost, info) {
@@ -456,7 +456,7 @@ async function handleApi(req, res, url) {
     const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
     const u = auth.getUser(owner);
     if (!u || u.disabled) return sendJson(res, 403, { error: '用户不存在或已被禁用' });
-    if (u.role !== 'admin' && (Number(u.credits) || 0) <= 0) return sendJson(res, 402, { error: '积分余额为 0，暂时无法创建新的调用密钥；请联系管理员充值' });
+    if (!['admin', 'superadmin'].includes(u.role) && (Number(u.credits) || 0) <= 0) return sendJson(res, 402, { error: '积分余额为 0，暂时无法创建新的调用密钥；请联系管理员充值' });
     const mine = platform.listVirtualKeys().filter(k => k.owner === owner);
     if (mine.length >= 10) return sendJson(res, 400, { error: '每个用户最多创建 10 把密钥，请先删除不用的密钥' });
     const body = await readBody(req);
