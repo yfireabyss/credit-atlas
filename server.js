@@ -308,11 +308,12 @@ setTimeout(pollOnce, 3000);
  *  - Authorization: Bearer <session>  → 登录会话身份
  * 返回 {actor, scopes, kind} 或 null
  */
-function identify(req) {
+function identify(req, url) {
   const h = req.headers.authorization || '';
   const m = h.match(/^Bearer\s+(.+)$/);
-  if (!m) return null;
-  const secret = m[1].trim();
+  const queryToken = !m && url ? String(url.searchParams.get('token') || '') : '';
+  if (!m && !queryToken) return null;
+  const secret = (m ? m[1] : queryToken).trim();
   const sess = auth.verifySession(secret);
   if (sess) {
     const u = auth.getUser(sess.user);
@@ -393,7 +394,7 @@ async function handleApi(req, res, url) {
   }
 
   // 受保护接口
-  const id = identify(req);
+  const id = identify(req, url);
   if (!id) {
     auth.audit({ actor: '(匿名)', kind: 'api', action: p, ok: false, ip: clientIp(req) });
     return sendJson(res, 401, { error: '未授权：请登录或提供 API Key' });
@@ -415,6 +416,53 @@ async function handleApi(req, res, url) {
       detail: 'scope 不足' });
     return false;
   };
+
+  // 实时监控：快照（最近 60 秒 + 最近请求流）
+  const monitorSnapshot = () => {
+    const now = Date.now();
+    const iso = ms => new Date(ms).toISOString();
+    const db = platform.db;
+    const q = (sql, ...args) => { try { return db.prepare(sql).get(...args) || {}; } catch { return {}; } };
+    const since60 = iso(now - 60 * 1000), since5m = iso(now - 5 * 60 * 1000);
+    const a60 = q(`SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
+      COALESCE(SUM(cache_read),0) AS cacheRead, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ?`, since60);
+    const a5 = q(`SELECT COUNT(DISTINCT owner) AS onlineAccounts, COUNT(DISTINCT key_id) AS onlineKeys, COUNT(*) AS calls FROM requests WHERE created_at >= ?`, since5m);
+    let recent = [];
+    try {
+      recent = db.prepare(`SELECT id, owner, key_id AS keyId, provider, model, upstream_model AS upstreamModel, status, latency_ms AS latencyMs,
+        input_tokens AS inputTokens, output_tokens AS outputTokens, credit, created_at AS createdAt, account_name AS accountName
+        FROM requests ORDER BY id DESC LIMIT 40`).all() || [];
+    } catch { /* ignore */ }
+    let keys = [];
+    try { keys = platform.listVirtualKeys().map(k => ({ id: k.id, name: k.name, owner: k.owner, enabled: k.enabled !== false && !k.revoked })); } catch { /* ignore */ }
+    const keyName = new Map(keys.map(k => [k.id, k.name]));
+    recent = recent.map(r => ({ ...r, keyName: keyName.get(r.keyId) || r.keyId || '' }));
+    return {
+      ts: now,
+      windowSec: 60,
+      callsPerMin: Number(a60.calls) || 0,
+      inputTokensPerMin: Number(a60.inputTokens) || 0,
+      outputTokensPerMin: Number(a60.outputTokens) || 0,
+      cacheReadPerMin: Number(a60.cacheRead) || 0,
+      creditPerMin: Math.round((Number(a60.credit) || 0) * 10000) / 10000,
+      onlineAccounts: Number(a5.onlineAccounts) || 0,
+      onlineKeys: Number(a5.onlineKeys) || 0,
+      callsLast5Min: Number(a5.calls) || 0,
+      recent,
+    };
+  };
+
+  // 实时监控 SSE（EventSource，?token= 鉴权；仅管理员）
+  if (p === '/api/monitor/stream' && req.method === 'GET') {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    const push = () => { try { res.write(`data: ${JSON.stringify(monitorSnapshot())}\n\n`); } catch { /* ignore */ } };
+    push();
+    const timer = setInterval(push, 1500);
+    const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* ignore */ } }, 15000);
+    req.on('close', () => { clearInterval(timer); clearInterval(hb); });
+    return;
+  }
 
   // 当前用户信息与自己的用量/积分
   if (p === '/api/me' && req.method === 'GET') {
