@@ -131,7 +131,7 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
 
 
 def _sync_platform_accounts(name: str, token: str, expires_at_ms: int) -> None:
-    """把新凭据的到期时间与状态同步回 platform.json 的账号行（有效 → active，吊销标记移除）。"""
+    """把新凭据的到期时间同步回 platform.json 的账号行并清除凭据吊销标记；healthy/status 由核心探测写回。"""
     try:
         ps = core("platform_state")
         data = ps.get_platform()
@@ -143,8 +143,6 @@ def _sync_platform_accounts(name: str, token: str, expires_at_ms: int) -> None:
                 continue
             a["expiresAtMs"] = expires_at_ms
             a.pop("refreshRevoked", None)
-            a["healthy"] = True
-            a["status"] = "active"
             changed = True
         if changed:
             ps.save_platform(data)

@@ -27,19 +27,27 @@ def on_load(ctx):
 
     def handler(request):
         try:
-            creds = relay_mod.dsw.read_credentials()
-        except Exception:
-            creds = []
-        return {
-            "ok": True,
-            "plugin": "deepseek-web",
-            "platform": "deepseek-web",
-            "accounts": len(creds),
-            "models": ["deepseek-chat", "deepseek-think", "deepseek-search", "deepseek-r1"],
-        }
+            try:
+                creds = relay_mod.dsw.read_credentials()
+            except Exception as exc:
+                from deepseek_web_impl._core import core as _core
+                _core("error_log").error("read_credentials_failed", exc, component="deepseek_web",
+                                         plugin_id="deepseek-web", origin="plugin")
+                creds = []
+            return {
+                "ok": True,
+                "plugin": "deepseek-web",
+                "platform": "deepseek-web",
+                "accounts": len(creds),
+                "models": ["deepseek-chat", "deepseek-think", "deepseek-search", "deepseek-r1"],
+            }
+        except Exception as exc:
+            from deepseek_web_impl._core import core as _core
+            _core("error_log").error("plugin_handler_failed", exc, component="deepseek_web",
+                                     plugin_id="deepseek-web", origin="plugin", path=request.url.path)
+            raise
 
-    if callable(register_route):
-        register_route("GET", "/api/plugins/deepseek-web", handler)
+    register_route("GET", "/api/plugins/deepseek-web", handler)
 
     try:
         hooks = {

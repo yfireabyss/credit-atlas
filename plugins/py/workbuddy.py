@@ -83,6 +83,15 @@ def on_load(ctx):
                 and "workbuddy" in (e.get("bindings") or {})]
 
     def status(request):
+        try:
+            return _status_impl(request)
+        except Exception as exc:
+            from workbuddy_impl._core import core as _core
+            _core("error_log").error("plugin_handler_failed", exc, component="workbuddy", plugin_id="workbuddy",
+                                     origin="plugin", path=request.url.path)
+            raise
+
+    def _status_impl(request):
         denied = _admin_guard(auth, request)
         if denied:
             return denied

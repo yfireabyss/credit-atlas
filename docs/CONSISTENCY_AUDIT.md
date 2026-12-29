@@ -57,3 +57,25 @@
 | 音频/协议/设备/登录 | 明确 `RelayError` 或 `_err` 返回 | 由中间件与核心原有 `requests` 记录覆盖 |
 
 说明：少量非关键清理路径（如 `os.replace` 兜底、读取可选缓存）仍保留 `except Exception: pass`，属故意忽略，不影响功能可用性；所有影响业务结果的失败路径均已写统一错误日志。
+
+## 五、四供应商插件现行规范符合性审计（2026-12-30）
+
+线上账号分布：`WorkBuddy 13 / Trae 9 / MiniMax 6 / DeepSeek web端 1`，对应 4 个供应商插件 `plugins/py/{workbuddy,trae,minimax,deepseek_web}.py`。
+
+| 规范项（PLUGIN_SPEC 第 8/10 节） | WorkBuddy | Trae | MiniMax | DeepSeek web端 |
+|---|---|---|---|---|
+| 单账号协议级 attempt（prepare/stream/complete） | ✓ | ✓ | ✓ | ✓ |
+| refresh 只做令牌交换、接收核心 `account_ids` 白名单、内含串行锁 | ✓ | ✓ | ✓ | 不支持（无刷新凭据） |
+| 禁止插件直接写 `healthy/status` | ✓（已修复） | ✓（已修复） | ✓ | ✓ |
+| 禁止自起定时器 / 账号轮换 | ✓ | ✓ | ✓ | ✓ |
+| 签到 / 探测 / 费率 / 采集只做单账号或只读 | ✓ | ✓ | ✓ | 仅 probe |
+| capabilities 与实现一致（无虚报） | ✓ | ✓ | ✓ | ✓ |
+| 路由命名空间 `/api/plugins/<id>/*`（两份平台回调/直连测试为历史公开兼容路由） | ✓ | ✓ | ✓ | ✓ |
+| 状态路由接统一错误日志 `logs/plugins/<id>/errors.log` | ✓（已补） | ✓（已补） | ✓（已补） | ✓（已补） |
+
+修复记录：
+1. `workbuddy_impl/refresh.py`、`trae_impl/refresh.py` 成功刷新后曾直接写 `a["healthy"]=True` / `a["status"]="active"` → 移除，状态由核心 `apply_probe` 写回。
+2. 四个插件的状态路由加 try/except，异常写 `error_log.error(..., plugin_id=..., origin="plugin")`。
+3. 修正 `minimax.py` 中 `_core("error_log").error` 的笔误。
+
+结论：四插件均符合现行规范。

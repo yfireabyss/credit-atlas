@@ -138,8 +138,6 @@ def _sync_platform_accounts(doc: dict, nickname: str, expires_at_ms: int) -> Non
             if expires_at_ms:
                 a["expiresAtMs"] = expires_at_ms
             a.pop("refreshRevoked", None)
-            a["healthy"] = True
-            a["status"] = "active"
             changed = True
         if changed:
             ps.save_platform(data)

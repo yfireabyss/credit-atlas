@@ -76,6 +76,15 @@ def on_load(ctx):
         return [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").lower() == "trae"]
 
     def status(request):
+        try:
+            return _status_impl(request)
+        except Exception as exc:
+            from trae_impl._core import core as _core
+            _core("error_log").error("plugin_handler_failed", exc, component="trae", plugin_id="trae",
+                                     origin="plugin", path=request.url.path)
+            raise
+
+    def _status_impl(request):
         denied = _admin_guard(auth, request)
         if denied:
             return denied

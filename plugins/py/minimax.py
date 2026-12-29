@@ -477,6 +477,14 @@ def on_load(ctx):
     cfg = _config(ctx)
 
     def status(request):
+        try:
+            return _status_impl(request)
+        except Exception as exc:
+            _core("error_log").error("plugin_handler_failed", exc, component="minimax", plugin_id="minimax",
+                                                  origin="plugin", path=request.url.path)
+            raise
+
+    def _status_impl(request):
         denied = _admin_guard(auth, request)
         if denied:
             return denied
