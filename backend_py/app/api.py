@@ -538,8 +538,7 @@ def _plugin_source_files(plugin_id: str) -> dict:
     out = {"code": "", "uiCode": "", "file": "", "builtin": False, "installed": False, "hasUi": False}
     if PLUGIN_MANAGER is None:
         return out
-    files = {f["id"]: f for f in PLUGIN_MANAGER.list_files()}
-    item = files.get(plugin_id)
+    item = PLUGIN_MANAGER.find_plugin_file(plugin_id)
     if item:
         out["file"] = str(item["file"])
         out["builtin"] = bool(item.get("builtin"))

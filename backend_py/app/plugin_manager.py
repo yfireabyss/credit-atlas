@@ -366,15 +366,29 @@ class PluginManager:
         self._file_hashes = self._snapshot(self.list_files())
         return {"ok": True, "id": pid, "file": str(target), "hasUi": bool(ui_code)}
 
+    def find_plugin_file(self, plugin_id: str) -> dict | None:
+        """按插件 ID 找源文件：精确匹配文件名，兼容连字符/下划线写法（如 hello-ui ↔ hello_ui.py）。"""
+        pid = str(plugin_id or "").strip()
+        if not ID_RE.fullmatch(pid):
+            return None
+        files = {f["id"]: f for f in self.list_files()}
+        if pid in files:
+            return files[pid]
+        norm = pid.replace("-", "_").lower()
+        for fid, f in files.items():
+            if fid.replace("-", "_").lower() == norm:
+                return f
+        return None
+
     def update(self, plugin_id: str, code: str | None = None, ui_code: str | None = None) -> dict:
         """更新已安装插件（用户目录）的后端代码 / UI 模块；内置插件只读，需先安装同 ID 覆盖副本。"""
         pid = str(plugin_id or "").strip()
         if not ID_RE.fullmatch(pid):
             return {"ok": False, "error": "插件 ID 非法"}
-        files = {f["id"]: f for f in self.list_files()}
-        if pid not in files:
+        item = self.find_plugin_file(pid)
+        if item is None:
             return {"ok": False, "error": "插件不存在"}
-        if files[pid].get("builtin"):
+        if item.get("builtin"):
             return {"ok": False, "builtin": True,
                     "error": "内置插件只读，不能直接修改；请通过「安装」同 ID 插件到用户目录进行覆盖"}
         if code is None and ui_code is None:
