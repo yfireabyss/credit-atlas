@@ -991,10 +991,16 @@ def _account_phone(acc: dict, pmap: dict) -> str:
 
 
 def _decorate_accounts(accounts: list) -> list:
-    """为账号补充 phone / displayPhone / displayName，供前端账号显示与一键复制手机号使用。"""
+    """为账号补充 phone / displayPhone / displayName，供前端账号显示与一键复制手机号使用。
+
+    present=false 的占位记录（凭据缺失的旧行）不进接口返回，与旧 Node listAccounts 一致：
+    它们留在 platform.json 里以便账号恢复后沿用配置，但不出现在界面统计与列表里。
+    """
     pmap = _load_phone_map()
     out = []
     for a in accounts or []:
+        if isinstance(a, dict) and a.get("present") is False:
+            continue
         row = dict(a)
         phone = _account_phone(row, pmap)
         row["phone"] = phone
