@@ -52,8 +52,10 @@ def on_load(ctx):
                                 checkin as checkin_mod, probe as probe_mod, rates as rates_mod,
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
                                 refresh as refresh_mod, direct_test)
-    # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期模块（同 trae/minimax 做法）
+    from workbuddy_impl import growth as growth_mod, direct as direct_mod
+    # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期/成长模块（同 trae/minimax 做法）
     refresh_mod = importlib.reload(refresh_mod)
+    growth_mod = importlib.reload(growth_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     ps = None
@@ -147,9 +149,98 @@ def on_load(ctx):
             body = None
         return await direct_test.direct_test(body or {})
 
+    def _doc_for(account_id: str):
+        """按账号记录 id / accountId(uid) 解析 vault 凭据文档；找不到返回 None。"""
+        aid = str(account_id or "").strip()
+        if not aid:
+            return None
+        acc = None
+        for a in _data().get("accounts") or []:
+            if str(a.get("id")) == aid or str(a.get("accountId")) == aid:
+                acc = a
+                break
+        uid = str((acc or {}).get("accountId") or aid)
+        try:
+            settings = _core_cfg().settings
+        except Exception:
+            settings = None
+        found = direct_mod.read_vault_document(getattr(settings, "cred_dir", ""), uid)
+        return found["doc"] if found else None
+
+    def _core_cfg():
+        try:
+            from workbuddy_impl._core import core as _core_fn
+            return _core_fn("config")
+        except Exception:
+            return None
+
+    async def growth_summary_route(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        q = getattr(request, "query_params", None) or {}
+        account_id = str(q.get("accountId") or q.get("id") or "")
+        if not account_id:
+            data = _data()
+            wb = [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").lower() == "workbuddy"]
+            accs = [a for a in wb if a.get("healthy") or a.get("status") == "active"]
+            if accs:
+                account_id = str(accs[0].get("id"))
+        doc = _doc_for(account_id)
+        if doc is None:
+            return {"ok": False, "error": "找不到 WorkBuddy 账号凭据", "accountId": account_id}
+        out = await growth_mod.growth_summary(doc)
+        out["accountId"] = account_id
+        return out
+
+    async def growth_action_route(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        body = await _maybe_json(request)
+        account_id = str(body.get("accountId") or "")
+        doc = _doc_for(account_id)
+        if doc is None:
+            return {"ok": False, "error": "找不到 WorkBuddy 账号凭据", "accountId": account_id}
+        action = str(body.get("action") or "")
+        if action == "accept":
+            return await growth_mod.accept_tasks(doc, body.get("taskCodes") or body.get("task_codes") or [])
+        if action == "claim":
+            return await growth_mod.claim_task(doc, str(body.get("taskCode") or body.get("task_code") or ""))
+        if action == "redeem":
+            return await growth_mod.redeem_tier(doc, str(body.get("tier") or ""))
+        if action == "lottery":
+            return await growth_mod.lottery_draw(doc)
+        if action == "travel":
+            return await growth_mod.travel_action(doc, str(body.get("op") or "depart"))
+        if action == "heatmap":
+            return await growth_mod.heatmap(doc)
+        return {"ok": False, "error": f"未知 action: {action}"}
+
+    async def growth_travel_status_route(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        q = getattr(request, "query_params", None) or {}
+        account_id = str(q.get("accountId") or q.get("id") or "")
+        doc = _doc_for(account_id)
+        if doc is None:
+            return {"ok": False, "error": "找不到 WorkBuddy 账号凭据", "accountId": account_id}
+        return await growth_mod.travel_status(doc)
+
+    async def _maybe_json(request):
+        try:
+            j = await request.json()
+            return j if isinstance(j, dict) else {}
+        except Exception:
+            return {}
+
     if callable(register_route):
         register_route("GET", "/api/plugins/workbuddy", status)
         register_route("GET", "/api/plugins/workbuddy/accounts", accounts_view)
+        register_route("GET", "/api/plugins/workbuddy/growth", growth_summary_route)
+        register_route("POST", "/api/plugins/workbuddy/growth", growth_action_route)
+        register_route("GET", "/api/plugins/workbuddy/growth/travel", growth_travel_status_route)
         register_route("POST", "/api/platform/workbuddy/direct/test", direct_test_route)
         register_route("POST", "/v1/api/platform/workbuddy/direct/test", direct_test_route)
 
