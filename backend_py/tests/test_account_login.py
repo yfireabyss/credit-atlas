@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 from urllib.parse import urlparse, parse_qs
@@ -199,3 +200,44 @@ def test_submit_code_accepts_callback_url_and_checks_trace():
     sess2 = dict(sess); sess2["traceId"] = "another-trace"; sess2["authCode"] = ""
     bad = trae_login.submit_code(sess2, _SAMPLE_CALLBACK)
     assert bad["ok"] is False and "不属于当前这次登录" in bad["error"]
+
+
+def test_login_sessions_survive_restart(monkeypatch, tmp_path):
+    """授权会话要落盘：容器重启/重建后拿授权码还能继续换令牌。"""
+    monkeypatch.setattr(al.settings, "data_dir", str(tmp_path))
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    lid = r["loginId"]
+    assert (tmp_path / "login-sessions.json").exists()
+
+    # 模拟进程重启：清空内存再重新 load
+    al._SESSIONS.clear()
+    al._load_sessions()
+    assert lid in al._SESSIONS
+    sess = al._SESSIONS[lid]
+    assert sess["platform"] == "Trae" and sess["codeVerifier"]
+
+    # 提交授权码仍可用（会话还在）
+    res = trae_login.submit_code(sess, "bKDSuvyO-J8_GtnYtjywTMvHEO3YphoQ")
+    assert res["ok"] is True and sess["authCode"]
+
+    # 完成后会话不再落盘
+    al._SESSIONS[lid]["done"] = True
+    al._persist_sessions()
+    raw = json.loads((tmp_path / "login-sessions.json").read_text())
+    assert lid not in raw
+
+
+def test_expired_session_not_restored(monkeypatch, tmp_path):
+    monkeypatch.setattr(al.settings, "data_dir", str(tmp_path))
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    lid = r["loginId"]
+    _clear_keep_file = None
+    # 把文件里的 expiresAtMs 改到过去
+    data = json.loads((tmp_path / "login-sessions.json").read_text())
+    data[lid]["expiresAtMs"] = al._now_ms() - 1000
+    (tmp_path / "login-sessions.json").write_text(json.dumps(data))
+    al._SESSIONS.clear()
+    al._load_sessions()
+    assert lid not in al._SESSIONS

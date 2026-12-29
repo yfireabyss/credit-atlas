@@ -2,13 +2,17 @@
 具体平台（WorkBuddy 授权链接轮询、Trae PKCE 授权码等）由供应商插件注册
 login_start / login_poll / login_submit_code / login_callback / persist_account 钩子提供。
 
-会话只存在于本进程内存，10 分钟过期；不在日志或接口中输出明文 token。
+会话 10 分钟过期；除内存外也落盘到 DATA_DIR/login-sessions.json（0600），
+容器重启/重建后仍能续上（此前只存内存：重建一次容器，正在进行的授权就全丢，
+用户拿着刚拿到的授权码提交时报「登录会话不存在或已过期」）。
+不在日志或接口中输出明文 token。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
+import os
 import secrets
 import time
 import uuid
@@ -17,11 +21,58 @@ from typing import Any
 import httpx
 
 from . import provider_hub
+from .config import settings
 
 LOGIN_TTL_MS = 10 * 60 * 1000
 
-# loginId → 会话状态（仅内存）
-_SESSIONS: dict[str, dict[str, Any]] = {}
+
+def _session_file() -> str:
+    return os.path.join(settings.data_dir, "login-sessions.json")
+
+
+def _persist_sessions() -> None:
+    """会话表落盘（只写未完成且未过期的）；失败不影响内存流程。"""
+    try:
+        now = _now_ms()
+        data = {k: v for k, v in _SESSIONS.items()
+                if isinstance(v, dict) and int(v.get("expiresAtMs") or 0) > now and not v.get("done")}
+        path = _session_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _load_sessions() -> None:
+    """启动时恢复未过期会话（容器重启后授权还能接着走）。"""
+    try:
+        raw = json.load(open(_session_file(), encoding="utf-8"))
+    except Exception:
+        return
+    now = _now_ms()
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict) and int(v.get("expiresAtMs") or 0) > now and not v.get("done"):
+                dict.__setitem__(_SESSIONS, k, v)
+
+
+class _SessionStore(dict):
+    """会话表：插件直接写 `al._SESSIONS[id] = {...}` 时也会落盘。"""
+
+    def __setitem__(self, key, value):
+        dict.__setitem__(self, key, value)
+        _persist_sessions()
+
+
+# loginId → 会话状态（内存 + 落盘）
+_SESSIONS: dict[str, dict[str, Any]] = _SessionStore()
 
 
 def _now_ms() -> int:
@@ -108,7 +159,9 @@ def submit_login_code(login_id: str, code: str) -> dict[str, Any]:
     hook = provider_hub.get(session.get("platform")) or {}
     fn = hook.get("login_submit_code")
     if callable(fn):
-        return fn(session, code)
+        res = fn(session, code)
+        _persist_sessions()
+        return res
     return {"ok": False, "error": "该平台无需填写授权码，请直接点击「我已完成授权」。"}
 
 
@@ -152,6 +205,7 @@ async def poll_login(login_id: str) -> dict[str, Any]:
         return {"state": "error", "error": result["error"]}
     session["done"] = True
     session["account"] = result["account"]
+    _persist_sessions()
     return {"state": "done", "account": result["account"]}
 
 
@@ -161,6 +215,7 @@ def cancel_login(login_id: str) -> dict[str, Any]:
         return {"ok": False, "error": "登录会话不存在"}
     session["done"] = True
     _SESSIONS.pop(login_id, None)
+    _persist_sessions()
     return {"ok": True}
 
 
@@ -176,5 +231,15 @@ def get_login(login_id: str) -> dict[str, Any] | None:
 
 
 def reset_sessions() -> None:
-    """测试用：清空会话表。"""
+    """测试用：清空会话表（含落盘文件）。"""
     _SESSIONS.clear()
+    try:
+        os.remove(_session_file())
+    except Exception:
+        pass
+
+
+try:  # 启动时恢复未过期会话（容器重启/重建后授权可继续）
+    _load_sessions()
+except Exception:
+    pass
