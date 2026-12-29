@@ -362,3 +362,23 @@ DATA_DIR/logs/
 - 核心已接线的报错点：HTTP 中间件兜底、插件路由注册失败、插件管理器初始化失败、插件加载各阶段失败、网关转发失败与请求日志写库失败、续期/费率刷新/模型巡检调度异常。
 - 新增插件或核心功能时，**任何 `except Exception` 不得静默 `pass`**：必须至少调用 `error_log.error(...)` 或明确记录到对应的 `errors.log`，并在 `context` 中附带平台、账号、模型、路由等可定位信息。
 - 查询方式：`GET /api/logs/errors?scope=core|plugin&plugin_id=<id>&limit=100`（核心管理接口，读上述统一目录）。
+
+## 11. 账号重复检测机制（核心持有 + 插件补充身份键）
+
+账号池按平台唯一标识「同一真实账号」，禁止同一平台出现两条指向同一凭据的账号行。线上各平台身份口径不同，机制分两层：
+
+1. **核心通用身份键**（`api.py::_account_identity_keys`）：`accountId`、`id`、`credentialPhone`、`phone`、`upstreamId`，以及 11 位手机号形态的 `account`。
+2. **插件专有身份键**（可选钩子 `identity_keys(acc) -> list[str]`）：
+   - WorkBuddy：`device.sourceMachineId` / `device.machineId`
+   - Trae：`accountId` / `userId`
+   - MiniMax：`account`（手机号）/ `credential.phone`
+
+同一平台内任一键命中即判为重复；`present=False` 或 `account=unknown` 的占位行不参与判定。
+
+**接口**：
+- `GET /api/platform/accounts/duplicates`：只读检测，返回重复组明细（平台、身份键、涉及账号行、状态、创建时间）
+- `POST /api/platform/accounts/duplicates/merge`：执行合并，保留「健康 → 信息完整 → 最早创建」的一条，其余删除并把缺失字段、冷却状态合并到保留行
+
+**防复发**：`POST /api/platform/accounts/import` 导入前先按身份键查既有账号，命中则更新既有行，不再新建重复行；授权登录 `persist_account` 落库后建议调用 `GET /api/platform/accounts/duplicates` 复核。
+
+**排障**：若发现重复账号，先调用只读检测确认分组与保留策略，再执行合并；合并后 `requests` 历史与 `checkins` 历史仍保留原账号 ID 记录，不丢失审计线索。

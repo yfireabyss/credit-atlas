@@ -68,6 +68,8 @@
 | `POST /api/platform/accounts/:id/device/rotate` | 轮换设备 Session ID |
 | `GET /api/platform/account-rotation` | 查询轮换规则与运行态（「轮换策略」页使用） |
 | `PATCH /api/platform/account-rotation` | 更新轮换规则（strategy、cooldownMs、failureThreshold、enabled） |
+| `GET /api/platform/accounts/duplicates` | 检测同平台重复账号（只读） |
+| `POST /api/platform/accounts/duplicates/merge` | 合并同平台重复账号（保留最健康/最早/信息最全的一条） |
 | `PATCH /api/platform/settings` | 其中 `checkinEnabled` / `refreshEnabled` / `checkinIntervalMs` / `refreshIntervalMs`（默认 3600000）/ `refreshAheadMs`（默认 43200000 = 12h）/ `checkinOwnerAcknowledged` / `refreshOwnerAcknowledged` 为「账号管理 → 自动管理」使用；**续期窗口由核心裁定，插件不参与判断** |
 | `POST /api/platform/account-rotation/reset` | 重置全部账号冷却与失败计数 |
 | `POST /api/platform/accounts/:id/rotation/reset` | 重置单个账号冷却与失败计数 |

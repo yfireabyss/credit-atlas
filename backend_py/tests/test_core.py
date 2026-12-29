@@ -276,3 +276,24 @@ def test_logs_errors_route_reads_unified_dir(monkeypatch, tmp_path):
 
     res = asyncio.run(api.api_logs_errors(_Req()))
     assert res["ok"] is True and len(res["rows"]) == 1 and res["rows"][0]["event"] == "route_unit_err"
+
+
+def test_duplicate_account_detection_and_merge(monkeypatch):
+    from app import api
+    data = {"accounts": [
+        {"id": "a1", "platform": "WorkBuddy", "account": "152****0795", "accountId": "04d37153-c6ac-44a0",
+         "credentialPhone": "15263730795", "present": True, "enabled": True, "healthy": True, "status": "active",
+         "createdAt": "2026-12-28T02:06:45.269Z"},
+        {"id": "a2", "platform": "WorkBuddy", "account": "152****0795", "accountId": "04d37153-c6ac-44a0",
+         "present": True, "enabled": True, "healthy": False, "status": "invalid",
+         "createdAt": "2026-12-29T22:49:46.000Z"},
+        {"id": "a3", "platform": "WorkBuddy", "account": "unknown", "accountId": "unknown",
+         "present": False, "enabled": True},
+    ]}
+    monkeypatch.setattr(api, "get_platform", lambda: data)
+    monkeypatch.setattr(api, "save_platform", lambda d: None)
+    groups = api.find_duplicate_accounts(data)
+    assert len(groups) == 1 and groups[0]["count"] == 2
+    res = api.deduplicate_accounts(data)
+    assert len(res["removed"]) == 1 and res["removed"][0]["id"] == "a2"
+    assert [a["id"] for a in data["accounts"]] == ["a1", "a3"]

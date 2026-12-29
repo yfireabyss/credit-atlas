@@ -133,6 +133,7 @@ def on_load(ctx):
         "login_callback": login_mod.accept_callback,
         "persist_account": login_mod.persist_account,
         "save_credential": login_mod.save_credential,
+        "identity_keys": lambda acc: [str(acc.get("accountId") or ""), str(acc.get("userId") or "")],
         "checkin": checkin_mod.checkin_trae,
         "probe": probe_mod.probe_trae,
         "refresh": refresh_mod.refresh_trae,

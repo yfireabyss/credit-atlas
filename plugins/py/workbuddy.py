@@ -306,6 +306,7 @@ def on_load(ctx):
         "login_poll": login_mod.poll_workbuddy,
         "persist_account": login_mod.persist_account,
         "save_credential": credential_mod.save_manual_credential,
+        "identity_keys": lambda acc: [str((acc.get("device") or {}).get("sourceMachineId") or ""), str((acc.get("device") or {}).get("machineId") or "")],
         "checkin": checkin_mod.checkin_workbuddy,
         "probe": probe_mod.probe_workbuddy,
         "refresh": refresh_mod.refresh_workbuddy,

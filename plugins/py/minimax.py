@@ -919,6 +919,7 @@ def on_load(ctx):
         "stream_attempt": stream_attempt,
         "complete_attempt": complete_attempt,
         "probe": mm_probe.probe_minimax,
+        "identity_keys": lambda acc: [str(acc.get("account") or ""), str((acc.get("credential") or {}).get("phone") or "")],
         "checkin": mm_checkin.checkin_minimax,
         "collect_usage": mm_collect.collect_usage,
         "collect_balances": mm_collect.collect_balances,
