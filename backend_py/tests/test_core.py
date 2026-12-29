@@ -6,7 +6,7 @@ from app import store, gateway
 
 def test_settings_defaults():
     assert settings.port == 3100
-    assert settings.mysql_host == "mysql"
+    assert settings.mysql_host == "credit-pool-service-mysql"
     assert "3100" in settings.public_base_url
 
 def test_gateway_virtual_key_check(monkeypatch):

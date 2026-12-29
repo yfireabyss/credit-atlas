@@ -9,7 +9,7 @@ class Settings:
     cred_dir: str = os.getenv("CRED_DIR", "/app/credentials")
     plugin_dir: str = os.getenv("PLUGIN_DIR", "/app/plugins/py")
     user_plugin_dir: str = os.getenv("USER_PLUGIN_DIR", "/app/data/plugins")
-    mysql_host: str = os.getenv("MYSQL_HOST", "mysql")
+    mysql_host: str = os.getenv("MYSQL_HOST", "credit-pool-service-mysql")
     mysql_port: int = int(os.getenv("MYSQL_PORT", "3306"))
     mysql_user: str = os.getenv("MYSQL_USER", "credit")
     mysql_password: str = os.getenv("MYSQL_PASSWORD", "")

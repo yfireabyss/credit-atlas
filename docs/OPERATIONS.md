@@ -2,7 +2,7 @@
 
 ## 进程与端口
 
-- 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-mcp:2.0-py`）。
+- 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-pool-service-mcp:2.0-py`）。
 - 默认端口：`3100`（环境变量 `PORT`）。
 - 健康检查：`GET /health` 返回 `{ok:true, lastPoll, errors, platform}`；Dockerfile 内置 `HEALTHCHECK` 每 30 秒访问一次。
 - 生产 Compose 只绑定 `192.168.188.11:3100` 与 `192.168.1.5:3100`，不监听 `0.0.0.0`。

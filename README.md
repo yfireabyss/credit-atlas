@@ -1,8 +1,8 @@
 # Credit Atlas — 统一账号、积分与模型网关
 
 > **架构说明（2.0-py 起）**：后端全栈已变更为 **Python 3.12 + FastAPI + PyMySQL**，不再使用 Node.js；
-> 前端静态容器 `credit-frontend`（18080）反代 `/api`、`/v1` 到后端容器 `credit-mcp:3100`，MySQL 容器
-> `credit-mysql`（`credit_mcp` 库）只由后端访问。容器间按 Compose 服务名 DNS 寻址，不硬编码容器 IP。
+> 前端静态容器 `credit-pool-service-frontend`（18080）反代 `/api`、`/v1` 到后端容器 `credit-pool-service-mcp:3100`，MySQL 容器
+> `credit-pool-service-mysql`（`credit_mcp` 库）只由后端访问。容器间按 Compose 服务名 DNS 寻址，不硬编码容器 IP。
 > 既有 `/app/data/platform.json`、`users.json` 与 MySQL 表直接复用；接口路径不变，`/api` 与 `/v1` 双前缀兼容。
 > 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) 与 [DEPLOY.md](DEPLOY.md)。
 

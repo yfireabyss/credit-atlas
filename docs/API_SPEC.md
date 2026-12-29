@@ -1,7 +1,7 @@
 # Credit Atlas 后端 API 规范（OpenAPI 3.0 摘要）
 
 > 机器可读版本：[`docs/openapi.yaml`](openapi.yaml)（可导入 Swagger UI / Apifox / Postman）。
-> 后端栈：**Python 3.12 + FastAPI + PyMySQL**（`backend_py/app/api.py`，镜像 `credit-mcp:2.0-py`）；接口路径与既有控制台完全一致。
+> 后端栈：**Python 3.12 + FastAPI + PyMySQL**（`backend_py/app/api.py`，镜像 `credit-pool-service-mcp:2.0-py`）；接口路径与既有控制台完全一致。
 > 基础地址：浏览器访问前端容器 `http://<host>:18080` 时使用同源相对路径（前端反代 `/api`、`/v1`、`/mcp`）；直连后端 `http://<host>:3100`。根路径与 `/v1` 双前缀兼容。
 
 ## 1. 通用约定

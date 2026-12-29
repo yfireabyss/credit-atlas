@@ -14,7 +14,7 @@ done
 [ -s frontend/console.html ] || { echo "frontend/console.html 为空"; exit 1; }
 grep -q 'FROM python:3.12-slim' frontend/Dockerfile || { echo "frontend/Dockerfile 不是 Python 前端镜像"; exit 1; }
 grep -q 'CMD \["python", "server.py"\]' frontend/Dockerfile || { echo "frontend/Dockerfile 未以 python server.py 启动"; exit 1; }
-grep -q 'API_TARGET=http://credit-mcp:3100' frontend/Dockerfile || { echo "frontend/Dockerfile 未使用服务名 API_TARGET"; exit 1; }
+grep -q 'API_TARGET=http://credit-pool-service-mcp:3100' frontend/Dockerfile || { echo "frontend/Dockerfile 未使用服务名 API_TARGET"; exit 1; }
 grep -q 'FROM python:3.12-slim' Dockerfile || { echo "根 Dockerfile 不是 Python 后端镜像"; exit 1; }
 echo "[guard] 3/7 本地 import 完整性检查"
 python3 scripts/check_imports.py

@@ -1,10 +1,12 @@
+name: credit-pool-service
+
 services:
-  credit-mcp:
+  credit-pool-service-mcp:
     build:
       context: .
       dockerfile: backend_py/Dockerfile
-    image: credit-mcp:2.0-py
-    container_name: credit-mcp
+    image: credit-pool-service-mcp:2.0-py
+    container_name: credit-pool-service-mcp
     restart: unless-stopped
     # 提高文件描述符上限（默认 1024 → 4096），支持更多并发 TCP 连接与 SSE 流
     ulimits:
@@ -35,7 +37,7 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:18080}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:18080}
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
-      MYSQL_HOST: mysql
+      MYSQL_HOST: credit-pool-service-mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
@@ -59,7 +61,7 @@ services:
       PUID: ${PUID:-0}
       PGID: ${PGID:-0}
     depends_on:
-      - mysql
+      - credit-pool-service-mysql
     volumes:
       - ./data:/app/data
       - ./release-src:/app/release-src:ro
@@ -68,29 +70,25 @@ services:
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
-  credit-frontend:
+  credit-pool-service-frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-    image: credit-frontend:2.0-py
-    container_name: credit-frontend
+    image: credit-pool-service-frontend:2.0-py
+    container_name: credit-pool-service-frontend
     restart: unless-stopped
     environment:
       PORT: "8080"
-      API_TARGET: http://credit-mcp:3100
+      API_TARGET: http://credit-pool-service-mcp:3100
       # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
     ports:
       - "192.168.1.5:18080:8080"
       - "192.168.188.11:18080:8080"
     depends_on:
-      - credit-mcp
-    volumes:
-      # 宿主页面文件直接固化挂载到前端容器（只读目录挂载，避免单文件 bind mount 的 inode 替换失效）
-      - ./lib:/app/lib:ro
-    # 更新 lib/console.js 后前端按 mtime 自动加载新页面，无需重建镜像或重启容器
-  mysql:
+      - credit-pool-service-mcp
+  credit-pool-service-mysql:
     image: mysql:8.4.4
-    container_name: credit-mysql
+    container_name: credit-pool-service-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}

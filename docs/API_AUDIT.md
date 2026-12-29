@@ -46,4 +46,4 @@
 ## 4. 验证
 
 - `npm test`：89/89 通过。
-- 线上 t430 `credit-mcp` 容器 healthy，`/health` 200。
+- 线上 t430 `credit-pool-service-mcp` 容器 healthy，`/health` 200。
