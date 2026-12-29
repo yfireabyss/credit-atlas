@@ -52,5 +52,52 @@ def test_4011_freezes_account_model_not_marks_invalid(monkeypatch):
     except gateway.RelayError as e:
         assert e.code == "rate_limited" and e.status == 429
     assert marked == [], "4011 不应把账号标成 invalid"
-    assert cooled and cooled[0][0] == "a1" and cooled[0][1] == 300
+    # 限流是「账号-模型」级：只冻结该账号该模型，不整体冷却账号（否则一次限流会拖垮整池）
+    assert cooled == []
     assert frozen and frozen[0] == ("a1", "rate_limit")
+
+
+def test_trae_prompt_too_large_is_client_error_not_account_fault(monkeypatch):
+    """超长 prompt 在插件端预检拒绝 → 网关直接 400，不轮换、不冷却、不冻结。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    spec = importlib.util.spec_from_file_location("trae_direct_sz", os.path.join(root, "plugins", "py", "trae_impl", "direct.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    body = {"user_input": {"messages": [{"type": "text", "text_content": "x" * 600000}], "query": "q" * 600000}}
+    import pytest
+    with pytest.raises(RuntimeError) as ei:
+        mod.check_user_input_size(body)
+    assert "TRAE_PROMPT_TOO_LARGE" in str(ei.value)
+
+    small = {"user_input": {"messages": [{"type": "text", "text_content": "hi"}]}}
+    mod.check_user_input_size(small)  # 不抛
+
+    assert gateway._is_context_too_large(str(ei.value)) is True
+    assert gateway._is_context_too_large("HTTP 500 boom") is False
+
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "a1", "platform": "Trae", "enabled": True, "healthy": True, "status": "active"}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    touched = []
+    monkeypatch.setattr(gateway, "_mark_account_invalid", lambda *a: touched.append("invalid"))
+    monkeypatch.setattr(gateway, "_mark_cooldown", lambda *a: touched.append("cool"))
+    monkeypatch.setattr(gateway, "_freeze_account_model", lambda *a: touched.append("freeze"))
+
+    async def complete(handle, model_id, body_, timeout_ms):
+        raise RuntimeError("TRAE_PROMPT_TOO_LARGE 123 >= 1048576")
+
+    hook = {"platform": "Trae", "stream_attempt": lambda *a: None, "complete_attempt": complete,
+            "prepare_account": lambda acc: acc["id"]}
+    try:
+        asyncio.run(gateway._relay_provider(None, {"id": "k"},
+                                            {"id": "m", "platform": "trae", "upstreamModel": "m", "binding": {}},
+                                            "m", {"messages": [{"role": "user", "content": "hi"}]},
+                                            "/v1/chat/completions", 0.0, hook))
+        assert False
+    except gateway.RelayError as e:
+        assert e.status == 400 and e.code == "context_length_exceeded"
+    assert touched == []

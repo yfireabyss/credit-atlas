@@ -147,6 +147,21 @@ def _tool_specs(payload: dict) -> dict:
     }
 
 
+TRAE_MAX_USER_INPUT_BYTES = 1_048_576
+
+
+def user_input_bytes(body: dict) -> int:
+    """Trae agent-v3 网关按「序列化后的 user_input 字节数」判上限（1 MiB 硬边界，实测）。"""
+    return len(json.dumps(body.get("user_input"), ensure_ascii=False).encode("utf-8"))
+
+
+def check_user_input_size(body: dict) -> None:
+    """超过 1 MiB 先在本端拒绝：否则上游回 403/4011，会被误当成账号限流烧掉整个号池。"""
+    n = user_input_bytes(body)
+    if n >= TRAE_MAX_USER_INPUT_BYTES:
+        raise RuntimeError(f"TRAE_PROMPT_TOO_LARGE {n} >= {TRAE_MAX_USER_INPUT_BYTES}")
+
+
 def build_body(payload: dict, model: str, credential: dict, device_id: str) -> dict:
     uid = str(credential.get("userId") or "")
     if not uid:
@@ -297,6 +312,7 @@ async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: i
     device_id = _hex_of("trae-device:" + uid, 32)
     machine_id = _hex_of(uid, 64)
     body_obj = build_body(payload, model, credential, device_id)
+    check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
     headers = build_headers(credential, device_id, machine_id, encrypted)
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
@@ -356,6 +372,7 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
     device_id = _hex_of("trae-device:" + uid, 32)
     machine_id = _hex_of(uid, 64)
     body_obj = build_body(payload, model, credential, device_id)
+    check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
     headers = build_headers(credential, device_id, machine_id, encrypted)
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
