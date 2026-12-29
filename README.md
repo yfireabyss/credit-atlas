@@ -6,7 +6,7 @@
 > 既有 `/app/data/platform.json`、`users.json` 与 MySQL 表直接复用；接口路径不变，`/api` 与 `/v1` 双前缀兼容。
 > 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) 与 [DEPLOY.md](DEPLOY.md)。
 
-Python 容器化服务：账号级并发采集两平台（WorkBuddy / Trae）积分消耗，
+Python 容器化服务：账号级并发采集各供应商平台（WorkBuddy / Trae / MiniMax / DeepSeek web 等，随已加载插件启用）积分消耗，
 MySQL 持久化，提供 REST API、MCP 协议与带鉴权的移动端自适应 Web 管理界面。
 
 在原有积分看板之上，新增 **Credit Atlas 控制台**：
@@ -21,7 +21,7 @@ MySQL 持久化，提供 REST API、MCP 协议与带鉴权的移动端自适应 
 - **轮换策略**：账号轮换规则（策略、冷却、失败阈值、启用）、重置冷却与轮换运行态；
 - **凭证与设备**：设备身份（派生/自定义）、Machine ID / Session ID、轮换设备、凭据到期；
 - **余额与账本**：余额、官方等值、可交付 token、到期预警、账号余额明细；
-- **模型与路由**：自动模式、WorkBuddy 直连、平台模型目录、外部聚合网关（可选）、模型上游；
+- **模型与路由**：自动模式、WorkBuddy 直连、平台模型目录（插件 manifest 声明模型自动注册）、外部聚合网关（可选）、模型上游；
 - **访问密钥**：虚拟 Key（`cp_...`）与 MCP API Key（`ak_...`）的创建、冻结、恢复、删除；
 - **系统设置**：网关开关、直连范围、默认路由策略、服务地址、跨域来源；
 - **使用手册**：控制台内 `#/help`，与 [docs/ADMIN.md](docs/ADMIN.md) 同步；
@@ -50,9 +50,8 @@ MySQL 持久化，提供 REST API、MCP 协议与带鉴权的移动端自适应 
 ## 开发验证
 
 ```bash
-npm test
-npm run check
-docker build -t credit-atlas:test .
+bash scripts/guard.sh
+docker build -f backend_py/Dockerfile -t credit-pool-service-mcp:2.0-py .
 ```
 
 > **统计口径**：token plan 订阅账号不统计（订阅流量 5 小时轮询，统计 token 意义不大）。
