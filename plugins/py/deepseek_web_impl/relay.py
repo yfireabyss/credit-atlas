@@ -73,3 +73,35 @@ def stream_attempt(handle: dict, model_id: str, body: dict, timeout_ms: int):
 async def complete_attempt(handle: dict, model_id: str, body: dict, timeout_ms: int):
     cred = handle.get("credential") or {}
     return await dsw.chat_complete(cred, model_id, body, timeout_ms)
+
+
+def save_credential(account: str, account_id: str, token: str, body: dict | None = None, aid: str = "") -> dict:
+    """手动导入 / 更新 DeepSeek web 端 accessToken：写入 deepseek-web.json 凭据池。"""
+    body = body or {}
+    pool = dsw.read_credentials()
+    new_id = account_id or account or (aid[:16] if aid else "")
+    for a in pool:
+        if str(a.get("id")) == str(new_id) or a.get("label") == account:
+            a["accessToken"] = token
+            if body.get("deviceId"):
+                a["deviceId"] = str(body["deviceId"])
+            break
+    else:
+        pool.append({"id": new_id, "label": account or new_id, "accessToken": token,
+                     "deviceId": str(body.get("deviceId") or "")})
+    dsw.write_credentials(pool)
+    return {"ok": True}
+
+
+async def probe(acc: dict) -> dict:
+    """只读探测：调 deepseek_web_direct.verify 校验 userToken。"""
+    cred = _cred_for(acc)
+    if not cred:
+        return {"ok": False, "status": "invalid", "error": "缺少 DeepSeek web端 凭据"}
+    try:
+        good = await dsw.verify(cred)
+    except Exception as exc:
+        return {"ok": False, "status": "error", "error": f"探测失败：{str(exc)[:120]}"}
+    if not good:
+        return {"ok": False, "status": "invalid", "error": "DeepSeek web端 token 已失效，请重新授权"}
+    return {"ok": True, "status": "active", "error": ""}

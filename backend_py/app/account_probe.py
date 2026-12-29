@@ -1,7 +1,6 @@
 """账号凭据只读探测与账号-模型巡检（Python 版，对应旧 Node #probeOne / probeAccountModels）。
 
-- 供应商插件平台（如 WorkBuddy/Trae）：由插件注册的 probe 钩子探测
-- deepseek-web：走 deepseek_web_direct.verify
+- 供应商插件平台：由插件注册的 probe 钩子探测（WorkBuddy/Trae/MiniMax/DeepSeek web端）
 - 其他：按账号 healthy 字段兜底
 """
 from __future__ import annotations
@@ -22,24 +21,6 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
 
 
-async def _probe_deepseek_web(acc: dict) -> dict:
-    try:
-        from . import deepseek_web_direct as _dsw
-        pool = _dsw.read_credentials()
-    except Exception as exc:
-        return {"ok": False, "status": "error", "error": str(exc)[:160]}
-    hit = next((c for c in pool if str(c.get("id")) == str(acc.get("accountId")) or c.get("label") == acc.get("account")), None) or (pool[0] if pool else None)
-    if not hit:
-        return {"ok": False, "status": "invalid", "error": "缺少 DeepSeek web端 凭据"}
-    try:
-        good = await _dsw.verify(hit)
-    except Exception as exc:
-        return {"ok": False, "status": "error", "error": str(exc)[:160]}
-    if not good:
-        return {"ok": False, "status": "invalid", "error": "DeepSeek web端 token 已失效，请重新授权"}
-    return {"ok": True, "status": "active", "error": ""}
-
-
 async def probe_account(acc: dict) -> dict:
     """只读探测一个账号，返回 {ok, status, error}。"""
     plat = str(acc.get("platform") or "").strip().lower()
@@ -47,8 +28,6 @@ async def probe_account(acc: dict) -> dict:
         hook = provider_hub.get(plat)
         if hook and hook.get("probe"):
             return await hook["probe"](acc)
-        if plat in ("deepseek-web", "deepseek web端"):
-            return await _probe_deepseek_web(acc)
     except Exception as exc:  # 任何异常都记为探测失败，不抛出到接口层
         return {"ok": False, "status": "error", "error": str(exc)[:160]}
     ok = acc.get("healthy") is True and acc.get("present") is not False

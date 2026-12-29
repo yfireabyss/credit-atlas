@@ -224,3 +224,36 @@ def test_sync_plugin_models_registers_deepseek_bindings(monkeypatch):
     assert b["tools"] is True and b["reasoning"]["supportedEfforts"] == ["low", "medium", "high"]
     # 幂等
     assert model_sync.sync_plugin_models({"manifests": [mod.plugin]}) == 0
+
+
+def test_save_credential_and_probe_hooks(monkeypatch):
+    """save_credential 写凭据池；probe 走 verify 并返回归一化状态；provider_hub 支持显示名别名。"""
+    import asyncio, importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay = importlib.import_module("deepseek_web_impl.relay")
+    from app import provider_hub
+
+    store = {"accounts": [{"id": "old", "label": "旧号", "accessToken": "t0"}]}
+    monkeypatch.setattr(relay.dsw, "read_credentials", lambda *a, **k: [dict(x) for x in store["accounts"]])
+    monkeypatch.setattr(relay.dsw, "write_credentials", lambda accs, *a, **k: store.__setitem__("accounts", [dict(x) for x in accs]))
+
+    out = relay.save_credential("deepseek-web-1", "", "tok1", {"deviceId": "d1"}, "a" * 32)
+    assert out["ok"] is True and store["accounts"][-1]["accessToken"] == "tok1"
+    relay.save_credential("旧号", "", "t2", None, "a" * 32)
+    assert len(store["accounts"]) == 2 and store["accounts"][0]["accessToken"] == "t2"
+
+    async def _true(cred):
+        return True
+
+    async def _false(cred):
+        return False
+
+    monkeypatch.setattr(relay.dsw, "verify", _true)
+    res = asyncio.run(relay.probe({"accountId": "old"}))
+    assert res["ok"] is True and res["status"] == "active"
+    monkeypatch.setattr(relay.dsw, "verify", _false)
+    res = asyncio.run(relay.probe({"accountId": "old"}))
+    assert res["ok"] is False and res["status"] == "invalid" and "已失效" in res["error"]
+
+    provider_hub.register("deepseek-web", {"platform": "DeepSeek web端", "probe": relay.probe})
+    assert provider_hub.get("deepseek-web") is provider_hub.get("DeepSeek web端")

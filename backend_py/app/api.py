@@ -1595,33 +1595,14 @@ async def api_platform_account_import(request: Request):
     settings_map = data.setdefault("settings", {})
     settings_map["credentialOverrides"] = settings_map.get("credentialOverrides") or {}
     override_key = f"{platform}:{account_id or account}"
-    if platform.lower() in ("deepseek-web", "deepseek web端"):
-        # DeepSeek web 端：凭据池 data/credentials/deepseek-web.json（明文 token 只落凭据文件）
+    hook = provider_hub.get(platform)
+    if hook and callable(hook.get("save_credential")):
         try:
-            from . import deepseek_web_direct as _dsw
-            accounts_pool = _dsw.read_credentials()
-            new_id = account_id or account or aid[:16]
-            for a in accounts_pool:
-                if str(a.get("id")) == str(new_id) or a.get("label") == account:
-                    a["accessToken"] = token
-                    if body.get("deviceId"):
-                        a["deviceId"] = str(body["deviceId"])
-                    break
-            else:
-                accounts_pool.append({"id": new_id, "label": account or new_id, "accessToken": token,
-                                      "deviceId": str(body.get("deviceId") or "")})
-            _dsw.write_credentials(accounts_pool)
+            res = hook["save_credential"](account, account_id, token, body, aid)
         except Exception as exc:
-            return _err(f"写入 DeepSeek web端 凭据失败: {str(exc)[:120]}", 500)
-    else:
-        hook = provider_hub.get(platform.lower())
-        if hook and callable(hook.get("save_credential")):
-            try:
-                res = hook["save_credential"](account, account_id, token, body, aid)
-            except Exception as exc:
-                return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
-            if isinstance(res, dict) and res.get("ok") is False:
-                return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
+            return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
+        if isinstance(res, dict) and res.get("ok") is False:
+            return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
     save_platform(data)
     return {"ok": True, "id": aid, "platform": platform}
 
@@ -1684,23 +1665,20 @@ async def api_platform_account_probe(account_id: str, request: Request):
     acc = _find_account(data, account_id)
     if not acc:
         return _err("账号不存在", 404)
-    plat = str(acc.get("platform") or "").strip().lower()
-    if plat in ("deepseek-web", "deepseek web端"):
-        # DeepSeek web 端：调用 /api/v0/users/current 真实校验 userToken
+    hook = provider_hub.get(acc.get("platform"))
+    if hook and callable(hook.get("probe")):
         try:
-            from . import deepseek_web_direct as _dsw
-            pool = _dsw.read_credentials()
-            hit = next((c for c in pool if str(c.get("id")) == str(acc.get("accountId")) or c.get("label") == acc.get("account")), None) or (pool[0] if pool else None)
-            if not hit:
-                return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "invalid", "message": "缺少 DeepSeek web端 凭据"}
-            good = await _dsw.verify(hit)
-            if not good:
-                return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "invalid", "message": "DeepSeek web端 token 已失效，请重新授权"}
-            acc.update({"healthy": True, "status": "active", "lastError": ""})
-            save_platform(data)
-            return {"ok": True, "accountId": acc.get("id"), "healthy": True, "status": "active", "message": "账号可用"}
+            res = await hook["probe"](acc)
         except Exception as exc:
-            return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "error", "message": str(exc)[:200]}
+            res = {"ok": False, "status": "error", "error": str(exc)[:200]}
+        healthy = bool(res.get("ok"))
+        if healthy:
+            acc.update({"healthy": True, "status": "active", "lastError": ""})
+        else:
+            acc.update({"healthy": False, "status": res.get("status") or "invalid"})
+        save_platform(data)
+        return {"ok": healthy, "accountId": acc.get("id"), "healthy": healthy,
+                "status": acc.get("status"), "message": res.get("error") or ("账号可用" if healthy else "账号状态异常")}
     ok = acc.get("healthy") is True and acc.get("present") is not False
     return {"ok": ok, "accountId": acc.get("id"), "healthy": ok, "status": acc.get("status") or ("active" if ok else "invalid"),
             "message": acc.get("lastError") or ("账号可用" if ok else "账号状态异常")}

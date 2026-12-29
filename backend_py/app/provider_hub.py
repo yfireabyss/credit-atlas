@@ -15,7 +15,15 @@ def register(platform: str, hooks: dict[str, Any]) -> None:
 
 
 def get(platform: str) -> dict[str, Any] | None:
-    return _HOOKS.get(str(platform or "").strip().lower())
+    key = str(platform or "").strip().lower()
+    hit = _HOOKS.get(key)
+    if hit is not None or not key:
+        return hit
+    # 别名：账号记录里 platform 可能是插件的显示名（如「DeepSeek web端」），而注册键是 id（deepseek-web）
+    for hook in _HOOKS.values():
+        if str(hook.get("platform") or "").strip().lower() == key:
+            return hook
+    return None
 
 
 def all() -> dict[str, dict[str, Any]]:
