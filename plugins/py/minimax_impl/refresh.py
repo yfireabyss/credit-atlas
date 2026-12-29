@@ -19,20 +19,20 @@ import httpx
 from . import pool
 
 AUTH_HOST = "https://account.minimax.cn"
-# 提前 7 天刷新（远大于 12 小时寿命），避免错过窗口后整条刷新链断裂
-REFRESH_AHEAD_MS = 7 * 24 * 3600 * 1000
+
 
 # refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
 _REFRESH_LOCK = asyncio.Lock()
 
 
-async def refresh_minimax(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def refresh_minimax(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
+    """只执行协议级令牌交换；是否到期由核心裁定。"""
     async with _REFRESH_LOCK:
-        return await _locked_refresh_minimax(force=force, ahead_ms=ahead_ms)
+        return await _locked_refresh_minimax(force=force, ahead_ms=ahead_ms, account_ids=account_ids)
 
-async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
-    ahead = int(ahead_ms if ahead_ms is not None else REFRESH_AHEAD_MS)
+async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
     now = int(time.time() * 1000)
+    keys = {str(x) for x in (account_ids or []) if x} if account_ids is not None else None
     results: list[dict] = []
 
     for acc in pool.accounts():
@@ -43,9 +43,9 @@ async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = No
             results.append({"platform": "MiniMax", "account": label, "ok": False,
                             "error": "缺少 refreshToken，需重新授权"})
             continue
-        expires = int(cred.get("expiresAtMs") or 0)
-        if not force and expires and expires - now > ahead:
-            continue
+        if keys is not None:
+            if str(acc.get("id") or "") not in keys and label not in keys:
+                continue
 
         form = {
             "grant_type": "refresh_token",

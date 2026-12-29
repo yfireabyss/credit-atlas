@@ -20,15 +20,16 @@ from ._core import core
 
 TRAE_CLIENT_ID = "ono9krqynydwx5"
 EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
-DEFAULT_AHEAD_MS = 30 * 60 * 1000
+
 
 # refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
 _REFRESH_LOCK = asyncio.Lock()
 
 
-async def refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def refresh_trae(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
+    """只执行协议级令牌交换；是否到期由核心裁定。"""
     async with _REFRESH_LOCK:
-        return await _locked_refresh_trae(force=force, ahead_ms=ahead_ms)
+        return await _locked_refresh_trae(force=force, ahead_ms=ahead_ms, account_ids=account_ids)
 
 def _cred_file() -> str:
     settings = core("config").settings
@@ -47,7 +48,7 @@ def _is_revoked(status: int, message: str) -> bool:
     return status in (401, 403) or any(k in msg for k in ("invalid_grant", "revoked", "expired"))
 
 
-async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
     path = _cred_file()
     try:
         with open(path, encoding="utf-8") as f:
@@ -56,7 +57,6 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None)
         return []
     creds = [c for c in (pool.get("credentials") or []) if isinstance(c, dict)]
     now = int(time.time() * 1000)
-    ahead = int(ahead_ms if ahead_ms is not None else DEFAULT_AHEAD_MS)
     results: list[dict] = []
     dirty = False
 
@@ -65,11 +65,10 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None)
     for c in creds:
         if not c.get("refreshToken"):
             continue
-        exp = int(c.get("expiresAtMs") or 0)
-        if not force and exp and exp - now > ahead:
-            continue
-        if c.get("refreshRevoked") is True and not force:
-            continue
+        if account_ids is not None:
+            keys = {str(x) for x in account_ids if x}
+            if str(c.get("userId") or "") not in keys and str(c.get("accountName") or "") not in keys:
+                continue
         name = str(c.get("accountName") or c.get("userId") or "")
         if name and name not in picked:
             picked[name] = c

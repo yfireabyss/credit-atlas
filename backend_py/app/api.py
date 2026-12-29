@@ -3001,12 +3001,18 @@ async def api_usage_apiconnections(request: Request):
 
 
 # ---------- 自动续期（核心调度：按账号到期时间 + 提前量调用插件 refresh 钩子） ----------
+def _refresh_window_ms(expires_at_ms: int, obtained_at_ms: int) -> int:
+    """按用户口径计算续期窗口：总有效期 >12h 则到期前 12h 续；<=12h 则到期前 1h 续。"""
+    lifetime = int(expires_at_ms or 0) - int(obtained_at_ms or 0)
+    return 12 * 3600 * 1000 if lifetime > 12 * 3600 * 1000 else 1 * 3600 * 1000
+
+
 def _refresh_settings() -> dict:
     st = get_platform().get("settings") or {}
     try:
-        ahead = int(st.get("refreshAheadMs") or 7 * 86400000)
+        ahead = int(st.get("refreshAheadMs") or 12 * 3600 * 1000)
     except Exception:
-        ahead = 7 * 86400000
+        ahead = 12 * 3600 * 1000
     try:
         interval = int(st.get("refreshIntervalMs") or 60000)
     except Exception:
@@ -3036,32 +3042,87 @@ async def refresh_due_accounts(force: bool = False, ahead_ms: int | None = None)
         return await _refresh_due_accounts_impl(force=force, ahead_ms=ahead_ms)
 
 
+def _due_account_ids(data: dict, force: bool) -> dict[str, set[str]]:
+    """核心统一裁定「哪些账号该续期」，返回 {platform_key: {account_id/account_name}}。
+
+    规则：
+    - 总有效期 > 12h：到期前 12h 才续
+    - 总有效期 <= 12h：到期前 1h 才续
+    - force=True：忽略窗口，全部可续账号都刷新
+    - 缺到期时间但有 refreshable=True：不主动刷（避免无依据的高频刷新）
+    """
+    now_ms = int(time.time() * 1000)
+    due: dict[str, set[str]] = {}
+    for acc in data.get("accounts") or []:
+        if not isinstance(acc, dict) or acc.get("enabled") is False or acc.get("present") is False:
+            continue
+        if acc.get("refreshable") is False or acc.get("refreshRevoked") is True:
+            continue
+        plat = str(acc.get("platform") or "").strip().lower()
+        ids = due.setdefault(plat, set())
+        keys = {str(acc.get("accountId") or ""), str(acc.get("id") or ""), str(acc.get("account") or "")}
+        keys.discard("")
+        if force:
+            ids.update(keys)
+            continue
+        exp = int(acc.get("expiresAtMs") or 0)
+        if exp <= 0:
+            continue
+        # 凭据总有效期：优先取显式 obtainedAtMs；否则按缓存的 lifetimeMs 或 vault 的 refreshedAtMs 推断。
+        obtained = int(acc.get("obtainedAtMs") or 0)
+        if not obtained and acc.get("refreshedAtMs"):
+            try:
+                from datetime import datetime as _dt
+                obtained = int(_dt.fromisoformat(str(acc["refreshedAtMs"]).replace("Z", "+00:00")).timestamp() * 1000)
+            except Exception:
+                obtained = 0
+        if obtained > 0 and exp > obtained:
+            window = _refresh_window_ms(exp, obtained)
+        elif int(acc.get("lifetimeMs") or 0) > 0:
+            window = _refresh_window_ms(exp, exp - int(acc["lifetimeMs"]))
+        else:
+            window = 12 * 3600 * 1000
+        if exp - now_ms <= window:
+            ids.update(keys)
+    return due
+
+
 async def _refresh_due_accounts_impl(force: bool = False, ahead_ms: int | None = None) -> dict:
-    st = get_platform().get("settings") or {}
-    ahead = ahead_ms if ahead_ms is not None else int(st.get("refreshAheadMs") or 7 * 86400000)
+    """核心裁定到期窗口 → 把待续账号白名单交给插件做协议级令牌交换。"""
+    data = get_platform()
+    due = _due_account_ids(data, force=force)
     outcomes: dict[str, dict] = {}
     for pid, hook in provider_hub.all().items():
         fn = hook.get("refresh")
         if not callable(fn):
             continue
+        plat_label = str(hook.get("platform") or pid)
+        # 兼容 hook 注册键与账号 platform 显示名不同
+        keys = set(due.get(pid, set()))
+        for k, v in due.items():
+            if str(hook.get("platform") or "").lower() == k.lower() or str(hook.get("tag") or "").lower() == k.lower():
+                keys.update(v)
+        if not keys and not force:
+            continue
         try:
             try:
-                res = fn(force=force, ahead_ms=ahead)
+                res = fn(force=force, ahead_ms=ahead_ms, account_ids=keys if not force else None)
             except TypeError:
-                res = fn()
+                res = fn(force=force, ahead_ms=ahead_ms) if ahead_ms is not None else fn()
             if hasattr(res, "__await__"):
                 res = await res
         except Exception as exc:
             res = {"ok": False, "error": str(exc)[:200]}
-        rows = res if isinstance(res, list) else (res or {}).get("results") if isinstance(res, dict) else []
+        rows = res if isinstance(res, list) else ((res or {}).get("results") if isinstance(res, dict) else [])
         rows = rows if isinstance(rows, list) else []
         outcomes[str(pid)] = {"ok": any(bool(r.get("ok")) for r in rows) if rows else False,
                              "total": len(rows),
                              "refreshed": sum(1 for r in rows if r.get("ok")),
                              "failed": sum(1 for r in rows if not r.get("ok")),
+                             "due": sorted(keys),
                              "results": rows}
     at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    summary = {"lastRunAt": at, "force": bool(force), "aheadMs": ahead,
+    summary = {"lastRunAt": at, "force": bool(force), "aheadMs": ahead_ms,
                "platforms": {k: {kk: vv for kk, vv in v.items() if kk != "results"} for k, v in outcomes.items()}}
     try:
         data = get_platform()

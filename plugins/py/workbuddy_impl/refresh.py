@@ -16,15 +16,16 @@ import httpx
 
 from ._core import core
 
-DEFAULT_AHEAD_MS = 7 * 86400 * 1000
+
 
 # refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
 _REFRESH_LOCK = asyncio.Lock()
 
 
-async def refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def refresh_workbuddy(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
+    """只执行协议级令牌交换；是否到期由核心裁定，account_ids 为核心选出的待续账号。"""
     async with _REFRESH_LOCK:
-        return await _locked_refresh_workbuddy(force=force, ahead_ms=ahead_ms)
+        return await _locked_refresh_workbuddy(force=force, ahead_ms=ahead_ms, account_ids=account_ids)
 
 def _vault_dir(cred_dir: str) -> str:
     return os.path.join(cred_dir, "workbuddy-vault", "cn")
@@ -41,7 +42,7 @@ def _base_of(domain: str) -> str:
     return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
 
 
-async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
     settings = core("config").settings
     directory = _vault_dir(getattr(settings, "cred_dir", "") or "")
     try:
@@ -49,7 +50,6 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
     except OSError:
         return []
     now = int(time.time() * 1000)
-    ahead = int(ahead_ms if ahead_ms is not None else DEFAULT_AHEAD_MS)
     results: list[dict] = []
 
     for fname in names:
@@ -64,10 +64,10 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
             continue
         nickname = str((doc.get("account") or {}).get("nickname") or doc.get("accountId") or fname)
         exp_ms = int(au.get("expiresAt") or 0) * 1000
-        if not force and exp_ms and exp_ms - now > ahead:
-            continue
-        if au.get("refreshRevoked") is True and not force:
-            continue
+        if account_ids is not None:
+            keys = {str(x) for x in account_ids if x}
+            if str(doc.get("accountId") or "") not in keys and str((doc.get("account") or {}).get("uid") or "") not in keys and nickname not in keys:
+                continue
 
         base = _base_of(au.get("domain") or "")
         headers = {

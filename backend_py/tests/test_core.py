@@ -42,20 +42,25 @@ def test_refresh_due_accounts_calls_plugin_hook(monkeypatch):
 
     seen = {}
 
-    async def fake_refresh(force=False, ahead_ms=None):
+    async def fake_refresh(force=False, ahead_ms=None, account_ids=None):
         seen["force"] = force
         seen["ahead_ms"] = ahead_ms
+        seen["account_ids"] = account_ids
         return [{"platform": "MiniMax", "account": "152****0795", "ok": True,
                  "expiresAtMs": 1, "rotated": True}]
 
     provider_hub.clear()
     provider_hub.register("minimax", {"platform": "MiniMax", "refresh": fake_refresh})
-    store = {"settings": {"refreshAheadMs": 604800000}, "accounts": []}
+    store = {"settings": {"refreshAheadMs": 12 * 3600 * 1000}, "accounts": [
+        {"id": "a1", "platform": "MiniMax", "account": "152****0795", "enabled": True,
+         "refreshable": True, "expiresAtMs": int(time.time() * 1000) + 30 * 60 * 1000},
+    ]}
     monkeypatch.setattr(api, "get_platform", lambda: store)
     monkeypatch.setattr(api, "save_platform", lambda d: None)
     try:
         r = asyncio.run(api.refresh_due_accounts(force=False))
-        assert seen["force"] is False and seen["ahead_ms"] == 604800000
+        assert seen["force"] is False and "account_ids" in seen
+        assert "152****0795" in seen["account_ids"]
         assert r["ok"] is True and r["platforms"]["minimax"]["refreshed"] == 1
         assert r["platforms"]["minimax"]["total"] == 1
     finally:
@@ -65,7 +70,7 @@ def test_refresh_due_accounts_calls_plugin_hook(monkeypatch):
 def test_refresh_settings_defaults_enabled():
     from app import api
     s = api._refresh_settings()
-    assert s["enabled"] is True and s["aheadMs"] == 604800000
+    assert s["enabled"] is True and s["aheadMs"] == 12 * 3600 * 1000
     assert s["intervalMs"] >= 1000
 
 
@@ -195,3 +200,40 @@ def test_refresh_due_accounts_serializes_concurrent_calls(monkeypatch):
         assert sum(1 for r in (r1, r2) if r.get("skipped")) == 1
     finally:
         provider_hub.clear()
+
+
+def test_refresh_window_12h_or_1h():
+    from app import api
+    # 总有效期 28 天 → 到期前 12h
+    exp = 1800000000000
+    assert api._refresh_window_ms(exp, exp - 28 * 86400000) == 12 * 3600 * 1000
+    # 总有效期 6 小时 → 到期前 1h
+    assert api._refresh_window_ms(exp, exp - 6 * 3600 * 1000) == 3600 * 1000
+
+
+def test_core_decides_due_accounts_by_12h_or_1h():
+    from app import api
+    import time
+    now = int(time.time() * 1000)
+    day = 86400000
+    h = 3600 * 1000
+    data = {"accounts": [
+        {"id": "a1", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": True, "obtainedAtMs": now, "expiresAtMs": now + 28 * day},   # 28天有效期 → 12h窗口，未进入
+        {"id": "a2", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": True, "obtainedAtMs": now - 2 * h, "expiresAtMs": now + 6 * h}, # 8h有效期 → 1h窗口，未进入
+        {"id": "a3", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": True, "obtainedAtMs": now - 2 * h, "expiresAtMs": now + 0.5 * h}, # 进入1h窗口
+        {"id": "a4", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": True, "obtainedAtMs": now, "expiresAtMs": now + 13 * h},     # 13h有效期 → 12h窗口，未进入
+        {"id": "a5", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": True, "obtainedAtMs": now - 9 * h, "expiresAtMs": now + 11 * h}, # 20h有效期 → 12h窗口，进入
+        {"id": "a6", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "refreshable": False, "expiresAtMs": now + 1000},                           # 不可续
+    ]}
+    due = api._due_account_ids(data, force=False)
+    ids = due.get("workbuddy", set())
+    assert "a3" in ids and "a5" in ids
+    assert {"a1", "a2", "a4", "a6"}.isdisjoint(ids)
+    all_due = api._due_account_ids(data, force=True).get("workbuddy", set())
+    assert {"a1", "a2", "a3", "a4", "a5"}.issubset(all_due) and "a6" not in all_due
