@@ -7,6 +7,11 @@ EMPTY=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name '*.js
 if [ -n "$EMPTY" ]; then echo "空文件：$EMPTY"; exit 1; fi
 echo "[guard] 2/6 语法检查"
 for f in server.js frontend/server.js lib/*.js lib/providers/*.js plugins/*.js; do node --check "$f"; done
+echo "[guard] 2b/6 入口文件一致性检查"
+grep -q "loadBackendPlugins" server.js || { echo "server.js 不是后端入口（缺少 loadBackendPlugins）"; exit 1; }
+if grep -q "credit-frontend listening" server.js; then echo "server.js 被前端入口覆盖"; exit 1; fi
+grep -q 'CMD \["node", "server.js"\]' Dockerfile || { echo "根 Dockerfile 不是后端 Dockerfile"; exit 1; }
+grep -q "frontend/server.js" frontend/Dockerfile || { echo "frontend/Dockerfile 未使用 frontend/server.js"; exit 1; }
 echo "[guard] 3/6 本地 import 完整性检查"
 node scripts/check-imports.mjs
 echo "[guard] 4/6 OpenAPI 文档校验"
