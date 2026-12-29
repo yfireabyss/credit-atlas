@@ -148,6 +148,7 @@ try {
 } catch { /* ignore */ }
 
 setCollectPlugins(listProviderPlugins());
+await platform.ready;
 const store = new Store(path.join(DATA, 'usage.sqlite'));
 const platform = new PlatformService({
   dataDir: DATA,
