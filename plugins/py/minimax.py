@@ -358,6 +358,28 @@ async def _call_anthropic(cfg: dict, token: str, payload: dict) -> tuple[int, di
     return resp.status_code, data if isinstance(data, dict) else {}
 
 
+
+async def _call_count_tokens(cfg: dict, token: str, payload: dict) -> tuple[int, dict]:
+    """官方 Token 计数：``POST {base}/v1/messages/count_tokens``（实测 200 ``{"input_tokens":199}``）。"""
+    site = _site(cfg)
+    base = str(cfg.get("baseUrl") or "").rstrip("/")
+    if not base or base in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic"):
+        base = site["anthropicBase"]
+    if base.endswith("/v1/messages"):
+        url = base + "/count_tokens"
+    elif base.endswith("/v1"):
+        url = base + "/messages/count_tokens"
+    else:
+        url = base + "/v1/messages/count_tokens"
+    timeout = float(cfg.get("timeoutMs") or 120000) / 1000.0
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(url, headers=_headers(cfg, token), json=payload)
+    try:
+        data = resp.json()
+    except Exception:
+        data = {"raw": resp.text[:500]}
+    return resp.status_code, data if isinstance(data, dict) else {}
+
 def _pick_token(cfg: dict, body: dict) -> str:
     token = str(body.get("accessToken") or "").strip()
     if token:
@@ -502,6 +524,29 @@ def on_load(ctx):
                 "usage": usage, "cacheHitRate": _hit_rate(usage),
                 "cacheBreakpoints": _count_breakpoints(payload)}
 
+    async def count_tokens(request):
+        """官方 Token 计数（不生成输出）：POST .../v1/messages/count_tokens。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        body = await _body(request)
+        token = _pick_token(cfg, body)
+        if not token:
+            return {"ok": False, "error": "缺少 accessToken：请在插件配置里填 apiKey，或先完成设备码授权"}
+        payload = to_anthropic_payload(body, cfg)
+        payload.pop("stream", None)
+        payload.pop("thinking", None)
+        status_code, data = await _call_count_tokens(cfg, token, payload)
+        if status_code != 200:
+            err = data.get("error")
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("type")
+            return {"ok": False, "status": status_code,
+                    "error": str(err or data.get("message") or f"HTTP {status_code}")}
+        return {"ok": True, "status": status_code,
+                "input_tokens": int(data.get("input_tokens") or 0),
+                "model": str(payload.get("model") or "")}
+
     async def probe_cache(request):
         denied = _admin_guard(auth, request)
         if denied:
@@ -633,6 +678,7 @@ def on_load(ctx):
         register_route("POST", "/api/plugins/minimax/backfill-labels", backfill)
         register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all, auth, request))
         register_route("GET", "/api/plugins/minimax/models", models)
+        register_route("POST", "/api/plugins/minimax/count-tokens", count_tokens)
 
     def prepare_account(acc: dict):
         account_id = str(acc.get("accountId") or acc.get("id") or "")

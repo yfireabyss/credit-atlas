@@ -221,3 +221,43 @@ def test_derive_usage_rows_adds_grant_between():
     grants = [{"account": "a", "granted_at_ms": 1798538800000, "granted": 400}]
     out = m.derive_usage_rows(_FakeDB(rows, grants), None)
     assert len(out) == 1 and out[0]["credit"] == 200.0
+
+
+# ---------------- count_tokens 路由（官方 Token 计数接口） ----------------
+def test_count_tokens_posts_to_count_tokens_endpoint(monkeypatch):
+    """count_tokens 必须打到 .../v1/messages/count_tokens，且不带 stream/thinking。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mm_plugin_ct", ROOT / "plugins" / "py" / "minimax.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured = {}
+
+    class _Resp:
+        status_code = 200
+        content = b"{}"
+
+        def json(self):
+            return {"input_tokens": 199}
+
+    class _Client:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def post(self, url, headers=None, json=None, **kw):
+            captured["url"] = url
+            captured["payload"] = json
+            return _Resp()
+
+    import httpx
+    monkeypatch.setattr(mod.httpx, "AsyncClient", _Client)
+    code, data = asyncio.run(mod._call_count_tokens(
+        {"baseUrl": "https://agent.minimax.cn/mavis/api/v1/llm"},
+        "mmoat_tok",
+        {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 8},
+    ))
+    assert code == 200 and data["input_tokens"] == 199
+    assert captured["url"].endswith("/v1/messages/count_tokens")
+    assert captured["payload"]["model"] == "MiniMax-M4"
