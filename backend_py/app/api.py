@@ -266,6 +266,12 @@ def _reload_plugins(force: bool = True) -> dict[str, Any]:
         PLUGIN_RESULT = PLUGIN_MANAGER.load(app_services=services, force=force)
     except TypeError:
         PLUGIN_RESULT = PLUGIN_MANAGER.load()
+    # 插件声明了 models 时自动补全模型目录中的平台绑定（安装新供应商插件即自动出现模型）
+    try:
+        from . import model_sync as _model_sync
+        _model_sync.sync_plugin_models(PLUGIN_RESULT)
+    except Exception:
+        pass
     # 热重载：路由表与 handler 一并替换（否则插件改动要重启容器才生效）
     if _APP is not None:
         try:

@@ -636,6 +636,13 @@ plugin = {
     "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
                    "设备码授权、凭据落库、探测与自动续期。",
     "capabilities": ["provider", "credentials", "collectUsage", "login", "relay", "refresh", "cache"],
+    "models": [
+        {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7"},
+        {"id": "minimax-m3", "name": "MiniMax-M3", "modelId": "MiniMax-M3"},
+        {"id": "minimax-m3.1-flash", "name": "MiniMax-M3.1-Flash", "modelId": "MiniMax-M3.1-Flash"},
+        {"id": "minimax-m4", "name": "MiniMax-M4", "modelId": "MiniMax-M4"},
+        {"id": "minimax-m4-highspeed", "name": "MiniMax-M4-Highspeed", "modelId": "MiniMax-M4-Highspeed"},
+    ],
     "configSchema": {
         "type": "object",
         "properties": {

@@ -705,6 +705,7 @@ class PluginManager:
                     "glyph": pl.get("glyph") or "",
                     "providerName": pl.get("providerName") or "",
                     "tag": pl.get("tag") or "",
+                    "models": list(pl.get("models") or []) if isinstance(pl.get("models"), list) else [],
                     "configSchema": schema,
                     "config": config,
                     "slots": list(pl.get("slots") or []),
