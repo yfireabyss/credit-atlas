@@ -86,17 +86,31 @@ function withSessionLabels(rows) {
     if (!e) {
       e = { platform: r.platform, display, account: r.account,
             credit: 0, calls: 0, first_ts: r.first_ts, last_ts: r.last_ts,
-            model: r.model, prompt: r.prompt, sessions: 0 };
+            prompt: r.prompt, sessions: 0, byModel: new Map() };
       g.set(display, e);
     }
-    e.credit += Number(r.credit) || 0;
-    e.calls += Number(r.calls) || 0;
+    const credit = Number(r.credit) || 0;
+    const calls = Number(r.calls) || 0;
+    e.credit += credit;
+    e.calls += calls;
     e.sessions += 1;
     if (r.first_ts < e.first_ts) e.first_ts = r.first_ts;
-    if (r.last_ts > e.last_ts) { e.last_ts = r.last_ts; e.model = r.model; }
+    if (r.last_ts > e.last_ts) { e.last_ts = r.last_ts; if (r.prompt) e.prompt = r.prompt; }
+    const model = r.model || '';
+    const bm = e.byModel.get(model) || { model, calls: 0, credit: 0 };
+    bm.calls += calls;
+    bm.credit += credit;
+    e.byModel.set(model, bm);
   }
   return [...g.values()]
-    .map(e => ({ ...e, credit: Math.round(e.credit * 100) / 100 }))
+    .map(e => {
+      const models = [...e.byModel.values()]
+        .map(m => ({ ...m, credit: Math.round(m.credit * 100) / 100 }))
+        .sort((a, b) => (b.credit - a.credit) || (b.calls - a.calls) || String(a.model).localeCompare(String(b.model)));
+      const top = models.find(m => m.credit > 0) || models[0] || { model: '', calls: 0, credit: 0 };
+      const { byModel, ...rest } = e;
+      return { ...rest, credit: Math.round(e.credit * 100) / 100, model: top.model, models };
+    })
     .sort((a, b) => b.credit - a.credit);
 }
 
@@ -596,7 +610,7 @@ async function handleApi(req, res, url) {
     const byModel = store.query({ group: 'model', from: today, to: today, limit: 8 });
     const byAccount = store.query({ group: 'account', from: today, to: today, limit: 30 });
     // 今日「按会话」消费排行：定位是哪个对话在花积分（prompt 列是平台侧记录的提问摘要）
-    const topSessions = withSessionLabels(store.topSessions({ from: today, to: today, limit: 2000 })).slice(0, 12);
+    const topSessions = withSessionLabels(store.topSessions({ from: today, to: today, limit: 100000 })).slice(0, 12);
 
     // 近 N 天趋势序列（按天 × 平台），用于首页趋势看板
     const trendDays = Math.min(Number(url.searchParams.get('days') || 30), 90);

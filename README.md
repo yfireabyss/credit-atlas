@@ -355,7 +355,7 @@ WorkBuddy 平台的三种内置「模式」模型——`fast-model`（快速）�
 
 | 模型名 | 规则 |
 |---|---|
-| `auto-free` | 免费优先：先选 0 倍率免费模型（`hy4flash-free`、`hy4.1-flash`），再按费率从低到高 |
+| `auto-free` | 免费优先：先选 0 倍率免费模型（同系列只留版本最新，如 `hy4.1-flash` 优先，4.0 等旧版不进候选池），再按费率从低到高 |
 | `auto-speed` | 速度优先：首选 `deepseek-v4.1-flash`，再选其他 Flash 模型（费用低的 Flash 优先） |
 | `auto-performance` | 性能优先：按倍率从高到低 |
 
