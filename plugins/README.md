@@ -2,7 +2,7 @@
 
 本目录挂载到后端容器 `/app/plugins`（只读），插件热插拔加载，无需重启后端容器。
 
-**Python 为主运行时**：`plugins/py/*.py` 是正式插件入口；`plugins/*.js` 仅保留作为旧版 Node 实现的参考/兼容文件，不再作为新插件的开发目标。
+**Python 是唯一后端插件运行时**：`plugins/py/*.py` 是全部插件入口；旧版 Node 后端插件源码（`plugins/*.js`）已随 Node 栈一起删除，不再保留。前端 UI 插件仍在 `plugins/ui/*.js`（浏览器端运行）。
 
 - Python 插件入口：`plugins/py/<id>.py`，模块导出 `plugin = { id, name, version, apiVersion: 1, description, capabilities, ui?, configSchema?, on_load }`（或 `apply`）。
 - Python 契约：`ctx` 提供 `register_route(method, path, handler)`、`db`、`logger`、`config`；`handler(request)` 返回 dict（自动 JSON 响应）。`ctx` 同时兼容 dict 与对象属性访问。
