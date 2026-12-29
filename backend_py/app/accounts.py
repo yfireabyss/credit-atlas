@@ -153,3 +153,9 @@ def grant_account_keys(acc: dict, platform: str = "") -> list[str]:
         if any(c in own for c in candidates):
             hits.append(str(a.get("id") or ""))
     return [h for h in hits if h]
+
+
+def accounts_for_platform(data: dict, platform: str) -> list[dict]:
+    """按平台筛账号（平台名大小写不敏感）——所有「按平台取账号池」的统一入口。"""
+    want = str(platform or "").strip().lower()
+    return [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").strip().lower() == want]

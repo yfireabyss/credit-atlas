@@ -565,7 +565,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     data = get_platform()
     now_ms = int(time.time() * 1000)
     model_id = entry.get("upstreamModel") or model
-    pool = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == acc_platform]
+    from . import accounts as _accounts
+    pool = _accounts.accounts_for_platform(data, acc_platform)
     accounts = [a for a in pool if not _account_dead(a, now_ms)]
     if accounts:
         fresh = [a for a in accounts if not _model_frozen(data, a, model_id)]
