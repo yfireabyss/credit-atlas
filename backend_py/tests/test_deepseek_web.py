@@ -193,3 +193,34 @@ def test_stream_with_tools_splits_complete_into_chunks(monkeypatch):
     assert last["finish_reason"] == "tool_calls"
     assert last["delta"] == {}
     assert chunks[-1]["usage"]["completion_tokens"] == 3
+
+
+def test_plugin_manifest_declares_models_for_auto_register():
+    """deepseek-web 插件清单声明 4 个模型，供 model_sync 自动注册平台绑定。"""
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    mod = importlib.import_module("deepseek_web")
+    models = mod.plugin.get("models") or []
+    ids = [m["id"] for m in models]
+    assert ids == ["deepseek-web-chat", "deepseek-web-think", "deepseek-web-search", "deepseek-web-r1"]
+    assert all(m["modelId"] and m["tools"] is True and m["input"] == ["text", "image"] for m in models)
+    assert all(m["creditMultiplier"] == 0 and m["contextWindow"] == 128000 for m in models)
+
+
+def test_sync_plugin_models_registers_deepseek_bindings(monkeypatch):
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    mod = importlib.import_module("deepseek_web")
+    from app import model_sync
+    store = {"models": {"entries": []}}
+    saved = []
+    monkeypatch.setattr(model_sync, "get_platform", lambda: store)
+    monkeypatch.setattr(model_sync, "save_platform", lambda d: saved.append(d))
+    n = model_sync.sync_plugin_models({"manifests": [mod.plugin]})
+    assert n == 4 and saved
+    entries = {e["id"]: e for e in store["models"]["entries"]}
+    b = entries["deepseek-web-chat"]["bindings"]["deepseek-web"]
+    assert b["modelId"] == "deepseek-chat" and b["pluginManaged"] == "deepseek-web"
+    assert b["tools"] is True and b["reasoning"]["supportedEfforts"] == ["low", "medium", "high"]
+    # 幂等
+    assert model_sync.sync_plugin_models({"manifests": [mod.plugin]}) == 0
