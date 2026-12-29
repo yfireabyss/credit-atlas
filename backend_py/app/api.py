@@ -1406,6 +1406,57 @@ def _relay_identity(request: Request) -> dict:
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
 # 默认输入模态：绑定未显式声明 input 时按「文本 + 图像」算，识图能力默认对所有平台模型可用
 DEFAULT_INPUT_MODALITIES = ("text", "image")
+# 默认输出模态：普通对话模型只产出文本
+DEFAULT_OUTPUT_MODALITIES = ("text",)
+
+
+def _binding_modalities(b: dict) -> tuple[list[str], list[str]]:
+    """绑定声明的输入 / 输出模态（未声明时走默认值）。"""
+    inp = b.get("input")
+    if not isinstance(inp, list) or not inp:
+        inp = list(DEFAULT_INPUT_MODALITIES)
+    out = b.get("output")
+    if not isinstance(out, list) or not out:
+        out = list(DEFAULT_OUTPUT_MODALITIES)
+    return list(inp), list(out)
+
+
+def _binding_capabilities(b: dict | None, inp: list[str], out: list[str], mid: str = "") -> list[str]:
+    """由输入/输出模态 + 绑定显式声明推导能力清单。
+
+    覆盖多模态供应商的生成类能力：识图(vision)、工具(tools)、文生图(image_generation)、
+    图生视频/文生视频(video_generation)、语音合成(text_to_speech / tts)、语音转写(speech_to_text /
+    transcription)、向量(embedding)。显式 capabilities 字段优先，其余按模态推导去重。
+    """
+    bb = b or {}
+    caps: list[str] = []
+
+    def add(x: str) -> None:
+        if x and x not in caps:
+            caps.append(x)
+
+    explicit = bb.get("capabilities")
+    if isinstance(explicit, list):
+        for x in explicit:
+            add(str(x))
+    if bb.get("tools") is not False:
+        add("tools")
+    if "image" in inp:
+        add("vision")
+    if "audio" in inp:
+        add("speech_to_text")
+    if "image" in out:
+        add("image_generation")
+    if "video" in out:
+        add("video_generation")
+    if "audio" in out:
+        add("text_to_speech")
+    if "embedding" in out or bb.get("embedding") is True:
+        add("embedding")
+    low = str(mid or bb.get("modelId") or "").lower()
+    if any(k in low for k in ("embed", "bge-", "text-embedding")):
+        add("embedding")
+    return caps
 
 
 def _entry_reasoning(entry: dict, platform: str | None = None) -> dict | None:
@@ -1462,20 +1513,19 @@ def _model_item(entry: dict, platform: str, tag: str) -> dict:
         item["context_length"] = int(b["contextWindow"])
     if b.get("maxTokens"):
         item["max_output_tokens"] = int(b["maxTokens"])
-    # 输入模态默认声明「文本 + 图像」：绑定未显式配置 input 时按默认可用来算，
-    # 否则视能力会因为在绑定里缺一个字段而整块消失。
-    inp = b.get("input")
-    if not isinstance(inp, list) or not inp:
-        inp = list(DEFAULT_INPUT_MODALITIES)
+    # 输入/输出模态未声明时走默认值：输入默认「文本 + 图像」，输出默认「文本」。
+    inp, out = _binding_modalities(b)
     item["input_modalities"] = list(inp)
     item["input"] = list(inp)
+    item["output_modalities"] = list(out)
+    item["output"] = list(out)
     if b.get("creditMultiplier") is not None:
         item["credit_multiplier"] = float(b["creditMultiplier"])
     # 能力清单独立于 tools 字段输出：缺 tools 时按默认支持处理，视能力不会因字段缺失而丢失
     tools_ok = b.get("tools") is not False
     item["tools"] = tools_ok
     item["supports_tools"] = tools_ok
-    item["capabilities"] = (["tools"] if tools_ok else []) + (["vision"] if "image" in inp else [])
+    item["capabilities"] = _binding_capabilities(b, inp, out, str(entry.get("id") or ""))
     item.update(_reasoning_fields(entry, platform))
     return item
 

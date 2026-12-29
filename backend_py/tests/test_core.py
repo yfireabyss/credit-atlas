@@ -144,3 +144,22 @@ def test_workbuddy_refresh_success(monkeypatch, tmp_path):
     assert rows and rows[0]["ok"] is True
     saved = json.loads(f.read_text(encoding="utf-8"))
     assert saved["auth"]["accessToken"] == "new" and saved["auth"]["refreshToken"] == "rt2"
+
+
+def test_model_item_supports_output_modalities_and_generation_caps():
+    from app import api
+    # TTS / 语音合成模型
+    tts = api._model_item({"id": "m-tts", "name": "TTS", "bindings": {"x": {"modelId": "m-tts", "input": ["text"], "output": ["audio"]}}}, "x", "x")
+    assert "text_to_speech" in tts["capabilities"] and tts["output_modalities"] == ["audio"]
+    # 图像生成
+    ig = api._model_item({"id": "m-img", "name": "IMG", "bindings": {"x": {"modelId": "m-img", "input": ["text"], "output": ["image"]}}}, "x", "x")
+    assert "image_generation" in ig["capabilities"]
+    # 视频生成
+    vg = api._model_item({"id": "m-vid", "name": "VID", "bindings": {"x": {"modelId": "m-vid", "input": ["text", "image"], "output": ["video"]}}}, "x", "x")
+    assert "video_generation" in vg["capabilities"] and "vision" in vg["capabilities"]
+    # embedding
+    em = api._model_item({"id": "m-embed", "name": "EMB", "bindings": {"x": {"modelId": "text-embedding-3"}}}, "x", "x")
+    assert "embedding" in em["capabilities"]
+    # 默认（未声明 output）→ 文本
+    plain = api._model_item({"id": "m", "name": "M", "bindings": {"x": {"modelId": "m"}}}, "x", "x")
+    assert plain["output_modalities"] == ["text"]

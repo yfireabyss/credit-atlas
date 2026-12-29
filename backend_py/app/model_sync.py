@@ -44,6 +44,31 @@ def _fill_capability_defaults(entries: list) -> int:
     return filled
 
 
+def _normalize_modalities(entries: list) -> int:
+    """把绑定上的 output 模态补成列表（缺省为 ["text"]），兼容只写字符串或空值的旧数据。
+
+    仅补「缺省」与类型规范化，不覆盖已声明的能力；不认识的值原样保留。
+    """
+    filled = 0
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        for _pid, b in (e.get("bindings") or {}).items():
+            if not isinstance(b, dict):
+                continue
+            out = b.get("output")
+            if isinstance(out, str):
+                b["output"] = [out]
+                filled += 1
+            elif not isinstance(out, list):
+                b["output"] = ["text"]
+                filled += 1
+            if isinstance(b.get("input"), str):
+                b["input"] = [b["input"]]
+                filled += 1
+    return filled
+
+
 def _spec_dict(spec: Any) -> dict | None:
     if isinstance(spec, str):
         s = spec.strip()
@@ -120,8 +145,9 @@ def sync_plugin_models(plugin_result: dict | None = None) -> int:
                 b["modelId"] = upstream
             if "enabled" not in b:
                 b["enabled"] = True
-            for key in ("contextWindow", "maxTokens", "input", "tools", "reasoning",
-                        "creditMultiplier", "description", "rate"):
+            for key in ("contextWindow", "maxTokens", "input", "output", "tools", "reasoning",
+                        "creditMultiplier", "description", "rate", "capabilities",
+                        "embedding", "attachment"):
                 if key in spec and spec[key] is not None and key not in b:
                     b[key] = spec[key]
             if not b.get("pluginManaged"):
@@ -131,6 +157,8 @@ def sync_plugin_models(plugin_result: dict | None = None) -> int:
                 count += 1
     # 兜底：即便插件没声明 models（如 Trae），已有绑定的能力字段也补齐默认值
     if _fill_capability_defaults(entries):
+        changed = True
+    if _normalize_modalities(entries):
         changed = True
     if changed:
         save_platform(data)
