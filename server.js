@@ -509,15 +509,20 @@ async function handleApi(req, res, url) {
           cacheRead: Number(u.cacheRead) || 0, cacheWrite: Number(u.cacheWrite) || 0, credit: Math.round((Number(u.credit) || 0) * 10000) / 10000,
           lastUsedAt: u.lastUsedAt || k.lastUsedAt || null, models: modelsByKey.get(String(k.id)) || [] };
       });
+      const onlineSince = Date.now() - 24 * 3600 * 1000;
       const accountList = users.map(u => {
         const own = keyList.filter(k => k.owner === u.name);
+        const isOnline = own.some(k => k.lastUsedAt && (!k.revoked) && (Date.parse(k.lastUsedAt) || 0) >= onlineSince);
         return { name: u.name, role: u.role, credits: u.credits, totalCredits: u.totalCredits, usedCredits: u.usedCredits,
           keyCount: own.length, activeKeyCount: own.filter(k => !k.revoked && k.enabled !== false).length,
-          connected: own.some(k => k.lastUsedAt && (!k.revoked)), keys: own.length,
+          connected: isOnline, keys: own.length,
           requests: own.reduce((a, k) => a + k.requests, 0), inputTokens: own.reduce((a, k) => a + k.inputTokens, 0),
           outputTokens: own.reduce((a, k) => a + k.outputTokens, 0), credit: Math.round(own.reduce((a, k) => a + k.credit, 0) * 10000) / 10000 };
       });
-      return sendJson(res, 200, { accounts: accountList, keys: keyList });
+      return sendJson(res, 200, { accounts: accountList, keys: keyList,
+        onlineAccountCount: accountList.filter(a => a.connected).length,
+        totalAccountCount: accountList.length, totalKeyCount: keyList.length,
+        activeKeyCount: keyList.filter(k => !k.revoked && k.enabled !== false).length });
     } catch (e) { return sendJson(res, 500, { error: String(e?.message || e) }); }
   }
 
@@ -1212,6 +1217,8 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 500, { error: String(e) });
   }
 });
+
+try { platform.assignOwnerlessKeys(ADMIN_USER); } catch { /* ignore */ }
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`credit-mcp v2 listening on :${PORT} (poll every ${POLL_MS / 60000} min, days=${DAYS})`);
