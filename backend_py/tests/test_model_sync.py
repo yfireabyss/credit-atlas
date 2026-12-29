@@ -58,3 +58,26 @@ def test_sync_fills_capability_defaults_even_without_models(monkeypatch):
     # 显式配置过的能力不被覆盖
     c = entries["with-caps"]["bindings"]["trae"]
     assert c["input"] == ["text"] and c["tools"] is False
+
+
+def test_sync_refreshes_plugin_owned_capabilities(monkeypatch):
+    """插件自己声明的绑定（pluginManaged）能力字段随清单刷新：改了上下文窗口/思考档位能自动生效。"""
+    store = {"models": {"entries": [
+        {"id": "deepseek-web-chat", "name": "DeepSeek web端 · 对话", "exposed": True,
+         "bindings": {"deepseek-web": {"modelId": "deepseek-chat", "enabled": True,
+                                       "pluginManaged": "deepseek-web",
+                                       "contextWindow": 128000,
+                                       "reasoning": {"supportedEfforts": ["low", "medium", "high"]}}}},
+    ]}}
+    monkeypatch.setattr(model_sync, "get_platform", lambda: store)
+    monkeypatch.setattr(model_sync, "save_platform", lambda d: None)
+    result = {"manifests": [{"id": "deepseek-web", "models": [
+        {"id": "deepseek-web-chat", "modelId": "deepseek-chat", "contextWindow": 1000000,
+         "reasoning": {"supportedEfforts": ["high"]}},
+    ]}]}
+    model_sync.sync_plugin_models(result)
+    b = store["models"]["entries"][0]["bindings"]["deepseek-web"]
+    assert b["contextWindow"] == 1000000
+    assert b["reasoning"]["supportedEfforts"] == ["high"]
+    # 用户可改字段（启用状态）不被覆盖
+    assert b["enabled"] is True and b["modelId"] == "deepseek-chat"

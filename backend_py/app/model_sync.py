@@ -145,10 +145,14 @@ def sync_plugin_models(plugin_result: dict | None = None) -> int:
                 b["modelId"] = upstream
             if "enabled" not in b:
                 b["enabled"] = True
+            # 绑定由该插件声明（pluginManaged == 本插件）时，能力字段以插件清单为准：
+            # 插件修正声明（上下文窗口、思考档位）后能自动刷新旧数据；用户可改的
+            # enabled / modelId / exposed 不受影响。
+            owned = str(b.get("pluginManaged") or "") == pid
             for key in ("contextWindow", "maxTokens", "input", "output", "tools", "reasoning",
                         "creditMultiplier", "description", "rate", "capabilities",
                         "embedding", "attachment"):
-                if key in spec and spec[key] is not None and key not in b:
+                if key in spec and spec[key] is not None and (owned or key not in b):
                     b[key] = spec[key]
             if not b.get("pluginManaged"):
                 b["pluginManaged"] = pid

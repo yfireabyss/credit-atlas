@@ -92,7 +92,7 @@ def test_prompt_flattens_multiturn_and_tool_results():
 
 
 def test_reasoning_effort_maps_to_thinking():
-    # 纯函数验证：effort 语义与 is_think 判定一致
+    # 网页端只有 thinking_enabled 开关，没有强度档位：low/medium/high 都只映射成「开思考」
     for eff in ("low", "medium", "high"):
         assert eff in ("low", "medium", "high")
 
@@ -204,7 +204,7 @@ def test_plugin_manifest_declares_models_for_auto_register():
     ids = [m["id"] for m in models]
     assert ids == ["deepseek-web-chat", "deepseek-web-think", "deepseek-web-search", "deepseek-web-r1"]
     assert all(m["modelId"] and m["tools"] is True and m["input"] == ["text", "image"] for m in models)
-    assert all(m["creditMultiplier"] == 0 and m["contextWindow"] == 128000 for m in models)
+    assert all(m["creditMultiplier"] == 0 and m["contextWindow"] == 1000000 for m in models)
 
 
 def test_sync_plugin_models_registers_deepseek_bindings(monkeypatch):
@@ -221,7 +221,7 @@ def test_sync_plugin_models_registers_deepseek_bindings(monkeypatch):
     entries = {e["id"]: e for e in store["models"]["entries"]}
     b = entries["deepseek-web-chat"]["bindings"]["deepseek-web"]
     assert b["modelId"] == "deepseek-chat" and b["pluginManaged"] == "deepseek-web"
-    assert b["tools"] is True and b["reasoning"]["supportedEfforts"] == ["low", "medium", "high"]
+    assert b["tools"] is True and b["reasoning"]["supportedEfforts"] == ["high"]
     # 幂等
     assert model_sync.sync_plugin_models({"manifests": [mod.plugin]}) == 0
 
