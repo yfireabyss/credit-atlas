@@ -87,8 +87,21 @@ def _parse_reset_ms(message: str) -> float | None:
     return None
 
 
+def _is_rate_limit_body(msg: str) -> bool:
+    """Trae 的 4011 / access_rejected 是限流（临时），不是鉴权失败。
+
+    新网关会把 4011 配 HTTP 401/403 返回；若按 HTTP 状态判「凭据失效」，整个号池会被
+    一次限流打成全 invalid。只要看到 4011 或 access_rejected，一律按限流处理。
+    """
+    import re
+    text = str(msg or "")
+    if re.search(r'"code"\s*:\s*4011\b', text) or re.search(r"\bcode\s*[:=]\s*'?4011'?\b", text, re.I):
+        return True
+    return "access_rejected" in text.lower()
+
+
 def _cooldown_for(msg: str, default_429: float, default_other: float) -> float:
-    if "429" in msg or "频率" in msg or "限流" in msg:
+    if "429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg):
         parsed = _parse_reset_ms(msg)
         if parsed:
             return parsed
@@ -162,7 +175,12 @@ def _account_dead(acc: dict, now_ms: int) -> bool:
 
 
 def _is_auth_error(msg: str) -> bool:
-    """鉴权类失败：401 / token 失效 / 未授权。这类错误重试同账号不会恢复，应移出轮换。"""
+    """鉴权类失败：401 / token 失效 / 未授权。这类错误重试同账号不会恢复，应移出轮换。
+
+    先排除 Trae 的 4011/access_rejected：它带 HTTP 401/403 但属于限流，不是凭据失效。
+    """
+    if _is_rate_limit_body(msg):
+        return False
     text = str(msg or "")
     lower = text.lower()
     if "401" in text:
@@ -234,7 +252,7 @@ def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
         return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
     if _is_balance_error(msg):
         return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
-    if "429" in msg or "频率" in msg or "限流" in msg:
+    if "429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg):
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
     if "401" in msg or "403" in msg or "invalid" in msg:
         return 503, "服务暂时不可用，请稍后重试", "upstream_unavailable"
@@ -576,6 +594,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     last_err = str(e)[:300]
                     if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)):
                         _mark_account_invalid(acc, "auth", str(e))
+                    elif _upstream_gate_code(str(e)) is None and _is_rate_limit_body(str(e)):
+                        try:
+                            _freeze_account_model(acc, model_id, "rate_limit", str(e), _parse_reset_simple(str(e)))
+                        except Exception:
+                            pass
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
                     if got_slot:
@@ -669,7 +692,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 gate_err = msg[:300]
             if _is_balance_error(msg):
                 gate_err = msg[:300]
-            if "429" in msg:
+            if "429" in msg or _is_rate_limit_body(msg):
                 try:
                     _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
                 except Exception:
