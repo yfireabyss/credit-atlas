@@ -267,7 +267,7 @@ def test_plugin_lifecycle_and_state_persistence(isolated):
     demo = next(m for m in result["manifests"] if m["id"] == "demo")
     assert demo["version"] == "1.2.3" and demo["apiVersion"] == 1
     assert demo["config"] == {"greeting": "hi"}
-    assert result["routes"]["GET /api/plugins/demo"]() == {"greeting": "hi"}
+    assert result["routes"]["GET /api/plugins/demo"](types.SimpleNamespace(url="/api/plugins/demo")) == {"greeting": "hi"}
     assert mgr.slots_for("overview.top")[0]["id"] == "demo"
     assert mgr.needs_reload() is False
 
@@ -300,3 +300,45 @@ def test_builtin_plugin_disable_and_error_isolation(isolated):
     assert mgr.is_disabled("builtin") is True
     assert (isolated["plugin_dir"] / "builtin.py").exists()
     assert not any(m["id"] == "builtin" for m in mgr.load(force=True)["manifests"])
+
+
+def test_snake_case_plugin_contract_and_single_arg_handler(isolated):
+    """兼容 plugins/py 的 on_load(ctx) + ctx.register_route(method, path, handler(request))。"""
+    pm = isolated["plugin_manager"]
+    snake_code = '''
+def on_load(ctx):
+    register = ctx["register_route"]
+    def handler(request):
+        return {"ok": True, "path": getattr(request, "url", ""), "config": ctx["config"]}
+    register("GET", "/api/plugins/snake", handler)
+
+plugin = {
+    "id": "snake",
+    "name": "Snake Plugin",
+    "apiVersion": 1,
+    "configSchema": {"properties": {"msg": {"type": "string", "default": "ok"}}},
+    "on_load": on_load,
+}
+'''
+    (isolated["plugin_dir"] / "snake.py").write_text(snake_code, encoding="utf-8")
+    mgr = pm.PluginManager(builtin_dir=isolated["plugin_dir"], user_dir=isolated["user_plugin_dir"])
+    result = mgr.load(force=True)
+    assert result["errors"] == {}
+    assert "GET /api/plugins/snake" in result["routes"]
+    assert result["routes"]["GET /api/plugins/snake"](types.SimpleNamespace(url="/api/plugins/snake")) == {
+        "ok": True, "path": "/api/plugins/snake", "config": {"msg": "ok"}
+    }
+
+
+def test_shipped_python_plugins_load_cleanly(isolated):
+    """仓库自带 plugins/py/*.py 全部可加载，且路由 handler 均为单参数 (request)。"""
+    import inspect
+    pm = isolated["plugin_manager"]
+    shipped = Path(__file__).resolve().parents[2] / "plugins" / "py"
+    mgr = pm.PluginManager(builtin_dir=shipped, user_dir=isolated["user_plugin_dir"])
+    result = mgr.load(force=True)
+    assert result["errors"] == {}, result["errors"]
+    assert len(result["manifests"]) >= 7
+    assert "GET /api/plugins/hello-ui" in result["routes"]
+    for key, handler in result["routes"].items():
+        assert len(inspect.signature(handler).parameters) == 1, key

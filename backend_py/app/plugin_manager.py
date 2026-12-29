@@ -57,6 +57,49 @@ def _safe_json(path: Path, fallback: Any) -> Any:
         return fallback
 
 
+def _normalize_handler(handler: Any) -> Any:
+    """统一路由 handler 契约为 FastAPI 风格单参数 `(request)`。"""
+    import inspect
+    if not callable(handler):
+        return handler
+    try:
+        arity = len(inspect.signature(handler).parameters)
+    except (TypeError, ValueError):
+        return handler
+    if arity == 0:
+        return lambda request, _h=handler: _h()
+    if arity == 1:
+        return handler
+
+    async def _async_body(request: Any, _h=handler):
+        body = {}
+        if hasattr(request, "json"):
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+        return await _h(request, body)
+
+    def _sync_body(request: Any, _h=handler):
+        body = {}
+        if hasattr(request, "json"):
+            try:
+                body = request.json()
+            except Exception:
+                body = {}
+            if hasattr(body, "__await__"):
+                import asyncio
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    body = asyncio.run(body)
+                else:
+                    return _async_body(request, _h)
+        return _h(request, body)
+
+    return _async_body if inspect.iscoroutinefunction(handler) else _sync_body
+
+
 class PluginConfigStore:
     """基于 JSON Schema 子集的插件配置校验与持久化（data/plugin-configs.json，0600）。"""
 
@@ -416,12 +459,13 @@ class PluginManager:
                     if not p.startswith("/"):
                         p = "/" + p
                     key = f"{m} {p}"
-                    next_routes[key] = handler
+                    next_routes[key] = _normalize_handler(handler)
                     _out.append(key)
                     return key
 
                 ctx = {
                     "registerRoute": register_route,
+                    "register_route": register_route,
                     "logger": log,
                     "config": config,
                     "app_services": services,
@@ -436,7 +480,7 @@ class PluginManager:
                     "on": lambda event, fn: fn,
                 }
                 apply_fn = pl.get("apply")
-                on_load = pl.get("onLoad")
+                on_load = pl.get("onLoad") or pl.get("on_load")
                 result = None
                 if callable(apply_fn):
                     result = apply_fn(ctx, config)
