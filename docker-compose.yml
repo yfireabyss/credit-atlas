@@ -22,6 +22,8 @@ services:
       POLL_MS: "600000"          # 10 分钟（实测一轮 ~14 秒）
       REQUEST_TIMEOUT_MS: "300000"  # 上游/流式读超时（长思考回复 30s 会被误杀）
       DAYS: "30"
+      # 主业务库驱动：mysql（统一落 credit-mysql 的 credit_mcp 库）或 sqlite（回退）
+      DB_DRIVER: ${DB_DRIVER:-sqlite}
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
