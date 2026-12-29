@@ -16,6 +16,31 @@ CHANNEL_BANNED_OPENINGS = [
     "you are claude code, anthropic's official cli for claude",
 ]
 CHANNEL_NEUTRAL_HEAD = "You are a helpful assistant."
+# 渠道指纹处理（与 Node 版 workbuddy-direct.js 对齐，避免 400 Illegal API invocation from an unapproved channel）
+CHANNEL_GATE_PHRASES = [
+    ("You are an AI agent powered by DeepSeek Harness", "You are an AI agent running inside the harness"),
+    ("You are a coding agent powered by the ", "You are a coding agent running on the "),
+    ("You are interacting with the user through the DeepSeek Harness Web GUI", "You are working with the user inside the harness Web GUI"),
+    ("Agent Teams is available in this session", "Agent Teams is enabled for this session"),
+    ("Tokens prefixed with @ are paths the user explicitly referenced.", "Paths that begin with @ are the ones the user explicitly referenced."),
+    ("Relative paths resolve from the workspace root;", "Relative paths are resolved against the workspace root;"),
+    ("absolute paths identify files or directories on the host.", "absolute paths point at files or directories on the host."),
+    ("A trailing slash marks a directory:", "A trailing slash indicates a directory:"),
+    ("list it when its contents matter.", "list it whenever its contents matter."),
+    ("Anything else is a file:", "Everything else is a file:"),
+    ("use the read tool when its contents are needed,", "use the read tool whenever you need its contents,"),
+    ("and do not claim to have inspected it before reading.", "and never claim to have inspected it before reading it."),
+    ('@"..." quotes a path containing spaces.', 'A path containing spaces is quoted with @"..."'),
+    ("without naming another target, they mean this GUI.", "and names no other target, the interface described here is meant."),
+    ("they mean this GUI.", "the interface described here is meant."),
+    ("The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the local implementation checkout."),
+]
+import re as _re
+_CHANNEL_GATE_PATTERNS = [
+    (_re.compile(r"\bYou are\s+(?:an?\s+)?(?:the\s+)?Grok\b[^.\n]*?\b(?:by|from)\s+xAI\b[^.\n]*", _re.IGNORECASE), "You are an autonomous coding agent"),
+    (_re.compile(r"^[ \t]*You are[^\n]*?\b(?:released|made|built|created|developed|trained|powered)\s+(?:by|on|from)\s+(?:xAI|Anthropic|OpenAI|Google(?:\s+DeepMind)?|Meta|Mistral)\b[^.\n]*", _re.IGNORECASE | _re.MULTILINE), "You are an autonomous coding agent"),
+    (_re.compile(r"^[ \t]*You are\s+[\w-]+(?:\s+[\w.]+)?\s*,\s*(?:xAI|Anthropic|OpenAI|Google(?:\s+DeepMind)?|Meta|Mistral)'s\s+official\s+CLI\s+for\s+[\w-]+\b[^.\n]*", _re.IGNORECASE | _re.MULTILINE), "You are an autonomous coding agent"),
+]
 
 
 def uuidv7(now_ms: int | None = None) -> str:
@@ -78,6 +103,11 @@ def _origin(doc: dict) -> str:
 
 def _neutralize(text: str) -> str:
     out = str(text)
+    for frm, to in CHANNEL_GATE_PHRASES:
+        if frm in out:
+            out = out.replace(frm, to)
+    for pat, to in _CHANNEL_GATE_PATTERNS:
+        out = pat.sub(to, out)
     opening = out.lstrip().lower()
     if any(opening.startswith(p) for p in CHANNEL_BANNED_OPENINGS):
         out = CHANNEL_NEUTRAL_HEAD + "\n\n" + out

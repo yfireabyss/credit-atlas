@@ -644,6 +644,20 @@ async def api_platform_accounts(request: Request):
             "activeKeyCount": sum(1 for k in keys if k.get("enabled", True) and not k.get("revokedAt"))}
 
 
+@app.get("/api/platform/checkins")
+@app.get("/v1/api/platform/checkins")
+async def api_platform_checkins(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    q = request.query_params
+    limit = min(2000, max(1, int(q.get("limit") or 1000)))
+    account_id = q.get("accountId") or ""
+    rows = [c for c in (get_platform().get("checkins") or []) if not account_id or str(c.get("accountId")) == account_id]
+    rows = sorted(rows, key=lambda x: str(x.get("startedAt") or ""), reverse=True)[:limit]
+    return {"data": rows}
+
+
 @app.get("/api/platform/settings")
 @app.get("/v1/api/platform/settings")
 async def api_platform_settings_get(request: Request):
@@ -799,12 +813,23 @@ def _relay_identity(request: Request) -> dict:
 @app.get("/v1/models")
 async def relay_models(request: Request):
     _relay_identity(request)
-    entries = _platform_models()
-    return {"object": "list",
-            "data": [{"id": e.get("id") or e.get("modelId"), "object": "model",
-                      "created": int(e.get("createdAt") or 0) // 1000 or 1700000000,
-                      "owned_by": "Credit Atlas"}
-                     for e in entries if e.get("exposed", True)]}
+    data = get_platform()
+    settings = data.get("settings") or {}
+    items: list[dict] = []
+    if settings.get("autoModesEnabled", True) is not False:
+        for mid, mname in (("auto-free", "免费优先"), ("auto-speed", "速度优先"), ("auto-performance", "性能优先")):
+            items.append({"id": mid, "object": "model", "created": 1700000000, "owned_by": "Credit Atlas", "name": mname, "auto": True})
+    for e in _platform_models():
+        if not e.get("exposed"):
+            continue
+        bindings = e.get("bindings") or {}
+        for p in bindings:
+            if not isinstance(bindings.get(p), dict) or bindings[p].get("enabled", True) is False:
+                continue
+            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else str(p))
+            items.append({"id": f"{e.get('id')}-{tag}", "object": "model", "created": 1700000000,
+                          "owned_by": "Credit Atlas", "name": f"[{tag}] {e.get('name') or e.get('id')}"})
+    return {"object": "list", "data": items}
 
 
 @app.post("/chat/completions")

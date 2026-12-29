@@ -72,7 +72,7 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-    image: credit-frontend:1.0
+    image: credit-frontend:2.0-py
     container_name: credit-frontend
     restart: unless-stopped
     environment:

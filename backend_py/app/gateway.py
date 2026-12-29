@@ -45,22 +45,37 @@ async def relay_chat(request: Request, path: str) -> Any:
     model = str(body.get("model") or "").strip()
     if not model:
         raise RelayError(400, "缺少 model 字段", "missing_model")
-    catalog = _load_catalog()
-    entry = catalog.get(model)
+    started = time.monotonic()
+    if model.startswith("auto-"):
+        candidates = _auto_candidates(model)
+        if not candidates:
+            raise RelayError(404, f"自动模式无可用候选: {model}", "model_not_found")
+        last_err: RelayError | None = None
+        for entry in candidates:
+            try:
+                return await _dispatch_entry(request, vkey, entry, model, body, path, started)
+            except RelayError as exc:
+                last_err = exc
+                continue
+        if last_err:
+            raise last_err
+        raise RelayError(502, "自动模式没有可用上游", "upstream_error")
+    entry = _load_catalog().get(model)
     if not entry:
         raise RelayError(404, f"模型不存在或未暴露: {model}", "model_not_found")
+    return await _dispatch_entry(request, vkey, entry, model, body, path, started)
+
+
+async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
     platform = str(entry.get("platform") or "").lower()
-    started = time.monotonic()
     status = 200
     err = None
     streaming = bool(body.get("stream"))
-
     try:
         if platform == "workbuddy" and body.get("messages") is not None:
             return await _relay_workbuddy(request, vkey, entry, model, body, path, started)
         if platform == "trae" and body.get("messages") is not None:
             return await _relay_trae(request, vkey, entry, model, body, path, started)
-        # 其他平台走配置的上游网关
         upstream = entry.get("upstream") or {}
         base_url = upstream.get("baseUrl") or "http://127.0.0.1:3100/v1"
         api_key = upstream.get("apiKey") or ""
@@ -100,6 +115,73 @@ async def relay_chat(request: Request, path: str) -> Any:
     except RelayError:
         log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000), path, error=err, owner=vkey.get("owner"))
         raise
+
+
+def _auto_candidates(model: str) -> list[dict]:
+    """自动模式候选：免费优先取 0 倍率，速度优先按费率升序，性能优先按费率降序；Trae 优先尝试。"""
+    data = get_platform()
+    models = data.get("models") or {}
+    entries = models.get("entries", []) if isinstance(models, dict) else []
+    cache = _load_catalog()
+    cands: list[tuple[float, dict]] = []
+    for e in entries:
+        if not isinstance(e, dict) or not e.get("exposed") or not e.get("id"):
+            continue
+        bindings = e.get("bindings") or {}
+        rates = [float(b.get("creditMultiplier") or 0) for p, b in bindings.items() if b.get("enabled", True) is not False]
+        if not rates:
+            continue
+        rate = min(rates)
+        if model == "auto-free" and rate != 0:
+            continue
+        for p in ("trae", "workbuddy"):
+            if p in bindings and bindings[p].get("enabled", True) is not False:
+                tag = "trae" if p == "trae" else "wb"
+                ent = cache.get(f"{e['id']}-{tag}")
+                if ent:
+                    cands.append((rate, ent))
+    if model == "auto-free":
+        cands.sort(key=lambda x: x[0])
+    elif model == "auto-speed":
+        cands.sort(key=lambda x: x[0])
+    elif model == "auto-performance":
+        cands.sort(key=lambda x: -x[0])
+    else:
+        return []
+    return [c for _, c in cands]
+
+
+def _load_catalog() -> dict:
+    data = get_platform()
+    models = data.get("models") or {}
+    entries = models.get("entries", []) if isinstance(models, dict) else (models if isinstance(models, list) else [])
+    out: dict[str, dict] = {}
+    for e in entries:
+        if not isinstance(e, dict) or not e.get("exposed"):
+            continue
+        bid = e.get("id") or e.get("modelId")
+        if not bid:
+            continue
+        bindings = e.get("bindings") or {}
+        first = next(iter(bindings.values()), {}) if isinstance(bindings, dict) else {}
+        up = first.get("upstream") or {}
+        if not up.get("baseUrl"):
+            for u in data.get("upstreams", []):
+                if u.get("enabled", True) and u.get("baseUrl"):
+                    up = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
+                    break
+        out[str(bid)] = {"id": bid, "platform": next(iter(bindings), "") if isinstance(bindings, dict) else "",
+                         "upstreamModel": first.get("modelId") or bid, "upstream": up}
+        for p, b in (bindings.items() if isinstance(bindings, dict) else []):
+            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else p)
+            bup = b.get("upstream") or up
+            if not bup.get("baseUrl"):
+                for u in data.get("upstreams", []):
+                    if u.get("enabled", True) and u.get("baseUrl"):
+                        bup = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
+                        break
+            out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup}
+    return out
 
 
 async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
@@ -183,36 +265,3 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
             last_err = str(e)[:300]
             continue
     raise RelayError(502, f"Trae 直连失败：{last_err}", "upstream_error")
-
-
-def _load_catalog() -> dict:
-    data = get_platform()
-    models = data.get("models") or {}
-    entries = models.get("entries", []) if isinstance(models, dict) else (models if isinstance(models, list) else [])
-    out: dict[str, dict] = {}
-    for e in entries:
-        if not isinstance(e, dict) or not e.get("exposed"):
-            continue
-        bid = e.get("id") or e.get("modelId")
-        if not bid:
-            continue
-        bindings = e.get("bindings") or {}
-        first = next(iter(bindings.values()), {}) if isinstance(bindings, dict) else {}
-        up = first.get("upstream") or {}
-        if not up.get("baseUrl"):
-            for u in data.get("upstreams", []):
-                if u.get("enabled", True) and u.get("baseUrl"):
-                    up = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
-                    break
-        out[str(bid)] = {"id": bid, "platform": next(iter(bindings), "") if isinstance(bindings, dict) else "",
-                         "upstreamModel": first.get("modelId") or bid, "upstream": up}
-        for p, b in (bindings.items() if isinstance(bindings, dict) else []):
-            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else p)
-            bup = b.get("upstream") or up
-            if not bup.get("baseUrl"):
-                for u in data.get("upstreams", []):
-                    if u.get("enabled", True) and u.get("baseUrl"):
-                        bup = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
-                        break
-            out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup}
-    return out
