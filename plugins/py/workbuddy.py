@@ -52,10 +52,11 @@ def on_load(ctx):
                                 checkin as checkin_mod, probe as probe_mod, rates as rates_mod,
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
                                 refresh as refresh_mod, direct_test)
-    from workbuddy_impl import growth as growth_mod, direct as direct_mod
+    from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod
     # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期/成长模块（同 trae/minimax 做法）
     refresh_mod = importlib.reload(refresh_mod)
     growth_mod = importlib.reload(growth_mod)
+    busy_mod = importlib.reload(busy_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     ps = None
@@ -228,6 +229,16 @@ def on_load(ctx):
             return {"ok": False, "error": "找不到 WorkBuddy 账号凭据", "accountId": account_id}
         return await growth_mod.travel_status(doc)
 
+    async def busy_route(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        body = await _maybe_json(request)
+        doc = _doc_for(str(body.get("accountId") or ""))
+        if doc is None:
+            return {"ok": False, "error": "找不到 WorkBuddy 账号凭据"}
+        return await busy_mod.busy_levels(doc, body.get("models") or [])
+
     async def _maybe_json(request):
         try:
             j = await request.json()
@@ -241,6 +252,7 @@ def on_load(ctx):
         register_route("GET", "/api/plugins/workbuddy/growth", growth_summary_route)
         register_route("POST", "/api/plugins/workbuddy/growth", growth_action_route)
         register_route("GET", "/api/plugins/workbuddy/growth/travel", growth_travel_status_route)
+        register_route("POST", "/api/plugins/workbuddy/busy", busy_route)
         register_route("POST", "/api/platform/workbuddy/direct/test", direct_test_route)
         register_route("POST", "/v1/api/platform/workbuddy/direct/test", direct_test_route)
 
