@@ -27,6 +27,7 @@ import { Db } from './lib/db.js';
 import { TaskPluginRuntime } from './lib/task-plugin.js';
 import { getLocale, saveLocale, locales } from './lib/i18n.js';
 import { createBillingHooks } from './lib/billing-hooks.js';
+import { checkAndApply, startHotReload, setHotReloadHooks } from './lib/hot-reload.js';
 
 // ---------- 计费 session → 主机·会话名 映射 ----------
 // 采集层拿不到「是哪个主机/会话在消费」，这份映射由各主机的 DSH 会话日志
@@ -200,6 +201,18 @@ const platform = new PlatformService({
 }).start();
 await platform.ready;
 await store.ready;
+// 生产热加载：在线更新代码后动态 reload 各子系统，避免每次更新重启容器
+try {
+  const reg = await import('./lib/providers/registry.js');
+  setHotReloadHooks({
+    providers: () => { reg.reloadState(); setCollectPlugins(reg.listProviderPlugins()); platform.reloadAccounts(); },
+    taskPlugins: () => taskPlugins.load(),
+    collectPlugins: () => setCollectPlugins(reg.listProviderPlugins()),
+    accounts: () => platform.reloadAccounts(),
+  });
+  startHotReload();
+} catch (e) { console.error('[hot-reload] start failed', String(e?.message || e).slice(0, 160)); }
+
 
 // 平台效率系数（由 analyze_efficiency.py 从真实 session 日志 + 账单生成）。
 // 每次 dashboard 请求时读取，避免改系数后要重启容器。
@@ -585,6 +598,20 @@ async function handleApi(req, res, url) {
     if (p === '/api/security/task-plugins') return sendJson(res, 200, { plugins: taskPlugins.list() });
     if (p === '/api/security/sessions') return sendJson(res, 200, { data: platform.db.prepare('SELECT * FROM auth_sessions ORDER BY created_at DESC LIMIT 50').all() });
     if (p === '/api/security/reservations') return sendJson(res, 200, { data: platform.db.prepare('SELECT * FROM billing_reservations ORDER BY created_at DESC LIMIT 50').all() });
+  }
+
+  // 生产热加载（管理员）：在线拉取最新代码/配置并触发各子系统 reload，不重启容器
+  if (p === '/api/hot-reload/status' && req.method === 'GET') {
+    const id = identify(req, url);
+    if (!id || !['admin', 'superadmin'].includes(auth.normalizeRole(id.role))) return sendJson(res, 403, { error: '需要管理员权限' });
+    try { const fs = await import('node:fs'); const st = JSON.parse(fs.readFileSync(process.env.HOT_RELOAD_STATE || '/app/data/hot-reload.json', 'utf8')); return sendJson(res, 200, { ...st, enabled: process.env.HOT_RELOAD !== 'false', intervalMs: Number(process.env.HOT_RELOAD_INTERVAL_MS || 60000) }); }
+    catch { return sendJson(res, 200, { enabled: process.env.HOT_RELOAD !== 'false', intervalMs: Number(process.env.HOT_RELOAD_INTERVAL_MS || 60000) }); }
+  }
+  if (p === '/api/hot-reload/apply' && req.method === 'POST') {
+    const id = identify(req, url);
+    if (!id || !['admin', 'superadmin'].includes(auth.normalizeRole(id.role))) return sendJson(res, 403, { error: '需要管理员权限' });
+    try { return sendJson(res, 200, await checkAndApply({ dryRun: body.dryRun === true })); }
+    catch (e) { return sendJson(res, 500, { error: String(e?.message || e) }); }
   }
 
   // 自助注册（需管理员开启）
