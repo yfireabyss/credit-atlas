@@ -427,6 +427,7 @@ async function handleApi(req, res, url) {
     const a60 = q(`SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
       COALESCE(SUM(cache_read),0) AS cacheRead, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ?`, since60);
     const a5 = q(`SELECT COUNT(DISTINCT owner) AS onlineAccounts, COUNT(DISTINCT key_id) AS onlineKeys, COUNT(*) AS calls FROM requests WHERE created_at >= ?`, since5m);
+    const pending = q(`SELECT COUNT(*) AS pendingRequests, COALESCE(SUM(input_tokens + output_tokens),0) AS pendingTokens FROM requests WHERE charged = 0 AND owner IS NOT NULL`);
     let recent = [];
     try {
       recent = db.prepare(`SELECT id, owner, key_id AS keyId, provider, model, upstream_model AS upstreamModel, status, latency_ms AS latencyMs,
@@ -445,6 +446,8 @@ async function handleApi(req, res, url) {
       outputTokensPerMin: Number(a60.outputTokens) || 0,
       cacheReadPerMin: Number(a60.cacheRead) || 0,
       creditPerMin: Math.round((Number(a60.credit) || 0) * 10000) / 10000,
+      pendingBillCount: Number(pending.pendingRequests) || 0,
+      pendingTokens: Number(pending.pendingTokens) || 0,
       onlineAccounts: Number(a5.onlineAccounts) || 0,
       onlineKeys: Number(a5.onlineKeys) || 0,
       callsLast5Min: Number(a5.calls) || 0,
