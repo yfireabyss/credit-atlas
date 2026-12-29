@@ -92,7 +92,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 |---|---|---|
 | `api.py` | HTTP 路由注册与参数校验，薄委托 | 不新增业务逻辑实现、不直接拼数据读写 |
 | `accounts.py` | **账号身份与查找的唯一实现**：`find_account` / `find_account_by_any` / `account_identity_keys` / `find_duplicate_accounts` / `deduplicate_accounts` / `grant_account_keys` | 其它模块不得再内联「遍历 accounts 找 id」 |
-| `platform_state.py` | `platform.json` / `users.json` / `apikeys.json` 等 JSON 存储读写（带线程锁） | 其它模块不直接 `open(platform.json)` |
+| `platform_state.py` | JSON 存储统一入口：`get_platform` / `save_platform` / `update_platform`（原子读改写）/ `get_settings` + users/apikeys/auth-settings | 其它模块不直接 `open(platform.json)`；需「读→await→写」时必须用 `update_platform`，禁止旧快照整份覆盖 |
 | `gateway.py` | 统一转发引擎：选号/轮换/冷却/并发/亲和/流式/日志 | 不写平台协议细节（在插件） |
 | `checkins.py` | 签到调度：错峰、历史、`checkin_after_grant` | 不做账号查找逻辑（调 `accounts.py`） |
 | `keepalive.py` | 反代平台会话保活调度（空闲判定、记账） | 不写平台协议（调插件 `keepalive` 钩子） |

@@ -88,3 +88,9 @@ def update_platform(mutate):
         r = mutate(data)
         _write_json(platform_path(), data)
         return r
+
+
+def get_settings() -> dict:
+    """读取 platform.json 的 settings 段（缺省返回 {}）——所有模块读设置一律走这里。"""
+    st = get_platform().get("settings")
+    return st if isinstance(st, dict) else {}

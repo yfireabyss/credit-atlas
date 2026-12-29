@@ -39,7 +39,8 @@ def keepalive_platforms() -> set[str]:
 
 
 def _enabled_settings() -> dict:
-    st = get_platform().get("settings") or {}
+    from .platform_state import get_settings
+    st = get_settings()
     try:
         interval = int(st.get("keepaliveIntervalMs") or 6 * 3600 * 1000)
     except Exception:
@@ -169,7 +170,8 @@ async def keepalive_scheduler_loop() -> None:
     while True:
         try:
             cfg = _enabled_settings()
-            if cfg["enabled"] and (get_platform().get("settings") or {}).get("keepaliveOwnerAcknowledged") is not False:
+            from .platform_state import get_settings
+            if cfg["enabled"] and get_settings().get("keepaliveOwnerAcknowledged") is not False:
                 await run_keepalive()
         except Exception as exc:
             try:
