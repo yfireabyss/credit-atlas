@@ -1,6 +1,6 @@
 """模型网关转发核心：OpenAI/Anthropic 兼容、虚拟 Key 鉴权、账号轮换与日志记录。"""
 from __future__ import annotations
-import json, time, uuid, asyncio
+import json, time, uuid, asyncio, os, queue, threading
 from typing import Any
 import httpx
 from fastapi import Request
@@ -141,15 +141,51 @@ def verify_virtual_key(key: str) -> dict | None:
         return None
     return find_virtual_key(key)
 
-def log_request(key_id, provider, model, status, latency_ms, input_tokens=0, output_tokens=0, path="", error=None, owner=None, credit=0.0):
+# 请求日志异步队列：高并发下不能把 MySQL 写入放在事件循环里同步执行
+_LOG_Q: "queue.Queue[tuple]" = queue.Queue(maxsize=20000)
+_LOG_WORKER: threading.Thread | None = None
+_LOG_LOCK = threading.Lock()
+
+
+def _write_request_log(row: tuple) -> None:
     try:
         db.execute(
             "INSERT INTO requests (key_id,provider,model,status,latency_ms,input_tokens,output_tokens,path,error,owner,credit,created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path,
-             (error or "")[:1000], owner, credit, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())),
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row,
         )
     except Exception:
+        pass
+
+
+def _log_worker_loop() -> None:
+    while True:
+        row = _LOG_Q.get()
+        try:
+            if row is None:
+                return
+            _write_request_log(row)
+        finally:
+            _LOG_Q.task_done()
+
+
+def _ensure_log_worker() -> None:
+    global _LOG_WORKER
+    if _LOG_WORKER is not None and _LOG_WORKER.is_alive():
+        return
+    with _LOG_LOCK:
+        if _LOG_WORKER is None or not _LOG_WORKER.is_alive():
+            _LOG_WORKER = threading.Thread(target=_log_worker_loop, name="relay-log-writer", daemon=True)
+            _LOG_WORKER.start()
+
+
+def log_request(key_id, provider, model, status, latency_ms, input_tokens=0, output_tokens=0, path="", error=None, owner=None, credit=0.0):
+    row = (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path,
+           (error or "")[:1000], owner, credit, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+    try:
+        _ensure_log_worker()
+        _LOG_Q.put_nowait(row)
+    except Exception:
+        # 队列满/线程异常时不阻塞调用方（日志可丢，不影响转发）
         pass
 
 async def relay_chat(request: Request, path: str) -> Any:
@@ -194,6 +230,8 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
     streaming = bool(body.get("stream"))
     try:
         provider = provider_hub.get(platform)
+        if provider and provider.get("stream_attempt") and provider.get("complete_attempt") and body.get("messages") is not None:
+            return await _relay_provider(request, vkey, entry, model, body, path, started, provider)
         if provider and provider.get("relay") and body.get("messages") is not None:
             return await provider["relay"](request, vkey, entry, model, body, path, started)
         if platform == "trae" and body.get("messages") is not None:
@@ -239,6 +277,182 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
     except RelayError:
         log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000), path, error=err, owner=vkey.get("owner"))
         raise
+
+
+# ---------- 通用供应商插件转发引擎（核心持有：账号轮换/冷却/并发限流/流式保活/日志） ----------
+_SLOT_LOOP = None
+_ACCOUNT_SLOTS: dict[str, asyncio.Semaphore] = {}
+_GLOBAL_SLOT: asyncio.Semaphore | None = None
+
+
+def _concurrency_limits() -> tuple[int, int]:
+    st = get_platform().get("settings") or {}
+    try:
+        per = int(st.get("accountMaxConcurrency") or os.getenv("RELAY_ACCOUNT_MAX_CONCURRENCY", "8"))
+    except Exception:
+        per = 8
+    try:
+        glob = int(st.get("relayMaxConcurrency") or os.getenv("RELAY_GLOBAL_MAX_CONCURRENCY", "128"))
+    except Exception:
+        glob = 128
+    return max(1, per), max(1, glob)
+
+
+def _get_slots(acc_id: str) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
+    global _SLOT_LOOP, _GLOBAL_SLOT
+    loop = asyncio.get_running_loop()
+    if _SLOT_LOOP is not loop:
+        _SLOT_LOOP = loop
+        _ACCOUNT_SLOTS.clear()
+        _GLOBAL_SLOT = None
+    per, glob = _concurrency_limits()
+    if _GLOBAL_SLOT is None:
+        _GLOBAL_SLOT = asyncio.Semaphore(glob)
+    slot = _ACCOUNT_SLOTS.get(acc_id)
+    if slot is None:
+        slot = asyncio.Semaphore(per)
+        _ACCOUNT_SLOTS[acc_id] = slot
+    return slot, _GLOBAL_SLOT
+
+
+async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float, hook: dict) -> Any:
+    """通用转发引擎：供应商插件只提供协议级单账号 attempt 钩子，核心负责并发/轮换/流式/冷却/日志。"""
+    platform_id = str(entry.get("platform") or "").lower()
+    acc_platform = str(hook.get("platform") or platform_id).lower()
+    data = get_platform()
+    accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == acc_platform
+                and a.get("enabled", True) and a.get("status") != "disabled"]
+    accounts = _order_accounts(accounts)
+    timeout_ms = _stream_timeout_ms()
+    model_id = entry.get("upstreamModel") or model
+    last_err = f"没有可用的 {hook.get('platform') or platform_id} 账号"
+    for acc in accounts:
+        aid = str(acc.get("id") or acc.get("accountId") or "")
+        try:
+            handle = hook["prepare_account"](acc)
+        except Exception as e:
+            last_err = str(e)[:300]
+            continue
+        if not handle:
+            continue
+        slot, gslot = _get_slots(aid)
+        got_global = got_slot = False
+        try:
+            await asyncio.wait_for(gslot.acquire(), timeout=max(1.0, timeout_ms / 1000.0))
+            got_global = True
+            await asyncio.wait_for(slot.acquire(), timeout=max(1.0, timeout_ms / 1000.0))
+            got_slot = True
+            if body.get("stream"):
+                agen = hook["stream_attempt"](handle, model_id, body, timeout_ms)
+                if hasattr(agen, "__await__"):
+                    agen = await agen
+                first = None
+                try:
+                    async for c in agen:
+                        if c:
+                            first = c
+                            break
+                    if first is None:
+                        raise RuntimeError("上游流为空")
+                except Exception as e:
+                    try: await agen.aclose()
+                    except Exception: pass
+                    last_err = str(e)[:300]
+                    if got_slot:
+                        try: slot.release()
+                        except Exception: pass
+                        got_slot = False
+                    if got_global:
+                        try: gslot.release()
+                        except Exception: pass
+                        got_global = False
+                    continue
+                try:
+                    if callable(hook.get("on_success")):
+                        hook["on_success"](acc, entry, model_id)
+                except Exception:
+                    pass
+                async def gen(_agen=agen, _first=first, _slot=slot, _gslot=gslot):
+                    saw_finish = False
+                    cid = _first.get("id") or "chatcmpl"
+                    try:
+                        if (_first.get("choices") or [{}])[0].get("finish_reason"):
+                            saw_finish = True
+                        yield f"data: {json.dumps(_first, ensure_ascii=False)}\n\n"
+                        it = _agen.__aiter__()
+                        while True:
+                            try:
+                                chunk = await asyncio.wait_for(it.__anext__(), timeout=15)
+                            except asyncio.TimeoutError:
+                                yield ": keep-alive\n\n"
+                                continue
+                            except StopAsyncIteration:
+                                break
+                            if not chunk:
+                                continue
+                            if (chunk.get("choices") or [{}])[0].get("finish_reason"):
+                                saw_finish = True
+                            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                        if not saw_finish:
+                            tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                            yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+                        yield "data: [DONE]\n\n"
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            await _agen.aclose()
+                        except Exception:
+                            pass
+                        try:
+                            _slot.release()
+                        except Exception:
+                            pass
+                        try:
+                            _gslot.release()
+                        except Exception:
+                            pass
+                        log_request(vkey.get("id"), platform_id, model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
+                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
+            result, usage = await hook["complete_attempt"](handle, model_id, body, timeout_ms)
+            if not (result.get("choices") or [{}])[0].get("message"):
+                raise RuntimeError("上游返回空消息")
+            try:
+                if callable(hook.get("on_success")):
+                    hook["on_success"](acc, entry, model_id)
+            except Exception:
+                pass
+            log_request(vkey.get("id"), platform_id, model, 200, int((time.monotonic()-started)*1000),
+                        usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
+            if got_slot: slot.release(); got_slot = False
+            if got_global: gslot.release(); got_global = False
+            return result
+        except Exception as e:
+            msg = str(e)
+            last_err = msg[:300]
+            _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
+            if "429" in msg:
+                try:
+                    _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
+                except Exception:
+                    pass
+                try:
+                    if callable(hook.get("on_rate_limit")):
+                        hook["on_rate_limit"](acc, entry, model_id, msg)
+                except Exception:
+                    pass
+            if got_slot:
+                try: slot.release()
+                except Exception: pass
+            if got_global:
+                try: gslot.release()
+                except Exception: pass
+            continue
+    log_request(vkey.get("id"), platform_id, model, 502, int((time.monotonic()-started)*1000), path, error=last_err, owner=vkey.get("owner"))
+    raise RelayError(*_public_upstream_error(last_err))
 
 
 AUTO_DEFAULT_ORDER = {

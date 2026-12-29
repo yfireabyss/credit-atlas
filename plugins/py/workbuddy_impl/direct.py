@@ -1,6 +1,6 @@
 """WorkBuddy 直连适配器（Python 版）：读取 vault 凭据直连官方 /v2/chat/completions。"""
 from __future__ import annotations
-import copy, hashlib, json, os, re as _re, time, uuid
+import asyncio, copy, hashlib, json, os, re as _re, time, uuid
 from typing import Any, AsyncIterator
 import httpx
 
@@ -166,6 +166,25 @@ def parse_error(text: str) -> dict:
         return {"code": None, "message": str(text or "")[:300]}
 
 
+_SHARED_CLIENT: httpx.AsyncClient | None = None
+_SHARED_CLIENT_LOOP = None
+
+
+def _shared_client() -> httpx.AsyncClient:
+    """高并发共享连接池：按事件循环复用 AsyncClient，避免每请求新建 TCP/TLS 连接。"""
+    global _SHARED_CLIENT, _SHARED_CLIENT_LOOP
+    loop = asyncio.get_running_loop()
+    closed = bool(getattr(_SHARED_CLIENT, "is_closed", False)) if _SHARED_CLIENT is not None else True
+    if _SHARED_CLIENT is None or _SHARED_CLIENT_LOOP is not loop or closed:
+        limits = httpx.Limits(max_connections=256, max_keepalive_connections=64, keepalive_expiry=30.0)
+        _SHARED_CLIENT = httpx.AsyncClient(
+            limits=limits,
+            timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0),
+        )
+        _SHARED_CLIENT_LOOP = loop
+    return _SHARED_CLIENT
+
+
 async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, timeout_ms: int = 120000) -> AsyncIterator[dict]:
     """逐条产出 OpenAI 形态 chunk（含 usage / finish_reason / tool_calls），失败抛出 RuntimeError。"""
     body_json = json.dumps({**prepare_body(parsed_body), "model": model_id}, ensure_ascii=False)
@@ -173,37 +192,37 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
     headers = build_headers(doc, salt, stable_id)
     url = chat_base(doc) + "/v2/chat/completions"
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream("POST", url, headers=headers, content=body_json.encode("utf-8")) as resp:
-            if resp.status_code >= 400:
-                text = (await resp.aread()).decode("utf-8", "replace")
-                raise RuntimeError(f"WorkBuddy HTTP {resp.status_code} · {parse_error(text).get('message')}")
-            buffer = ""
-            async for raw in resp.aiter_bytes():
-                buffer += raw.decode("utf-8", "replace")
-                lines = buffer.split("\n")
-                buffer = lines.pop() or ""
-                for line in lines:
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if not payload or payload == "[DONE]":
-                        continue
-                    try:
-                        chunk = json.loads(payload)
-                    except Exception:
-                        continue
-                    yield _openai_chunk(chunk, model_id)
-            for line in buffer.split("\n"):
+    client = _shared_client()
+    async with client.stream("POST", url, headers=headers, content=body_json.encode("utf-8"), timeout=timeout) as resp:
+        if resp.status_code >= 400:
+            text = (await resp.aread()).decode("utf-8", "replace")
+            raise RuntimeError(f"WorkBuddy HTTP {resp.status_code} · {parse_error(text).get('message')}")
+        buffer = ""
+        async for raw in resp.aiter_bytes():
+            buffer += raw.decode("utf-8", "replace")
+            lines = buffer.split("\n")
+            buffer = lines.pop() or ""
+            for line in lines:
                 line = line.strip()
-                if line.startswith("data:"):
-                    payload = line[5:].strip()
-                    if payload and payload != "[DONE]":
-                        try:
-                            yield _openai_chunk(json.loads(payload), model_id)
-                        except Exception:
-                            pass
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(payload)
+                except Exception:
+                    continue
+                yield _openai_chunk(chunk, model_id)
+        for line in buffer.split("\n"):
+            line = line.strip()
+            if line.startswith("data:"):
+                payload = line[5:].strip()
+                if payload and payload != "[DONE]":
+                    try:
+                        yield _openai_chunk(json.loads(payload), model_id)
+                    except Exception:
+                        pass
 
 
 def _normalize_usage(raw: dict) -> dict:

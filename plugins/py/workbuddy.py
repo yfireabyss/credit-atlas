@@ -153,7 +153,11 @@ def on_load(ctx):
     hooks = {
         "platform": "WorkBuddy",
         "tag": "wb",
-        "relay": relay_mod.relay_workbuddy,
+        "prepare_account": relay_mod.prepare_account,
+        "stream_attempt": relay_mod.stream_attempt,
+        "complete_attempt": relay_mod.complete_attempt,
+        "on_success": relay_mod.on_success,
+        "on_rate_limit": relay_mod.on_rate_limit,
         "login_start": login_mod.start_workbuddy_login,
         "login_poll": login_mod.poll_workbuddy,
         "persist_account": login_mod.persist_account,

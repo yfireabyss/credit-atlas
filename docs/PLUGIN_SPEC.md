@@ -219,7 +219,12 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 |---|---|---|
 | `platform` | string | 账号 `platform` 显示名，如 `WorkBuddy`；核心按小写 key 查找 |
 | `tag` | string | 模型别名后缀，如 `wb`（`/v1/models` 中为 `{modelId}-wb`） |
-| `relay` | `async (request, vkey, entry, model, body, path, started)` | 转发 `/chat/completions` 等；由 `gateway._dispatch_entry` 调用，可用 `app.gateway` 的账号排序/冷却/日志等辅助 |
+| `prepare_account` | `sync (acc) -> handle \| None` | 为单账号准备协议凭据/会话句柄；返回 None 表示该账号不可用（如缺凭据） |
+| `stream_attempt` | `(handle, model_id, body, timeout_ms) -> AsyncIterator[dict]` | 单账号协议级流式 attempt：产出归一化 OpenAI SSE chunk（含 usage/finish_reason/tool_calls） |
+| `complete_attempt` | `async (handle, model_id, body, timeout_ms) -> (result, usage)` | 单账号协议级非流式 attempt |
+| `on_success` | `sync (acc, entry, model_id)` | attempt 成功后的回调（如记录免费配额窗口） |
+| `on_rate_limit` | `sync (acc, entry, model_id, msg)` | 429 时的回调（如记录配额重置窗口）；核心同时做账号冷却与模型冻结 |
+| `relay`（兼容保留） | `async (request, vkey, entry, model, body, path, started)` | 仅兼容旧插件整段接管转发；**新插件不应再提供**，转发引擎由核心持有 |
 | `login_start` | `async (region_or_account)` | 发起授权登录，返回 `{ok, loginId, authUrl, ...}` |
 | `login_poll` | `async (session)` | 轮询会话；核心 `account_login.poll_login` 在会话 `platform` 不是 Trae 时调用 |
 | `persist_account` | `sync (acc) -> dict` | 授权成功后把账号写入凭据池与 `platform.json` |
@@ -232,6 +237,13 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 | `free_quota_tick` | `async () -> {checked, activated}` | 免费模型配额窗口重激活；前端 `POST /api/platform/free-quota/tick` 触发 |
 | `tick` | `async () -> dict` | 通用后台调度（核心 `provider_hub.tick_loop` 约每 60 秒调用，供定时任务使用） |
 | `direct_test` | `async (body) -> dict` | 供应商直连测试；WorkBuddy 插件同时注册 `POST /api/platform/workbuddy/direct/test` |
+
+### 转发引擎与高并发（核心持有）
+
+- 通用转发引擎位于核心 `backend_py/app/gateway.py::_relay_provider`（及 Trae/deepseek-web 内置 relay）：账号排序/冷却轮换、429 冷却与模型冻结、首块确认后再向客户端发送（账号失败可无损切换）、15 秒 keep-alive、`[DONE]` 兜底、请求日志、用量记录均由核心完成。供应商插件只提供协议级单账号 attempt（`prepare_account`/`stream_attempt`/`complete_attempt`）。
+- 并发限制：`platform.json` 的 `settings.accountMaxConcurrency`（每账号同时在途默认 8）与 `settings.relayMaxConcurrency`（进程全局默认 128），也可用环境变量 `RELAY_ACCOUNT_MAX_CONCURRENCY` / `RELAY_GLOBAL_MAX_CONCURRENCY` 配置；超限请求在等待上限内排队，超时按线上游错误处理。
+- 请求日志 `gateway.log_request` 通过有界队列 + 独立线程写 MySQL，不阻塞事件循环；流式生成器 `finally` 保证释放上游连接与并发槽位。
+- WorkBuddy 直连使用按事件循环复用的共享 `httpx.AsyncClient` 连接池（`max_connections=256`、`max_keepalive_connections=64`）。
 
 约定：
 
