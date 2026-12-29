@@ -341,9 +341,16 @@ async function handleApi(req, res, url) {
 
   // 登录：接受 user/pass，也兼容 u/p（早期前端用的字段名）
   if (p === '/api/login' && req.method === 'POST') {
+    // 登录爆破防护（OWASP ASVS）：按 IP 与账号双维度限流，失败审计不含口令
+    const loginRl = auth.rateLimit('login:ip:' + clientIp(req), 20, 60000);
+    if (!loginRl.ok) return sendJson(res, 429, { error: '登录尝试过于频繁，请稍后再试' });
     const body = await readBody(req);
     const user = String(body.user ?? body.u ?? '').trim();
     const pass = String(body.pass ?? body.p ?? '');
+    if (user) {
+      const userRl = auth.rateLimit('login:user:' + user.toLowerCase(), 10, 60000);
+      if (!userRl.ok) return sendJson(res, 429, { error: '登录尝试过于频繁，请稍后再试' });
+    }
     const ok = user && pass && auth.checkPassword(user, pass);
     if (ok) {
       const u = auth.getUser(user);
