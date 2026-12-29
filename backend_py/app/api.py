@@ -36,6 +36,7 @@ from .platform_state import (
 from .store import balances, credits_detail, dashboard, expiring, monitor_snapshot, usage_query
 from . import checkins as _checkins
 from . import free_quota as _free_quota
+from . import account_login as _account_login
 
 try:
     from . import security as _security
@@ -1754,13 +1755,73 @@ async def api_keys_list(request: Request):
     return {"data": get_platform().get("apiKeys") or []}
 
 
+def _persist_login_account(platform: str, acc: dict) -> dict:
+    """把授权得到的账号写入凭据池（vault/收据池）与 platform.json，不记录明文 token。"""
+    import hashlib
+    data = get_platform()
+    accounts = data.setdefault("accounts", [])
+    now = int(time.time() * 1000)
+    if platform == "WorkBuddy":
+        uid = str(acc.get("uid") or acc.get("accountId") or "")
+        nickname = str(acc.get("nickname") or acc.get("account") or uid)
+        doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
+               "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                        "expiresAt": acc.get("expiresAtMs"), "domain": acc.get("domain") or "www.codebuddy.cn"},
+               "account": {"uid": uid, "nickname": nickname}}
+        vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
+        os.makedirs(vdir, exist_ok=True)
+        fname = f"{uid}.json"
+        json.dump(doc, open(os.path.join(vdir, fname), "w", encoding="utf-8"), ensure_ascii=False)
+        aid = hashlib.sha256(f"WorkBuddy:{uid}/{fname}".encode()).hexdigest()
+        acct_name, acct_id, file_rel = nickname, uid, f"workbuddy-vault/cn/{fname}"
+    elif platform == "Trae":
+        uid = str(acc.get("userId") or acc.get("accountId") or "")
+        name = str(acc.get("accountName") or acc.get("account") or uid)
+        pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
+        try: pool = json.load(open(pool_path, encoding="utf-8"))
+        except Exception: pool = {"version": 1, "credentials": []}
+        creds = pool.setdefault("credentials", [])
+        for c in creds:
+            if str(c.get("userId")) == uid:
+                c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                          "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
+                          "expiresAtMs": acc.get("expiresAtMs")})
+                break
+        else:
+            creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                          "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
+                          "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
+        os.makedirs(settings.cred_dir, exist_ok=True)
+        json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
+        aid = hashlib.sha256(f"Trae:{uid}/{name}".encode()).hexdigest()
+        acct_name, acct_id, file_rel = name, uid, ".trae-auth.cn.json"
+    else:
+        return acc
+    existing = next((a for a in accounts if str(a.get("id")) == aid), None)
+    entry = {"id": aid, "platform": platform, "account": acct_name, "accountId": acct_id, "file": file_rel,
+             "present": True, "enabled": True, "healthy": True, "status": "active",
+             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+             "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
+    if existing:
+        existing.update({k: v for k, v in entry.items() if k != "createdAt"})
+    else:
+        accounts.append(entry)
+    save_platform(data)
+    return {"platform": platform, "account": acct_name, "accountId": acct_id, "id": aid}
+
+
 @app.post("/api/platform/account-login/start")
 @app.post("/v1/api/platform/account-login/start")
 async def api_account_login_start(request: Request):
     _, err = _require_admin(request)
     if err: return err
     body = await _body(request)
-    return {"ok": False, "error": "Python 后端暂未迁移授权登录流程，请先在旧版完成授权或手动导入 accessToken", "platform": body.get("platform") or ""}
+    platform = str(body.get("platform") or "").strip()
+    if platform == "WorkBuddy":
+        return await _account_login.start_workbuddy_login(str(body.get("region") or "cn"))
+    if platform == "Trae":
+        return await _account_login.start_trae_login()
+    return {"ok": False, "error": f"平台 {platform or '(空)'} 暂不支持授权登录", "platform": platform}
 
 
 @app.get("/api/platform/account-login/{login_id}")
@@ -1768,7 +1829,10 @@ async def api_account_login_start(request: Request):
 async def api_account_login_get(login_id: str, request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "loginId": login_id, "error": "授权登录流程未迁移"}
+    info = _account_login.get_login(login_id)
+    if not info:
+        return {"ok": False, "loginId": login_id, "error": "登录会话不存在或已过期"}
+    return {"ok": True, **info}
 
 
 @app.post("/api/platform/account-login/{login_id}/poll")
@@ -1776,13 +1840,43 @@ async def api_account_login_get(login_id: str, request: Request):
 async def api_account_login_poll(login_id: str, request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "loginId": login_id, "state": "pending", "error": "授权登录流程未迁移"}
+    body = await _body(request)
+    if body.get("code"):
+        sub = _account_login.submit_login_code(login_id, str(body.get("code")))
+        if not sub.get("ok"):
+            return {"state": "error", "error": sub.get("error") or "授权码提交失败"}
+    result = await _account_login.poll_login(login_id)
+    if result.get("state") == "done" and result.get("account"):
+        acc = result["account"]
+        platform = "Trae" if ("userId" in acc or "accountName" in acc) else "WorkBuddy"
+        try:
+            saved = _persist_login_account(platform, acc)
+            result["account"] = {**acc, **saved}
+        except Exception as exc:
+            return {"state": "error", "error": f"授权成功但保存账号失败：{str(exc)[:120]}"}
+    return result
 
 
 @app.post("/api/platform/account-login/{login_id}/cancel")
 @app.post("/v1/api/platform/account-login/{login_id}/cancel")
 async def api_account_login_cancel(login_id: str, request: Request):
-    return {"ok": True, "loginId": login_id}
+    _, err = _require_admin(request)
+    if err: return err
+    return _account_login.cancel_login(login_id)
+
+
+@app.post("/api/platform/account-login/{login_id}/code")
+@app.post("/v1/api/platform/account-login/{login_id}/code")
+async def api_account_login_code(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    return _account_login.submit_login_code(login_id, str(body.get("code") or ""))
+
+
+@app.get("/api/platform/trae/callback")
+async def api_trae_callback(login_id: str = "", code: str = "", state: str = ""):
+    return _account_login.accept_trae_callback(code, state, login_id)
 
 
 @app.post("/api/platform/rates/refresh")
