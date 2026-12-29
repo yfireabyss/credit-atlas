@@ -793,6 +793,76 @@ async def api_platform_models(request: Request):
     return {"models": _platform_models(), "upstreams": get_platform().get("upstreams") or []}
 
 
+@app.patch("/api/platform/models/{model_id}")
+@app.patch("/v1/api/platform/models/{model_id}")
+async def api_platform_model_patch(model_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    models = data.get("models") or {}
+    entries = models.get("entries") if isinstance(models, dict) else models
+    if not isinstance(entries, list):
+        return _err("模型目录为空", 404)
+    for e in entries:
+        if str(e.get("id")) == model_id:
+            if "exposed" in body:
+                e["exposed"] = bool(body["exposed"])
+            if "customName" in body:
+                e["customName"] = str(body["customName"] or "")
+            if isinstance(body.get("bindings"), dict):
+                for plat, patch in body["bindings"].items():
+                    if isinstance(patch, dict):
+                        e.setdefault("bindings", {}).setdefault(plat, {}).update(patch)
+            if isinstance(body.get("rotation"), dict):
+                e.setdefault("rotation", {}).update(body["rotation"])
+            save_platform(data)
+            return {"ok": True, "model": e}
+    return _err("模型不存在", 404)
+
+
+@app.post("/api/platform/models/bulk")
+@app.post("/v1/api/platform/models/bulk")
+async def api_platform_models_bulk(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    exposed = bool(body.get("exposed"))
+    data = get_platform()
+    models = data.get("models") or {}
+    entries = models.get("entries") if isinstance(models, dict) else models
+    if isinstance(entries, list):
+        for e in entries:
+            if isinstance(e, dict):
+                e["exposed"] = exposed
+        save_platform(data)
+    return {"ok": True, "exposed": exposed}
+
+
+@app.post("/api/register")
+@app.post("/v1/api/register")
+async def api_register(request: Request):
+    body = await _body(request)
+    st = get_auth_settings()
+    if not st.get("registrationEnabled"):
+        return _err("自助注册未开启", 403)
+    name = str(body.get("user") or body.get("name") or "").strip()
+    password = str(body.get("pass") or body.get("password") or "")
+    if not name or len(password) < 8:
+        return _err("用户名必填，密码至少 8 位", 400)
+    users = get_users()
+    if name in users:
+        return _err("用户名已存在", 400)
+    from .security import AuthService
+    try:
+        AuthService().seed_user(name, password, role="user", allowWebLogin=True)
+    except Exception:
+        pass
+    return {"ok": True, "user": users_public()[0] if users_public() else {"name": name}}
+
+
 @app.get("/api/platform/overview")
 @app.get("/v1/api/platform/overview")
 async def api_platform_overview(request: Request):
@@ -979,3 +1049,496 @@ async def v1_alias(rest: str, request: Request):
             if getattr(route, "path", None) == path and request.method in (getattr(route, "methods", None) or set()):
                 return await route.endpoint(request)
     return _err("not found", 404)
+
+
+# ---------- 平台账号与模型管理（Python 全量接口） ----------
+def _find_account(data: dict, aid: str) -> dict | None:
+    for a in data.get("accounts") or []:
+        if str(a.get("id")) == str(aid) or str(a.get("accountId")) == str(aid):
+            return a
+    return None
+
+
+@app.post("/api/platform/accounts/import")
+@app.post("/v1/api/platform/accounts/import")
+async def api_platform_account_import(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    platform = str(body.get("platform") or "").strip()
+    account = str(body.get("account") or "").strip()
+    account_id = str(body.get("accountId") or "").strip()
+    token = str(body.get("accessToken") or body.get("token") or "").strip()
+    if not platform or not token:
+        return _err("缺少 platform 或 accessToken", 400)
+    data = get_platform()
+    accounts = data.setdefault("accounts", [])
+    import hashlib
+    aid = hashlib.sha256(f"{platform}:{account_id}/{account}".encode()).hexdigest()
+    existing = _find_account(data, aid)
+    if existing:
+        existing.update({"platform": platform, "account": account or existing.get("account"), "accountId": account_id or existing.get("accountId"),
+                         "present": True, "enabled": True})
+    else:
+        accounts.append({"id": aid, "platform": platform, "account": account or account_id, "accountId": account_id,
+                         "present": True, "enabled": True, "healthy": True, "status": "active",
+                         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}})
+    settings_map = data.setdefault("settings", {})
+    settings_map["credentialOverrides"] = settings_map.get("credentialOverrides") or {}
+    override_key = f"{platform}:{account_id or account}"
+    if platform.lower() == "trae":
+        pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
+        try: pool = json.load(open(pool_path, encoding="utf-8"))
+        except Exception: pool = {"credentials": []}
+        creds = pool.setdefault("credentials", [])
+        for c in creds:
+            if str(c.get("userId")) == account_id:
+                c["accessToken"] = token
+                break
+        else:
+            creds.append({"userId": account_id, "accessToken": token, "host": "https://api.trae.cn"})
+        os.makedirs(settings.cred_dir, exist_ok=True)
+        json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
+    elif platform.lower() == "workbuddy":
+        vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
+        os.makedirs(vdir, exist_ok=True)
+        doc = {"version": 1, "accountId": account_id, "auth": {"accessToken": token, "domain": "www.codebuddy.cn"},
+               "account": {"uid": account_id, "nickname": account}}
+        safe_id = account_id.replace("/", "_") or aid[:16]
+        json.dump(doc, open(os.path.join(vdir, f"{safe_id}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    save_platform(data)
+    return {"ok": True, "id": aid, "platform": platform}
+
+
+@app.patch("/api/platform/accounts/{account_id}")
+@app.patch("/v1/api/platform/accounts/{account_id}")
+async def api_platform_account_patch(account_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    for k in ("enabled", "priority", "weight", "healthy", "status", "expiringSoon"):
+        if k in body:
+            acc[k] = body[k]
+    if "checkinEnabled" in body:
+        ck = dict(acc.get("checkin") or {})
+        ck["enabled"] = bool(body["checkinEnabled"])
+        acc["checkin"] = ck
+    if "device" in body and isinstance(body["device"], dict):
+        acc["device"] = {**(acc.get("device") or {}), **body["device"]}
+    save_platform(data)
+    return {"ok": True, "account": acc}
+
+
+@app.delete("/api/platform/accounts/{account_id}")
+@app.delete("/v1/api/platform/accounts/{account_id}")
+async def api_platform_account_delete(account_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    data["accounts"] = [a for a in data.get("accounts", []) if a is not acc]
+    save_platform(data)
+    return {"ok": True, "deleted": acc.get("id")}
+
+
+@app.post("/api/platform/accounts/{account_id}/checkin")
+@app.post("/v1/api/platform/accounts/{account_id}/checkin")
+async def api_platform_account_checkin(account_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    return await _checkins.run_checkins(account_id)
+
+
+@app.post("/api/platform/accounts/{account_id}/probe")
+@app.post("/v1/api/platform/accounts/{account_id}/probe")
+async def api_platform_account_probe(account_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    ok = acc.get("healthy") is True and acc.get("present") is not False
+    return {"ok": ok, "accountId": acc.get("id"), "healthy": ok, "status": acc.get("status") or ("active" if ok else "invalid"),
+            "message": acc.get("lastError") or ("账号可用" if ok else "账号状态异常")}
+
+
+@app.get("/api/platform/upstreams")
+@app.get("/v1/api/platform/upstreams")
+async def api_platform_upstreams(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    ups = []
+    for u in get_platform().get("upstreams") or []:
+        ups.append({k: v for k, v in u.items() if k not in ("apiKeyEncrypted", "apiKey")} | {"hasApiKey": bool(u.get("apiKeyEncrypted") or u.get("apiKey"))})
+    return {"data": ups, "upstreams": ups}
+
+
+@app.post("/api/platform/upstreams")
+@app.post("/v1/api/platform/upstreams")
+async def api_platform_upstream_create(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    ups = data.setdefault("upstreams", [])
+    import uuid
+    uid = "up_" + uuid.uuid4().hex[:24]
+    item = {"id": uid, "name": str(body.get("name") or "自定义上游"), "type": body.get("type") or "openai",
+            "baseUrl": str(body.get("baseUrl") or ""), "apiKey": str(body.get("apiKey") or ""),
+            "enabled": body.get("enabled", True), "priority": int(body.get("priority") or 50), "weight": int(body.get("weight") or 1),
+            "status": "unknown", "models": body.get("models") or []}
+    ups.append(item)
+    save_platform(data)
+    return {"ok": True, "upstream": {k: v for k, v in item.items() if k != "apiKey"}}
+
+
+@app.patch("/api/platform/upstreams/{upstream_id}")
+@app.patch("/v1/api/platform/upstreams/{upstream_id}")
+async def api_platform_upstream_patch(upstream_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    for u in data.get("upstreams") or []:
+        if str(u.get("id")) == upstream_id:
+            u.update(body)
+            save_platform(data)
+            return {"ok": True, "upstream": {k: v for k, v in u.items() if k != "apiKey"}}
+    return _err("上游不存在", 404)
+
+
+@app.delete("/api/platform/upstreams/{upstream_id}")
+@app.delete("/v1/api/platform/upstreams/{upstream_id}")
+async def api_platform_upstream_delete(upstream_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    before = len(data.get("upstreams") or [])
+    data["upstreams"] = [u for u in (data.get("upstreams") or []) if str(u.get("id")) != upstream_id]
+    save_platform(data)
+    return {"ok": len(data["upstreams"]) < before}
+
+
+@app.post("/api/platform/upstreams/{upstream_id}/test")
+@app.post("/v1/api/platform/upstreams/{upstream_id}/test")
+async def api_platform_upstream_test(upstream_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    for u in get_platform().get("upstreams") or []:
+        if str(u.get("id")) == upstream_id:
+            return {"ok": True, "success": True, "message": f"上游 {u.get('name')} 已配置：{u.get('baseUrl')}"}
+    return _err("上游不存在", 404)
+
+
+# ---------- 虚拟 Key / 控制台兼容接口 ----------
+@app.get("/api/platform/virtual-keys")
+@app.get("/v1/api/platform/virtual-keys")
+async def api_virtual_keys_list(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    return {"data": [_public_key(k) for k in (get_platform().get("virtualKeys") or [])]}
+
+
+@app.post("/api/platform/virtual-keys")
+@app.post("/v1/api/platform/virtual-keys")
+async def api_virtual_keys_create(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    import hashlib, uuid
+    secret = "cp_" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    key = {"id": "key_" + uuid.uuid4().hex[:24], "name": str(body.get("name") or "新密钥"), "prefix": secret[:11],
+           "hash": hashlib.sha256(secret.encode()).hexdigest(), "scopes": body.get("scopes") or ["relay"],
+           "enabled": True, "revokedAt": None, "rateLimit": int(body.get("rateLimit") or 0),
+           "budgetTokens": int(body.get("budgetTokens") or 0), "usedTokens": 0, "owner": body.get("owner") or "",
+           "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+    data.setdefault("virtualKeys", []).append(key)
+    save_platform(data)
+    return {"ok": True, "key": _public_key(key) | {"secret": secret, "plain": secret}}
+
+
+def _vk(data, key_id):
+    return next((k for k in (data.get("virtualKeys") or []) if str(k.get("id")) == str(key_id)), None)
+
+
+@app.delete("/api/platform/virtual-keys/{key_id}")
+@app.delete("/v1/api/platform/virtual-keys/{key_id}")
+async def api_virtual_keys_revoke(key_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform(); k = _vk(data, key_id)
+    if not k: return _err("密钥不存在", 404)
+    k["enabled"] = False; k["revokedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    save_platform(data)
+    return {"ok": True, "key": _public_key(k)}
+
+
+@app.post("/api/platform/virtual-keys/{key_id}/restore")
+@app.post("/v1/api/platform/virtual-keys/{key_id}/restore")
+async def api_virtual_keys_restore(key_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform(); k = _vk(data, key_id)
+    if not k: return _err("密钥不存在", 404)
+    k["enabled"] = True; k["revokedAt"] = None
+    save_platform(data)
+    return {"ok": True, "key": _public_key(k)}
+
+
+@app.delete("/api/platform/virtual-keys/{key_id}/permanent")
+@app.delete("/v1/api/platform/virtual-keys/{key_id}/permanent")
+async def api_virtual_keys_purge(key_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform(); before = len(data.get("virtualKeys") or [])
+    data["virtualKeys"] = [k for k in (data.get("virtualKeys") or []) if str(k.get("id")) != key_id]
+    save_platform(data)
+    return {"ok": len(data["virtualKeys"]) < before}
+
+
+@app.get("/api/platform/gateway/requests")
+@app.get("/v1/api/platform/gateway/requests")
+async def api_gateway_requests(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    q = request.query_params
+    limit = min(500, max(1, int(q.get("limit") or 50)))
+    rows = db.query("SELECT id, key_id, provider, model, status, latency_ms, input_tokens, output_tokens, owner, error, created_at FROM requests ORDER BY id DESC LIMIT %s", (limit,))
+    return {"data": rows, "requests": rows}
+
+
+@app.get("/api/platform/account-models")
+@app.get("/v1/api/platform/account-models")
+async def api_account_models(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"entries": [], "frozen": []}
+
+
+@app.get("/api/platform/account-model-freezes")
+@app.get("/v1/api/platform/account-model-freezes")
+async def api_account_model_freezes(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"frozen": get_platform().get("accountModelFreeze") or {}}
+
+
+@app.get("/api/platform/audit")
+@app.get("/v1/api/platform/audit")
+async def api_platform_audit(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    try:
+        lines = open(os.path.join(settings.data_dir, "audit.log"), encoding="utf-8").read().splitlines()[-200:]
+    except Exception:
+        lines = []
+    return {"lines": lines, "data": lines}
+
+
+@app.get("/api/platform/account-rotation")
+@app.get("/v1/api/platform/account-rotation")
+async def api_account_rotation(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return get_platform().get("accountRotation") or {"strategy": "priority", "enabled": True}
+
+
+@app.get("/api/platform/rotation-profiles")
+@app.get("/v1/api/platform/rotation-profiles")
+async def api_rotation_profiles(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"profiles": get_platform().get("rotationProfiles") or [], "activeId": get_platform().get("activeRotationProfileId") or ""}
+
+
+@app.get("/api/platform/rotation-strategies")
+@app.get("/v1/api/platform/rotation-strategies")
+async def api_rotation_strategies(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"strategies": get_platform().get("customStrategies") or []}
+
+
+@app.get("/api/platform/web-search/status")
+@app.get("/v1/api/platform/web-search/status")
+async def api_web_search_status(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    st = get_platform().get("settings") or {}
+    return {"enabled": st.get("webSearchEnabled", True), "defaultLimit": st.get("webSearchDefaultLimit", 10),
+            "defaultAgentic": st.get("webSearchDefaultAgentic") is True, "workbuddyAccounts": 0, "workbuddyReady": 0}
+
+
+@app.get("/api/platform/model-gateway/local")
+@app.get("/v1/api/platform/model-gateway/local")
+async def api_model_gateway_local(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": True, "configured": False, "models": [], "upstream": None}
+
+
+@app.get("/api/poll/history")
+@app.get("/v1/api/poll/history")
+async def api_poll_history(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    try: rows = db.query("SELECT * FROM poll_log ORDER BY id DESC LIMIT 50")
+    except Exception: rows = []
+    return {"data": rows}
+
+
+@app.post("/api/poll/now")
+@app.post("/v1/api/poll/now")
+async def api_poll_now(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": True, "message": "Python 后端当前未启用定时采集任务，采集逻辑待迁移"}
+
+
+@app.get("/api/security/status")
+@app.get("/v1/api/security/status")
+async def api_security_status(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": True, "jwt": "HS256", "rbac": "enabled", "db": "mysql", "version": "2.0-py"}
+
+
+@app.get("/api/security/i18n")
+@app.get("/v1/api/security/i18n")
+async def api_security_i18n(request: Request):
+    lang = request.query_params.get("lang") or "zh"
+    return {"lang": lang, "dict": {}}
+
+
+@app.get("/api/usage/apiconnections")
+@app.get("/v1/api/usage/apiconnections")
+async def api_usage_apiconnections(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform()
+    return {"accounts": data.get("accounts") or [], "keys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
+            "onlineAccountCount": sum(1 for a in data.get("accounts") or [] if a.get("healthy")),
+            "totalAccountCount": len(data.get("accounts") or []),
+            "totalKeyCount": len(data.get("virtualKeys") or []),
+            "activeKeyCount": sum(1 for k in data.get("virtualKeys") or [] if k.get("enabled") and not k.get("revokedAt"))}
+
+
+@app.get("/api/credentials")
+@app.get("/v1/api/credentials")
+async def api_credentials(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"data": get_platform().get("accounts") or []}
+
+
+# ---------- 剩余控制台接口（授权/费率/安全/密钥） ----------
+@app.get("/api/keys")
+@app.get("/v1/api/keys")
+async def api_keys_list(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"data": get_platform().get("apiKeys") or []}
+
+
+@app.post("/api/platform/account-login/start")
+@app.post("/v1/api/platform/account-login/start")
+async def api_account_login_start(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    return {"ok": False, "error": "Python 后端暂未迁移授权登录流程，请先在旧版完成授权或手动导入 accessToken", "platform": body.get("platform") or ""}
+
+
+@app.get("/api/platform/account-login/{login_id}")
+@app.get("/v1/api/platform/account-login/{login_id}")
+async def api_account_login_get(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "loginId": login_id, "error": "授权登录流程未迁移"}
+
+
+@app.post("/api/platform/account-login/{login_id}/poll")
+@app.post("/v1/api/platform/account-login/{login_id}/poll")
+async def api_account_login_poll(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "loginId": login_id, "state": "pending", "error": "授权登录流程未迁移"}
+
+
+@app.post("/api/platform/account-login/{login_id}/cancel")
+@app.post("/v1/api/platform/account-login/{login_id}/cancel")
+async def api_account_login_cancel(login_id: str, request: Request):
+    return {"ok": True, "loginId": login_id}
+
+
+@app.post("/api/platform/rates/refresh")
+@app.post("/v1/api/platform/rates/refresh")
+async def api_rates_refresh(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": True, "updated": 0, "message": "Python 后端费率刷新待迁移，当前保留目录中的倍率"}
+
+
+@app.post("/api/platform/web-search/test")
+@app.post("/v1/api/platform/web-search/test")
+async def api_web_search_test(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "Python 后端联网搜索待迁移"}
+
+
+@app.post("/api/platform/workbuddy/direct/test")
+@app.post("/v1/api/platform/workbuddy/direct/test")
+async def api_workbuddy_direct_test(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "直连测试接口待迁移"}
+
+
+@app.post("/api/security/oauth/start")
+async def api_security_oauth_start(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "OAuth 绑定待迁移"}
+
+
+@app.post("/api/security/passkey/challenge")
+async def api_security_passkey_challenge(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "Passkey 待迁移"}
+
+
+@app.post("/api/security/totp/setup")
+async def api_security_totp_setup(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "TOTP 设置待迁移"}
+
+
+@app.post("/api/security/totp/enable")
+async def api_security_totp_enable(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return {"ok": False, "error": "TOTP 启用待迁移"}

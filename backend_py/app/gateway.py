@@ -10,6 +10,17 @@ from .config import settings
 from .platform_state import find_virtual_key, get_platform
 from . import workbuddy_direct, trae_direct
 
+_ACCOUNT_COOLDOWN: dict[str, float] = {}
+
+
+def _cooling(acc_id: str) -> bool:
+    return _ACCOUNT_COOLDOWN.get(str(acc_id), 0) > time.time()
+
+
+def _mark_cooldown(acc_id: str, seconds: float) -> None:
+    _ACCOUNT_COOLDOWN[str(acc_id)] = time.time() + seconds
+
+
 class RelayError(Exception):
     def __init__(self, status: int, message: str, code: str = "relay_error"):
         super().__init__(message)
@@ -201,7 +212,7 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
     data = get_platform()
     accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "workbuddy"
                 and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
+    accounts.sort(key=lambda a: (1 if _cooling(a.get("id") or a.get("accountId")) else 0, 0 if a.get("healthy") else 1, a.get("priority") or 100))
     salt = workbuddy_direct.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
     if not salt:
         raise RelayError(503, "WorkBuddy 设备盐缺失", "wb_salt_missing")
@@ -264,7 +275,9 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
             return result
         except Exception as e:
-            last_err = str(e)[:300]
+            msg = str(e)
+            last_err = msg[:300]
+            _mark_cooldown(acc.get("id") or acc.get("accountId"), 300 if ("429" in msg or "401" in msg or "403" in msg) else 60)
             continue
     raise RelayError(502, f"WorkBuddy 直连失败：{last_err}", "upstream_error")
 
@@ -273,7 +286,7 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
     data = get_platform()
     accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "trae"
                 and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
+    accounts.sort(key=lambda a: (1 if _cooling(a.get("id") or a.get("accountId")) else 0, 0 if a.get("healthy") else 1, a.get("priority") or 100))
     creds = {str(c.get("userId")): c for c in trae_direct.read_credentials(settings.cred_dir)}
     model_id = entry.get("upstreamModel") or model
     last_err = "没有可用的 Trae 账号"
@@ -312,6 +325,8 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
             log_request(vkey.get("id"), "trae", model, 200, int((time.monotonic()-started)*1000), prompt_tokens, completion_tokens, path, owner=vkey.get("owner"))
             return result
         except Exception as e:
-            last_err = str(e)[:300]
+            msg = str(e)
+            last_err = msg[:300]
+            _mark_cooldown(acc.get("id") or acc.get("accountId"), 120 if ("429" in msg or "401" in msg or "403" in msg) else 30)
             continue
     raise RelayError(502, f"Trae 直连失败：{last_err}", "upstream_error")

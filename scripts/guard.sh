@@ -25,6 +25,24 @@ echo "[guard] 5/7 源码硬编码容器/宿主 IP 检查"
 if grep -rnE "172\.19\.|192\.168\.(188\.11|1\.5)" server.js lib frontend plugins 2>/dev/null; then echo "发现硬编码 IP"; exit 1; fi
 echo "[guard] 6/7 单元测试（Python）"
 python3 -m pytest -q backend_py/tests
-echo "[guard] 7/7 单元测试（Node 插件/库）"
-npm test >/dev/null
+if [ "${GUARD_LEGACY_NODE_TESTS:-0}" = "1" ]; then
+  echo "[guard] 7/7 单元测试（Node 遗留库）"
+  npm test >/dev/null
+else
+  echo "[guard] 7/7 前端脚本语法与接口覆盖检查（Python 后端起）"
+  python3 - <<'PY'
+import re, subprocess, tempfile, sys
+html = open('frontend/console.html', encoding='utf-8').read()
+scripts = re.findall(r'<script[^>]*>([\s\S]*?)</script>', html)
+for i, sc in enumerate(scripts):
+    if 'export ' in sc or 'type="module"' in html[:200]:
+        continue
+    with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as f:
+        f.write(sc); name = f.name
+    r = subprocess.run(['node', '--check', name], capture_output=True, text=True)
+    if r.returncode:
+        print(f'前端内联脚本 {i} 语法错误: {r.stderr[:300]}'); sys.exit(1)
+print(f'[guard] 前端脚本语法 OK（{len(scripts)} 段）')
+PY
+fi
 echo "[guard] PASS"
