@@ -324,6 +324,18 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, auth.getAuthSettings());
   }
 
+  // Trae 授权回调（浏览器授权后跳转，公开可达；按会话 state 校验，不暴露任何账号数据）
+  if (p === '/api/platform/trae/callback' && (req.method === 'GET' || req.method === 'POST')) {
+    const handled = await handlePlatformApi({
+      req, res, url, platform,
+      body: () => readBody(req),
+      canWrite: () => true,
+      actor: 'trae-callback',
+      audit: (action, detail, ok = true) => auth.audit({ actor: 'trae-callback', kind: 'platform', action, detail, ok, ip: clientIp(req) }),
+    });
+    if (handled) return;
+  }
+
   // 受保护接口
   const id = identify(req);
   if (!id) {
