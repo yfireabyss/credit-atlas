@@ -249,9 +249,12 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
     status = 200
     err = None
     streaming = bool(body.get("stream"))
+    provider_logged = False
     try:
         provider = provider_hub.get(platform)
         if provider and provider.get("stream_attempt") and provider.get("complete_attempt") and body.get("messages") is not None:
+            # 通用引擎内部已按最终结果记一条请求日志，这里不再重复记
+            provider_logged = True
             return await _relay_provider(request, vkey, entry, model, body, path, started, provider)
         if provider and provider.get("relay") and body.get("messages") is not None:
             return await provider["relay"](request, vkey, entry, model, body, path, started)
@@ -291,9 +294,10 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
             log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000),
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
             return j
-    except RelayError:
-        log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000),
-                    0, 0, path=path, error=err, owner=vkey.get("owner"))
+    except RelayError as exc:
+        if not provider_logged:
+            log_request(vkey.get("id"), platform, model, exc.status, int((time.monotonic()-started)*1000),
+                        path=path, error=(err or exc.message), owner=vkey.get("owner"))
         raise
 
 
