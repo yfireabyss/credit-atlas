@@ -300,17 +300,22 @@ def log_request(key_id, provider, model, status, latency_ms, input_tokens=0, out
         # 队列满/线程异常时不阻塞调用方（日志可丢，不影响转发）
         pass
 
-async def relay_chat(request: Request, path: str) -> Any:
-    """OpenAI 兼容聊天转发：虚拟 Key 鉴权 → 解析模型绑定 → 平台直连/上游转发 → 记录请求。"""
+async def relay_chat(request: Request, path: str, body: dict | None = None) -> Any:
+    """OpenAI 兼容聊天转发：虚拟 Key 鉴权 → 解析模型绑定 → 平台直连/上游转发 → 记录请求。
+
+    body 不为 None 时直接使用调用方给的 OpenAI 形状请求体（协议转换层 /v1/messages、
+    /v1/responses 复用同一套路由、轮换与日志）。
+    """
     auth = request.headers.get("authorization", "") or request.headers.get("x-api-key", "")
     key = auth[7:].strip() if auth.lower().startswith("bearer ") else auth.strip()
     vkey = verify_virtual_key(key)
     if not vkey:
         raise RelayError(401, "虚拟 Key 无效或已冻结", "invalid_api_key")
-    try:
-        body = await request.json()
-    except Exception:
-        raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    if body is None:
+        try:
+            body = await request.json()
+        except Exception:
+            raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
     model = str(body.get("model") or "").strip()
     if not model:
         raise RelayError(400, "缺少 model 字段", "missing_model")

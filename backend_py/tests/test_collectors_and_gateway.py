@@ -65,3 +65,41 @@ def test_local_gateway_config_and_discovery(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     res = asyncio.run(api._discover_local_gateway_models())
     assert res["ok"] is True and res["models"] == ["m1", "m2"]
+
+
+def test_run_poll_once_writes_balances_before_usage(monkeypatch):
+    """MiniMax 余额差分依赖本轮 balances 已入库：必须先写 balances 再调 collect_usage。"""
+    order = []
+    seen = {"usage_saw_rows": None}
+
+    class FakeDB:
+        def executemany(self, sql, rows):
+            if "balances" in sql:
+                order.append("write_balances")
+        def execute(self, sql, args=None):
+            if "poll_log" in sql:
+                order.append("poll_log")
+                seen["poll_args"] = args
+            return 1
+
+    monkeypatch.setattr(collectors, "db", FakeDB())
+
+    async def collect_balances():
+        order.append("collect_balances")
+        return {"balances": [{"platform": "MiniMax", "account": "a", "accountId": "u", "balance": 9,
+                              "nearestExpiryMs": None, "status": "ok"}], "expireLots": [], "grantedLots": [], "errors": []}
+
+    async def collect_usage(days=30):
+        order.append("collect_usage")
+        return {"rows": [{"platform": "MiniMax", "account": "a", "ts": 1, "date": "2026-12-29",
+                          "hour": 1, "credit": 1.0}], "errors": []}
+
+    provider_hub.register("minimax", {"platform": "MiniMax", "collect_usage": collect_usage,
+                                       "collect_balances": collect_balances})
+    try:
+        res = asyncio.run(collectors.run_poll_once())
+        assert order.index("write_balances") < order.index("collect_usage")
+        assert res["counts"]["minimax"] == 1
+        assert seen["poll_args"][5] == 1   # poll_log.mm_rows 真正取 counts['minimax']，不再写死 0
+    finally:
+        provider_hub._HOOKS.pop("minimax", None)

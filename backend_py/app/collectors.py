@@ -155,12 +155,8 @@ async def run_poll_once() -> dict:
             fn = hook.get("collect_balances")
             if callable(fn):
                 bal_jobs.append((pid, _call("collect_balances", fn)))
-        if usage_jobs:
-            for pid, res in zip([p for p, _ in usage_jobs], await asyncio.gather(*[f for _, f in usage_jobs], return_exceptions=False)):
-                if isinstance(res, dict):
-                    rows.extend(res.get("rows") or [])
-                    errors.extend(res.get("errors") or [])
-                    counts[pid] = counts.get(pid, 0) + len(res.get("rows") or [])
+        # 先采集并写入本轮余额/额度包，再采 usage：有些供应商插件（如 MiniMax）的
+        # collect_usage 用「上一轮余额 → 本轮余额」差分推导消耗，必须读到刚写入的快照。
         if bal_jobs:
             for pid, res in zip([p for p, _ in bal_jobs], await asyncio.gather(*[f for _, f in bal_jobs], return_exceptions=False)):
                 if isinstance(res, dict):
@@ -168,11 +164,17 @@ async def run_poll_once() -> dict:
                     lots.extend(res.get("expireLots") or [])
                     granted.extend(res.get("grantedLots") or [])
                     errors.extend(res.get("errors") or [])
-        written = _write_rows(rows, started_iso)
         _write_balances(balances, started_iso)
         active_platforms = sorted({str(b.get("platform") or "") for b in balances if b.get("platform")})
         _sync_expire_lots(lots, active_platforms, started_iso)
         _write_granted_lots(granted, started_iso)
+        if usage_jobs:
+            for pid, res in zip([p for p, _ in usage_jobs], await asyncio.gather(*[f for _, f in usage_jobs], return_exceptions=False)):
+                if isinstance(res, dict):
+                    rows.extend(res.get("rows") or [])
+                    errors.extend(res.get("errors") or [])
+                    counts[pid] = counts.get(pid, 0) + len(res.get("rows") or [])
+        written = _write_rows(rows, started_iso)
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         finished_iso = _now_iso()
         try:
@@ -180,7 +182,7 @@ async def run_poll_once() -> dict:
                 "INSERT INTO poll_log (started_at,finished_at,elapsed_ms,trae_rows,wb_rows,mm_rows,balance_rows) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s)",
                 (started_iso, finished_iso, elapsed_ms, int(counts.get("trae", 0)), int(counts.get("workbuddy", 0)),
-                 0, len(balances)),
+                 int(counts.get("minimax", 0)), len(balances)),
             )
         except Exception:
             pass

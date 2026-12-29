@@ -51,6 +51,8 @@ services:
       CRED_DIR: /app/data/credentials
       # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
       TOKEN_DIR: /app/data/tokens
+      # 音频上游（TTS/ASR）：comfyfleet serv 队列。无此地址时 /v1/audio/* 返回 503 audio_not_configured
+      COMFYFLEET_URL: ${COMFYFLEET_URL:-}
       # 可选：如仍想用 DSH 聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
       # DSH_MODEL_GATEWAY_URL: ${DSH_MODEL_GATEWAY_URL:-http://172.19.0.1:18326}
       # DSH_MODEL_GATEWAY_KEY_FILE: ${DSH_MODEL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
@@ -62,6 +64,10 @@ services:
       PGID: ${PGID:-0}
     depends_on:
       - credit-pool-service-mysql
+    # 接入 credit-mcp_default 网络才能访问宿主 18327 的 comfyfleet 音频队列（172.19.0.1）
+    networks:
+      - default
+      - credit-mcp_default
     volumes:
       - ./data:/app/data
       - ./release-src:/app/release-src:ro
@@ -103,3 +109,7 @@ services:
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-allowed-packet=512M
     volumes:
       - /home/fireabyss/credit-mcp/mysql-data:/var/lib/mysql
+
+networks:
+  credit-mcp_default:
+    external: true

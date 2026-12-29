@@ -1636,9 +1636,200 @@ async def relay_models(request: Request):
 @app.post("/audio/transcriptions")
 @app.post("/v1/audio/transcriptions")
 async def relay_dispatch(request: Request):
-    if request.url.path.endswith("/search") or request.url.path.endswith("/web_search"):
+    path = request.url.path
+    if path.endswith("/search") or path.endswith("/web_search"):
         return await _relay_search(request)
-    return await relay_chat(request, request.url.path)
+    if path.endswith("/messages"):
+        return await _relay_anthropic_messages(request)
+    if path.endswith("/messages/count_tokens"):
+        return await _relay_anthropic_count_tokens(request)
+    if path.endswith("/responses"):
+        return await _relay_responses(request)
+    if path.endswith("/audio/speech"):
+        return await _relay_audio_speech(request)
+    if path.endswith("/audio/transcriptions"):
+        return await _relay_audio_transcriptions(request)
+    return await relay_chat(request, path)
+
+
+def _relay_vkey(request: Request) -> dict:
+    auth = request.headers.get("authorization", "") or request.headers.get("x-api-key", "")
+    key = auth[7:].strip() if auth.lower().startswith("bearer ") else auth.strip()
+    vkey = find_virtual_key(key)
+    if not vkey:
+        raise RelayError(401, "虚拟 Key 无效或已冻结", "invalid_api_key")
+    return vkey
+
+
+async def _relay_anthropic_messages(request: Request) -> Any:
+    """Anthropic Messages API：请求转 OpenAI 形状后复用 gateway 的路由/轮换，响应再转回 Anthropic。
+
+    错误响应按 Anthropic 形状 {"type":"error","error":{...}} 返回。
+    """
+    from . import protocols as _protocols
+    try:
+        raw = await request.json()
+    except Exception:
+        raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    if not isinstance(raw, dict) or not str(raw.get("model") or "").strip():
+        raise RelayError(400, "缺少 model 字段", "missing_model")
+    chat_body = _protocols.anthropic_to_openai_request(raw)
+    stream = bool(raw.get("stream")) and not raw.get("_no_stream")
+    chat_body["stream"] = stream
+    try:
+        resp = await relay_chat(request, request.url.path, body=chat_body)
+    except RelayError as exc:
+        out = _json(_protocols.anthropic_error(exc.status, exc.message), exc.status)
+        return _set_cors(out, request)
+    if stream and isinstance(resp, StreamingResponse):
+        model = str(chat_body.get("model") or "")
+        orig_iter = resp.body_iterator
+
+        async def gen():
+            writer = _protocols.AnthropicStreamWriter(model)
+            buf = b""
+            try:
+                async for chunk in orig_iter:
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode("utf-8")
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        text = line.decode("utf-8", "replace").strip()
+                        if not text.startswith("data:"):
+                            continue
+                        payload = text[5:].strip()
+                        if not payload or payload == "[DONE]":
+                            continue
+                        try:
+                            j = json.loads(payload)
+                        except Exception:
+                            continue
+                        writer.push_chunk(j)
+            except Exception:
+                pass
+            yield writer.finish()
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"cache-control": "no-cache, no-transform",
+                                          "connection": "keep-alive", "x-accel-buffering": "no"})
+    if isinstance(resp, StreamingResponse):
+        return resp
+    msg = _protocols.openai_to_anthropic_message(resp if isinstance(resp, dict) else {}, chat_body.get("model"))
+    return _json(msg)
+
+
+async def _relay_anthropic_count_tokens(request: Request) -> Any:
+    """Anthropic count_tokens：优先插件 count_tokens 钩子（官方接口），否则本地估算。"""
+    from . import protocols as _protocols
+    _relay_vkey(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    model = str(body.get("model") or "").strip()
+    entry = _load_catalog().get(model) if model else None
+    if entry:
+        platform = str(entry.get("platform") or "").lower()
+        hook = provider_hub.get(platform) or {}
+        fn = hook.get("count_tokens")
+        if callable(fn):
+            try:
+                r = fn(body, entry)
+                if hasattr(r, "__await__"):
+                    r = await r
+                if isinstance(r, dict) and r.get("input_tokens") is not None:
+                    return {"input_tokens": int(r["input_tokens"])}
+            except Exception:
+                pass
+    return {"input_tokens": _protocols.estimate_anthropic_tokens(body)}
+
+
+async def _relay_responses(request: Request) -> Any:
+    """OpenAI Responses API：请求转 Chat 后复用 gateway，响应转回 Responses 对象。"""
+    from . import protocols as _protocols
+    try:
+        raw = await request.json()
+    except Exception:
+        raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    if not isinstance(raw, dict) or not str(raw.get("model") or "").strip():
+        raise RelayError(400, "缺少 model 字段", "missing_model")
+    want_stream = bool(raw.get("stream"))
+    chat_body = _protocols.responses_request_to_chat(raw)
+    try:
+        resp = await relay_chat(request, request.url.path, body=chat_body)
+    except RelayError as exc:
+        raise
+    if isinstance(resp, StreamingResponse):
+        return resp
+    out = _protocols.chat_completion_to_responses(resp if isinstance(resp, dict) else {}, raw.get("model"))
+    if want_stream:
+        return StreamingResponse(iter([_protocols.responses_sse_events(out).encode("utf-8")]),
+                                 media_type="text/event-stream",
+                                 headers={"cache-control": "no-cache, no-transform",
+                                          "connection": "keep-alive", "x-accel-buffering": "no"})
+    return _json(out)
+
+
+async def _relay_audio_speech(request: Request) -> Any:
+    """OpenAI /v1/audio/speech：经 comfyfleet 调度 TTS（默认夏一可声纹），返回音频字节。"""
+    from . import audio as _audio
+    _relay_vkey(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    text = str(body.get("input") or body.get("text") or "").strip()
+    if not text:
+        raise RelayError(400, "缺少 input 文本", "invalid_request")
+    try:
+        res = await _audio.synthesize_speech(text, body.get("voice"), body.get("speed", body.get("duration_factor")))
+    except _audio.AudioError as exc:
+        raise RelayError(exc.status, exc.message, exc.code)
+    return Response(content=res["audio"], media_type=res.get("content_type") or "audio/wav",
+                    headers={"content-disposition": f'inline; filename={res.get("filename") or "speech.wav"}'})
+
+
+async def _relay_audio_transcriptions(request: Request) -> Any:
+    """OpenAI /v1/audio/transcriptions：multipart 或 JSON(base64) 音频 → ASR 文本。"""
+    from . import audio as _audio
+    _relay_vkey(request)
+    ctype = str(request.headers.get("content-type") or "")
+    audio_bytes = b""
+    filename = "audio.wav"
+    language = "zh"
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        f = form.get("file") or form.get("audio")
+        if f is None:
+            raise RelayError(400, "缺少 file 字段", "invalid_request")
+        try:
+            audio_bytes = await f.read()
+        except Exception:
+            audio_bytes = getattr(f, "file", None).read() if hasattr(f, "file") else b""
+        filename = str(getattr(f, "filename", None) or "audio.wav")
+        language = str(form.get("language") or "zh")
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+        b64 = body.get("audio_base64") or body.get("audio") or ""
+        import base64 as _b64
+        try:
+            audio_bytes = _b64.b64decode(b64) if b64 else b""
+        except Exception:
+            audio_bytes = b""
+        filename = str(body.get("filename") or "audio.wav")
+        language = str(body.get("language") or "zh")
+    if not audio_bytes:
+        raise RelayError(400, "缺少音频数据", "invalid_request")
+    try:
+        res = await _audio.transcribe_audio(audio_bytes, filename, language)
+    except _audio.AudioError as exc:
+        raise RelayError(exc.status, exc.message, exc.code)
+    return _json({"text": res.get("text") or "", "task_no": res.get("task_no")})
+
+
 
 
 async def _relay_search(request: Request) -> Any:
@@ -1739,6 +1930,13 @@ async def api_platform_account_import(request: Request):
             return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
         if isinstance(res, dict) and res.get("ok") is False:
             return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
+    # 新账号没有设备身份时按核心口径派生一份（派生/自定义），后续可经 /device 修改
+    try:
+        target_acc = _find_account(data, aid)
+        if target_acc is not None and not target_acc.get("device"):
+            _apply_device(target_acc, data)
+    except Exception:
+        pass
     save_platform(data)
     # 导入成功后立即探测一次，新账号不会停在「健康 + 尚未检测」的假状态
     try:
@@ -1779,6 +1977,158 @@ async def api_platform_account_patch(account_id: str, request: Request):
         acc["device"] = {**(acc.get("device") or {}), **body["device"]}
     save_platform(data)
     return {"ok": True, "account": acc}
+
+
+# ---------- 设备身份（派生 / 自定义，核心持有；前端「凭证与设备」页调用） ----------
+def _device_salt(data: dict) -> str:
+    """平台设备盐（platform.json 的 deviceSalt）；缺失时生成并落盘。"""
+    salt = str(data.get("deviceSalt") or "")
+    if len(salt) != 64 or any(c not in "0123456789abcdef" for c in salt):
+        import secrets as _secrets
+        salt = _secrets.token_hex(32)
+        data["deviceSalt"] = salt
+    return salt
+
+
+def _expand_hmac(salt: str, identity: str, kind: str, length: int, seed: str = "") -> str:
+    import hashlib as _hashlib
+    out = ""
+    counter = 0
+    while len(out) < length:
+        out += _hashlib.sha256(f"{salt}\0{identity}\0{kind}\0{seed}\0{counter}".encode()).hexdigest()
+        counter += 1
+    return out[:length]
+
+
+def _numeric_device_id(seed: str) -> str:
+    """Trae 签到设备号：官方客户端的 15 位数字形状，按账号稳定隔离。"""
+    import hashlib as _hashlib
+    h = _hashlib.sha256(seed.encode()).digest()
+    value = int.from_bytes(h[:8], "big")
+    return str(10 ** 15 + value % (9 * 10 ** 15))
+
+
+def _derive_device_identity(platform: str, account_id: str, salt: str, overrides: dict | None = None) -> dict:
+    ov = overrides or {}
+    long_identity = str(platform).lower() == "trae"
+    machine_len = int(ov.get("machineLength") or (64 if long_identity else 36))
+    session_len = int(ov.get("sessionLength") or (64 if long_identity else 36))
+    identity = f"{platform}:{account_id}"
+    seed = str(ov.get("sessionSeed") or "")
+    return {
+        "machineId": _expand_hmac(salt, identity, "machine", machine_len),
+        "sessionId": _expand_hmac(salt, identity,
+                                  "rotating-session" if ov.get("sessionMode") == "rotate" else "session",
+                                  session_len, seed),
+    }
+
+
+def _apply_device(acc: dict, data: dict) -> None:
+    """按旧版 Node 同口径为新账号补齐 device 身份（无 device 字段时只补一次，已有则原样保留）。"""
+    cfg = dict(acc.get("device") or {})
+    if cfg.get("machineId") and cfg.get("sessionId"):
+        acc["device"] = cfg
+        return
+    salt = _device_salt(data)
+    derived = _derive_device_identity(str(acc.get("platform") or ""), str(acc.get("accountId") or acc.get("id") or ""),
+                                      salt, cfg)
+    if str(acc.get("platform") or "").lower() == "trae":
+        derived["sessionId"] = _numeric_device_id(
+            f"trae-checkin\0{derived['machineId']}\0{acc.get('accountId') or ''}\0{cfg.get('sessionSeed') or ''}")
+    identity = {
+        "machineId": cfg.get("sourceMachineId") or cfg.get("customMachineId") or derived["machineId"],
+        "sessionId": cfg.get("sourceSessionId") or cfg.get("customSessionId") or derived["sessionId"],
+    }
+    acc["device"] = {**cfg, **identity, "mode": cfg.get("mode") or "derived",
+                     "sessionMode": cfg.get("sessionMode") or "stable",
+                     "sessionSeed": cfg.get("sessionSeed") or "",
+                     "generation": int(cfg.get("generation") or 0)}
+
+
+@app.post("/api/platform/accounts/{account_id}/device")
+@app.post("/v1/api/platform/accounts/{account_id}/device")
+async def api_platform_account_device(account_id: str, request: Request):
+    """设置账号的设备身份：mode=derived（派生）或 custom（自定义 machineId/sessionId）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    mode = str(body.get("mode") or "derived").strip().lower()
+    if mode not in ("derived", "custom"):
+        return _err("mode 仅支持 derived / custom", 400)
+    dev = dict(acc.get("device") or {})
+    dev["mode"] = mode
+    if mode == "custom":
+        machine_id = str(body.get("machineId") or "").strip().lower()
+        session_id = str(body.get("sessionId") or "").strip().lower()
+        if not machine_id or not session_id:
+            return _err("自定义模式必须填写 machineId 与 sessionId", 400)
+        if not re.fullmatch(r"[0-9a-f]{1,128}", machine_id) or not re.fullmatch(r"[0-9a-f]{1,128}", session_id):
+            return _err("machineId / sessionId 必须是 1-128 位十六进制字符串", 400)
+        dev["customMachineId"] = machine_id
+        dev["customSessionId"] = session_id
+        dev["machineId"] = machine_id
+        dev["sessionId"] = session_id
+    else:
+        dev.pop("customMachineId", None)
+        dev.pop("customSessionId", None)
+        dev.pop("machineId", None)
+        dev.pop("sessionId", None)
+        data_salt = _device_salt(data)
+        derived = _derive_device_identity(str(acc.get("platform") or ""),
+                                          str(acc.get("accountId") or acc.get("id") or ""),
+                                          data_salt, dev)
+        if str(acc.get("platform") or "").lower() == "trae":
+            derived["sessionId"] = _numeric_device_id(
+                f"trae-checkin\0{derived['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
+        dev["machineId"] = derived["machineId"]
+        dev["sessionId"] = derived["sessionId"]
+    acc["device"] = dev
+    acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    save_platform(data)
+    return {"ok": True, "account": acc, "device": acc["device"]}
+
+
+@app.post("/api/platform/accounts/{account_id}/device/rotate")
+@app.post("/v1/api/platform/accounts/{account_id}/device/rotate")
+async def api_platform_account_device_rotate(account_id: str, request: Request):
+    """轮换设备会话：重新生成 sessionSeed 与 sessionId，generation +1。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    import secrets as _secrets
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    dev = dict(acc.get("device") or {})
+    dev.pop("customSessionId", None)
+    dev["sessionMode"] = "rotate"
+    dev["sessionSeed"] = _secrets.token_hex(32)
+    dev["generation"] = int(dev.get("generation") or 0) + 1
+    if dev.get("mode") == "custom" and dev.get("customMachineId"):
+        dev["machineId"] = dev["customMachineId"]
+    else:
+        derived = _derive_device_identity(str(acc.get("platform") or ""),
+                                          str(acc.get("accountId") or acc.get("id") or ""),
+                                          _device_salt(data), dev)
+        dev["machineId"] = derived["machineId"]
+    derived_id = _derive_device_identity(str(acc.get("platform") or ""),
+                                         str(acc.get("accountId") or acc.get("id") or ""),
+                                         _device_salt(data), dev)
+    if str(acc.get("platform") or "").lower() == "trae":
+        dev["sessionId"] = _numeric_device_id(
+            f"trae-checkin\0{dev['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
+    else:
+        dev["sessionId"] = derived_id["sessionId"]
+    acc["device"] = dev
+    acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    save_platform(data)
+    return {"ok": True, "account": acc, "device": dev}
 
 
 @app.delete("/api/platform/accounts/{account_id}")
