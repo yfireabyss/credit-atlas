@@ -72,6 +72,7 @@ _APP: Any = None
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
 CHECKIN_TASK: asyncio.Task | None = None
 PROVIDER_TASK: asyncio.Task | None = None
+POLL_TASK: asyncio.Task | None = None
 FREE_QUOTA_TASK: asyncio.Task | None = None
 
 
@@ -316,7 +317,7 @@ def _make_plugin_endpoint(handler: Any):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK
+    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(
@@ -341,8 +342,12 @@ async def lifespan(application: FastAPI):
         PROVIDER_TASK = asyncio.create_task(provider_hub.tick_loop())
     except Exception:
         PROVIDER_TASK = None
+    try:
+        POLL_TASK = asyncio.create_task(_poll_interval_loop()) if int(settings.poll_ms or 0) > 0 else None
+    except Exception:
+        POLL_TASK = None
     yield
-    for _task in (CHECKIN_TASK, PROVIDER_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK):
         if _task is not None:
             _task.cancel()
             try:
@@ -2307,12 +2312,93 @@ async def api_web_search_status(request: Request):
             "searchAccounts": accounts, "searchReady": ready}
 
 
+def _local_gateway_config() -> dict:
+    """DSH 聚合网关配置：地址来自 DSH_MODEL_GATEWAY_URL，密钥来自 DSH_MODEL_GATEWAY_KEY 或 _KEY_FILE。"""
+    url = str(os.getenv("DSH_MODEL_GATEWAY_URL") or "").strip().rstrip("/")
+    key = str(os.getenv("DSH_MODEL_GATEWAY_KEY") or "").strip()
+    key_file = str(os.getenv("DSH_MODEL_GATEWAY_KEY_FILE") or "").strip()
+    if not key and key_file:
+        try:
+            with open(key_file, encoding="utf-8") as fh:
+                key = fh.read().strip()
+        except Exception:
+            pass
+    return {"url": url, "key": key, "configured": bool(url and key)}
+
+
+def _public_upstream_item(u: dict) -> dict:
+    return {k: v for k, v in u.items() if k not in ("apiKeyEncrypted", "apiKey")} | {
+        "hasApiKey": bool(u.get("apiKeyEncrypted") or u.get("apiKey"))}
+
+
+async def _discover_local_gateway_models(timeout: float = 15.0) -> dict:
+    cfg = _local_gateway_config()
+    if not cfg["configured"]:
+        return {"ok": False, "configured": False, "error": "未配置 DSH_MODEL_GATEWAY_URL / DSH_MODEL_GATEWAY_KEY",
+                "models": [], "url": cfg["url"]}
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            r = await client.get(cfg["url"] + "/v1/models",
+                                 headers={"authorization": "Bearer " + cfg["key"], "accept": "application/json"})
+            if r.status_code >= 400:
+                return {"ok": False, "configured": True, "error": f"HTTP {r.status_code}", "models": [], "url": cfg["url"]}
+            j = r.json()
+        items = [m for m in (j.get("data") if isinstance(j, dict) else []) or []
+                 if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id")]
+        models = []
+        for m in items:
+            if m["id"] not in models:
+                models.append(m["id"])
+        return {"ok": True, "configured": True, "error": "", "models": models, "items": items, "url": cfg["url"]}
+    except Exception as exc:
+        return {"ok": False, "configured": True, "error": str(exc)[:160], "models": [], "url": cfg["url"]}
+
+
 @app.get("/api/platform/model-gateway/local")
 @app.get("/v1/api/platform/model-gateway/local")
 async def api_model_gateway_local(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": True, "configured": False, "models": [], "upstream": None}
+    cfg = _local_gateway_config()
+    discovered = await _discover_local_gateway_models()
+    data = get_platform()
+    upstream = next((u for u in (data.get("upstreams") or [])
+                     if u.get("type") == "local-dsh" or (cfg["url"] and u.get("baseUrl") == cfg["url"] + "/v1")), None)
+    return {"ok": True, "configured": cfg["configured"], "url": cfg["url"],
+            "discoverOk": bool(discovered.get("ok")), "error": discovered.get("error") or "",
+            "models": discovered.get("models") or [], "upstream": _public_upstream_item(upstream) if upstream else None}
+
+
+@app.post("/api/platform/model-gateway/local")
+@app.post("/v1/api/platform/model-gateway/local")
+async def api_model_gateway_local_sync(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    cfg = _local_gateway_config()
+    if not cfg["configured"]:
+        return _err("未配置 DSH_MODEL_GATEWAY_URL / DSH_MODEL_GATEWAY_KEY", 400)
+    discovered = await _discover_local_gateway_models()
+    if not discovered.get("ok"):
+        return _err(str(discovered.get("error") or "外部网关模型发现失败")[:200], 400)
+    models = discovered.get("models") or []
+    data = get_platform()
+    ups = data.setdefault("upstreams", [])
+    import uuid
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    upstream = next((u for u in ups if u.get("type") == "local-dsh" or u.get("baseUrl") == cfg["url"] + "/v1"), None)
+    if upstream is None:
+        upstream = {"id": "up_" + uuid.uuid4().hex[:24], "name": "DSH 模型聚合网关", "type": "local-dsh",
+                    "provider": "local-dsh", "baseUrl": cfg["url"] + "/v1", "apiKey": cfg["key"],
+                    "enabled": True, "priority": 50, "weight": 1, "models": models, "status": "healthy",
+                    "lastCheckedAt": at, "latencyMs": None, "lastError": "", "createdAt": at, "updatedAt": at}
+        ups.append(upstream)
+    else:
+        upstream.update({"name": upstream.get("name") or "DSH 模型聚合网关", "type": "local-dsh",
+                         "baseUrl": cfg["url"] + "/v1", "apiKey": cfg["key"], "models": models,
+                         "enabled": True, "status": "healthy", "lastCheckedAt": at, "lastError": "", "updatedAt": at})
+    save_platform(data)
+    return {"ok": True, "upstream": _public_upstream_item(upstream), "models": models}
 
 
 @app.get("/api/poll/history")
@@ -2325,12 +2411,37 @@ async def api_poll_history(request: Request):
     return {"data": rows}
 
 
+async def _poll_interval_loop():
+    """后台定时间隔采集（POLL_MS，默认 10 分钟）：首次延迟 30 秒，避免与启动争抢资源。"""
+    try:
+        await asyncio.sleep(30)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            from . import collectors as _collectors
+            r = await _collectors.run_poll_once()
+            HOT_RELOAD_STATE["lastPoll"] = r.get("at")
+        except Exception:
+            pass
+        try:
+            await asyncio.sleep(max(60000, int(settings.poll_ms or 600000)) / 1000.0)
+        except asyncio.CancelledError:
+            return
+
+
 @app.post("/api/poll/now")
 @app.post("/v1/api/poll/now")
 async def api_poll_now(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": True, "message": "Python 后端当前未启用定时采集任务，采集逻辑待迁移"}
+    from . import collectors as _collectors
+    try:
+        r = await _collectors.run_poll_once()
+    except Exception as exc:
+        return {"ok": False, "error": f"采集失败：{str(exc)[:200]}", "rows": 0, "elapsed": 0}
+    HOT_RELOAD_STATE["lastPoll"] = r.get("at")
+    return r
 
 
 @app.get("/api/security/status")
