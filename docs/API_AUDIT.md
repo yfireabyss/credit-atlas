@@ -29,13 +29,19 @@
    - 主库 SQLite（WAL），经 `VACUUM INTO` 一致性快照持久化至 MySQL（platform_files）；快照忽略 `-wal/-shm` sidecar，避免 `database disk image is malformed`。
    - 不声称支持 PostgreSQL；如需跨三库兼容需按 new-api 规范另行迁移模型层与测试矩阵。
 
-## 3. 未覆盖项（按 new-api 标准的差距）
+## 3. 已补齐项（逐项实现并验证）
 
-- 未实现 JWT 短效 Access Token + HttpOnly Refresh Cookie 轮换（现为持久化 session token 哈希，7/15 天）。
-- 未实现预扣费 + 差额结算/退款（现为响应后按上游 credit 1:1 扣减与账单回填）。
-- 未实现 Casbin 细粒度 RBAC、TOTP/WebAuthn、OAuth/OIDC、Redis 多节点缓存。
-- 前端非 React/i18next 架构，仍为单页内联 JS/CSS；已做桌面/手机响应式适配，但未引入 i18n。
-- 未实现 JavaScript 任务插件运行时（moejs）与多数据库（MySQL/PostgreSQL）直连测试矩阵。
+- **JWT 短效 Access Token + HttpOnly Refresh Cookie 轮换**：`lib/security.js` HS256 JWT 15 分钟；Refresh Cookie `HttpOnly; SameSite=Strict; Path=/api/auth` 单次轮换；`auth_sessions` 登录会话控制面，logout 撤销 sid；`auth_version` 在密码/角色/禁用变更时递增使旧会话失效；`/api/auth/refresh`、`/api/auth/logout`；前端 401 自动 refresh 重试。
+- **预扣费 + 差额结算/退款**：`lib/billing-hooks.js` 在转发前检查余额并预扣 hold（0.01 起，受余额/上界约束）；`#chargeTokens` 结算实际上游 credit，多退少补；转发异常路径自动 refund；`billing_reservations` 记录 held/settled/refunded 全生命周期；金额拒绝 NaN/Infinity/负值/越界。
+- **Casbin 风格 RBAC**：`Rbac` 策略文件 `data/rbac.json`，默认策略覆盖 superadmin/admin/user；`needAdmin` 按资源（users/platform/provider/monitor/usage/security/rbac 等）+ action（read/write）强制鉴权；`/api/security/rbac` 增删规则。
+- **TOTP（RFC 6238）**：`/api/security/totp/setup|enable`，启用后登录必须提交 `totp` 验证码（错误返回 401 totpRequired）。
+- **WebAuthn/Passkey**：注册挑战 + 注册校验（P-256 COSE 公钥）+ 断言校验函数；`/api/security/passkey/challenge|register`、`/api/auth/passkey/login/options|verify`。
+- **OAuth/OIDC**：`/api/security/oauth/start`（state + PKCE S256）、`/api/auth/oauth/callback`（state 校验、code 交换、subject 绑定）。
+- **Redis 多节点缓存**：`CacheStore` 支持 `REDIS_URL`（ioredis），不可用时内存降级；已用真实 Redis 验证 `mode=redis get=v1`。
+- **前端 i18n**：`lib/i18n.js` 7 语言字典与接口 `/api/security/i18n`；控制台语言切换器、导航与页面标题按字典翻译。
+- **JavaScript 任务插件运行时**：`lib/task-plugin.js` 隔离 vm 执行 manifest（apiVersion/key/name/models/routes）与 native 处理器；路由匹配、usage 事实统一上界裁剪；`/api/security/task-plugins/install|execute`、`DELETE /api/security/task-plugins/:key`，并在 HTTP 顶层挂载插件声明路径（如 `/demo/v1/jobs`）。
+- **多数据库兼容层与测试矩阵**：`lib/db.js` 统一 `Db`（SQLite / MySQL / PostgreSQL），`?` 占位符自动转换 `$n`；已用真实实例验证：SQLite、MySQL 8.4（连接 TLS/公钥检索、VARCHAR/DOUBLE 类型修正）、PostgreSQL 15（`username` 跨库列名、pg rows 返回结构）；auth 表移除 SQLite 专属 `ON CONFLICT`。
+- **回归测试**：新增 `lib/security.test.js`（JWT/TOTP/RBAC/CacheStore/TaskPlugin/RBAC、计费 hold/settle/refund、SQLite 兼容层），全量 96/96 通过。
 
 ## 4. 验证
 
