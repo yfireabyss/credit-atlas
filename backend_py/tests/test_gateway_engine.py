@@ -227,3 +227,25 @@ def test_load_catalog_respects_binding_enabled(monkeypatch):
 def test_public_error_maps_minimax_insufficient_balance():
     st, msg, code = gateway._public_upstream_error('MiniMax HTTP 402 · {"type":"insufficient_balance_error"}')
     assert st == 402 and code == "insufficient_balance" and "额度不足" in msg
+
+
+def test_relay_provider_balance_error_beats_later_401(monkeypatch):
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "b1", "platform": "MiniMax", "enabled": True, "healthy": True},
+                     {"id": "b2", "platform": "MiniMax", "enabled": True, "healthy": True}],
+        "settings": {"accountMaxConcurrency": 1, "relayMaxConcurrency": 2, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+
+    async def complete(handle, model_id, body, timeout_ms):
+        if handle == "b1":
+            raise RuntimeError('MiniMax HTTP 402 · insufficient balance (1008)')
+        raise RuntimeError('MiniMax HTTP 401 · invalid access token')
+    hook = {"platform": "MiniMax", "stream_attempt": lambda *a: None, "complete_attempt": complete,
+            "prepare_account": lambda acc: acc["id"]}
+    entry = {"id": "m", "platform": "minimax", "upstreamModel": "MiniMax-M4"}
+    try:
+        asyncio.run(gateway._relay_provider(None, {"id": "k"}, entry, "m", {"messages": [{"role": "user", "content": "hi"}]}, "/v1/chat/completions", 0.0, hook))
+        assert False
+    except gateway.RelayError as exc:
+        assert exc.status == 402 and exc.code == "insufficient_balance"

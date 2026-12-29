@@ -135,6 +135,14 @@ def _order_accounts(accounts: list[dict]) -> list[dict]:
     return sorted(accounts, key=key)
 
 
+def _is_balance_error(msg: str) -> bool:
+    """上游返回额度不足（402 / insufficient_balance / 1008）：可与普通 401 区分，避免被后续无效账号覆盖。"""
+    m = str(msg or "")
+    lower = m.lower()
+    return ("402" in m or "insufficient_balance" in lower or "insufficient balance" in lower
+            or "1008" in m or "额度不足" in m or "余额不足" in m)
+
+
 def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
     """对外错误不暴露具体后台供应商与上游原文，只给中性提示（细节只写服务端日志/请求表）。"""
     msg = str(last_err or "")
@@ -143,9 +151,7 @@ def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
         return 403, "该模型当前账号套餐不可用，请更换模型后重试", "model_plan_required"
     if gate in (4023, 4001):
         return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
-    lower = msg.lower()
-    if ("402" in msg or "insufficient_balance" in lower or "insufficient balance" in lower
-            or "1008" in msg or "额度不足" in msg or "余额不足" in msg):
+    if _is_balance_error(msg):
         return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
     if "429" in msg or "频率" in msg or "限流" in msg:
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
@@ -470,7 +476,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     try: await agen.aclose()
                     except Exception: pass
                     last_err = str(e)[:300]
-                    if _upstream_gate_code(str(e)) is not None:
+                    if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
                     if got_slot:
                         try: slot.release()
@@ -557,6 +563,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             if _upstream_gate_code(msg) is None:
                 _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             else:
+                gate_err = msg[:300]
+            if _is_balance_error(msg):
                 gate_err = msg[:300]
             if "429" in msg:
                 try:
