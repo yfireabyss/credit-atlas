@@ -203,6 +203,8 @@ function loadEfficiency() {
 const cfg = {
   traePool: process.env.TRAE_POOL || path.join(CRED_DIR, '.trae-auth.cn.json'),
   wbVault: process.env.WB_VAULT || path.join(CRED_DIR, 'workbuddy-vault/cn'),
+  mmPool: process.env.MM_POOL || path.join(CRED_DIR, '.minimax-code-pool.json'),
+  mmAuth: process.env.MM_AUTH || path.join(CRED_DIR, '.minimaxcode-auth.json'),
   days: DAYS,
 };
 
@@ -260,6 +262,9 @@ async function pollOnce() {
     );
     store.writeRows(rows, started);
     store.writeBalances(balances, started);
+    // MiniMax 官方只给额度包累计消耗，按相邻余额快照推导时间分摊增量
+    const todayCst = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    store.deriveMiniMaxDeltas(started, todayCst);
     // 本轮有余额数据的平台才做全量同步（清旧写新），采集失败的平台保留旧行
     const activePlatforms = [...new Set(balances.map(b => b.platform))];
     store.writeExpireLots(expireLots, started, activePlatforms);
@@ -545,7 +550,7 @@ async function handleApi(req, res, url) {
     const yCalls = yRows.reduce((a, b) => a + (b.calls || 0), 0);
 
     const byPlatform = [];
-    for (const plat of ['WorkBuddy', 'Trae']) {
+    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
       const rows = q(today, { platform: plat });
       byPlatform.push({
         platform: plat,
@@ -632,7 +637,7 @@ async function handleApi(req, res, url) {
       const d = cstDate(Date.now() - i * 86400000);
       const rec = { date: d, total: 0, calls: 0, WorkBuddy: 0, Trae: 0,
                     granted: 0, gWorkBuddy: 0, gTrae: 0 };
-      for (const plat of ['WorkBuddy', 'Trae']) {
+      for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
         const rows = q(d, { platform: plat });
         rec[plat] = Math.round(rows.reduce((a, b) => a + (b.credit || 0), 0) * 100) / 100;
       }
@@ -653,7 +658,7 @@ async function handleApi(req, res, url) {
 
     // 今日 vs 昨日（分平台）
     const compare = [];
-    for (const plat of ['WorkBuddy', 'Trae']) {
+    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
       const t = q(today, { platform: plat }).reduce((a, b) => a + (b.credit || 0), 0);
       const y = q(yday, { platform: plat }).reduce((a, b) => a + (b.credit || 0), 0);
       compare.push({ platform: plat,
@@ -691,7 +696,7 @@ async function handleApi(req, res, url) {
     const gToday = sumBy(todayGranted, 'platform');
     const gYest = sumBy(yGranted, 'platform');
     const acquire = [];
-    for (const plat of ['WorkBuddy', 'Trae']) {
+    for (const plat of ['WorkBuddy', 'Trae', 'MiniMax']) {
       const g = Math.round((gToday[plat] || 0) * 100) / 100;
       const gy = Math.round((gYest[plat] || 0) * 100) / 100;
       const used = Math.round((byPlatform.find(x => x.platform === plat)?.credit || 0) * 100) / 100;

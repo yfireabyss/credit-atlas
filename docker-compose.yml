@@ -27,6 +27,8 @@ services:
       MYSQL_USER: ${MYSQL_USER:-credit}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
       TRAE_POOL: /app/data/credentials/.trae-auth.cn.json
+      MM_POOL: /app/data/credentials/.minimax-code-pool.json
+      MM_AUTH: /app/data/credentials/.minimaxcode-auth.json
       WB_VAULT: /app/data/credentials/workbuddy-vault/cn
       CRED_DIR: /app/data/credentials
       # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
