@@ -98,6 +98,22 @@ def _cooldown_for(msg: str, default_429: float, default_other: float) -> float:
     return default_other
 
 
+def _upstream_gate_code(msg: str) -> int | None:
+    """识别上游「模型级门禁」——套餐未覆盖 / 模型在所选路由不可用 / 该路由不认这个模型名。
+
+    这类错误与账号凭据、并发、限流无关：等待不会恢复，换一个健康账号往往也一样。
+    返回原始错误码（1005 套餐门禁、4023 模型不可用/不存在、4001 路由不支持），无法识别返回 None。
+    """
+    import re
+    text = str(msg or "")
+    m = re.search(r'"code"\s*:\s*(1005|4023|4001)\b', text)
+    if m:
+        return int(m.group(1))
+    if "model config not found" in text or "is unavailable for current mode" in text:
+        return 4023
+    return None
+
+
 def _stream_timeout_ms() -> int:
     """上游读超时（空闲超时）：取平台设置 webUpstreamTimeoutMs，默认 300000（5 分钟），避免长思考被 45 秒掐断。"""
     try:
@@ -122,6 +138,11 @@ def _order_accounts(accounts: list[dict]) -> list[dict]:
 def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
     """对外错误不暴露具体后台供应商与上游原文，只给中性提示（细节只写服务端日志/请求表）。"""
     msg = str(last_err or "")
+    gate = _upstream_gate_code(msg)
+    if gate == 1005:
+        return 403, "该模型当前账号套餐不可用，请更换模型后重试", "model_plan_required"
+    if gate in (4023, 4001):
+        return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
     if "429" in msg or "频率" in msg or "限流" in msg:
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
     if "401" in msg or "403" in msg or "invalid" in msg:
@@ -271,7 +292,8 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
             return j
     except RelayError:
-        log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000), path, error=err, owner=vkey.get("owner"))
+        log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000),
+                    path=path, error=err, owner=vkey.get("owner"))
         raise
 
 
@@ -519,7 +541,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             msg = str(e)
             last_err = msg[:300]
             _forget_affinity(affinity_key, aid)
-            _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
+            # 模型级门禁（套餐不含该模型 / 该路由不支持该模型名）不是账号故障：
+            # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
+            if _upstream_gate_code(msg) is None:
+                _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             if "429" in msg:
                 try:
                     _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
@@ -537,8 +562,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 try: gslot.release()
                 except Exception: pass
             continue
-    log_request(vkey.get("id"), platform_id, model, 502, int((time.monotonic()-started)*1000), path, error=last_err, owner=vkey.get("owner"))
-    raise RelayError(*_public_upstream_error(last_err))
+    st, pub_msg, pub_code = _public_upstream_error(last_err)
+    log_request(vkey.get("id"), platform_id, model, st, int((time.monotonic()-started)*1000),
+                path=path, error=last_err, owner=vkey.get("owner"))
+    raise RelayError(st, pub_msg, pub_code)
 
 
 AUTO_DEFAULT_ORDER = {
