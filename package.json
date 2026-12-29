@@ -9,8 +9,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "STORE_TEST_SQLITE=1 node --test lib/trae-direct.test.js lib/workbuddy-direct.test.js lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js lib/security.test.js",
-    "check": "node --check server.js && STORE_TEST_SQLITE=1 node --test lib/trae-direct.test.js lib/workbuddy-direct.test.js lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js lib/security.test.js",
+    "test": "STORE_TEST_SQLITE=1 node --test lib/trae-direct.test.js lib/workbuddy-direct.test.js lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js lib/security.test.js lib/web-upstream.test.js",
+    "check": "node --check server.js && STORE_TEST_SQLITE=1 node --test lib/trae-direct.test.js lib/workbuddy-direct.test.js lib/platform.test.js lib/console.test.js lib/expiry.test.js lib/anthropic.test.js lib/account-login.test.js lib/web-search.test.js lib/promos.test.js lib/auth-keys.test.js lib/security.test.js lib/web-upstream.test.js",
     "bench": "node bench.mjs"
   },
   "dependencies": {
