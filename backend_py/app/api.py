@@ -73,6 +73,7 @@ HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_
 CHECKIN_TASK: asyncio.Task | None = None
 PROVIDER_TASK: asyncio.Task | None = None
 POLL_TASK: asyncio.Task | None = None
+REFRESH_TASK: asyncio.Task | None = None
 FREE_QUOTA_TASK: asyncio.Task | None = None
 
 
@@ -323,7 +324,7 @@ def _make_plugin_endpoint(handler: Any):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK
+    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(
@@ -352,8 +353,12 @@ async def lifespan(application: FastAPI):
         POLL_TASK = asyncio.create_task(_poll_interval_loop()) if int(settings.poll_ms or 0) > 0 else None
     except Exception:
         POLL_TASK = None
+    try:
+        REFRESH_TASK = asyncio.create_task(_refresh_scheduler_loop())
+    except Exception:
+        REFRESH_TASK = None
     yield
-    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK):
         if _task is not None:
             _task.cancel()
             try:
@@ -2528,6 +2533,129 @@ async def api_usage_apiconnections(request: Request):
             "totalAccountCount": len(data.get("accounts") or []),
             "totalKeyCount": len(data.get("virtualKeys") or []),
             "activeKeyCount": sum(1 for k in data.get("virtualKeys") or [] if k.get("enabled") and not k.get("revokedAt"))}
+
+
+# ---------- 自动续期（核心调度：按账号到期时间 + 提前量调用插件 refresh 钩子） ----------
+def _refresh_settings() -> dict:
+    st = get_platform().get("settings") or {}
+    try:
+        ahead = int(st.get("refreshAheadMs") or 7 * 86400000)
+    except Exception:
+        ahead = 7 * 86400000
+    try:
+        interval = int(st.get("refreshIntervalMs") or 60000)
+    except Exception:
+        interval = 60000
+    return {"enabled": st.get("refreshEnabled") is not False,
+            "aheadMs": max(60000, min(ahead, 365 * 86400000)),
+            "intervalMs": max(1000, interval),
+            "ack": st.get("refreshOwnerAcknowledged") is not False}
+
+
+async def refresh_due_accounts(force: bool = False, ahead_ms: int | None = None) -> dict:
+    """对所有可续期账号调用插件 refresh 钩子（同一个平台一次调用，由插件按自身到期时间筛选）。
+
+    - force=False：只刷新已进入「到期前 aheadMs」窗口的账号
+    - force=True：无论是否临期都刷新（手动「立即续期」用）
+    返回各平台结果汇总，写回 refreshState 供控制台展示。
+    """
+    st = get_platform().get("settings") or {}
+    ahead = ahead_ms if ahead_ms is not None else int(st.get("refreshAheadMs") or 7 * 86400000)
+    outcomes: dict[str, dict] = {}
+    for pid, hook in provider_hub.all().items():
+        fn = hook.get("refresh")
+        if not callable(fn):
+            continue
+        try:
+            try:
+                res = fn(force=force, ahead_ms=ahead)
+            except TypeError:
+                res = fn()
+            if hasattr(res, "__await__"):
+                res = await res
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)[:200]}
+        rows = res if isinstance(res, list) else (res or {}).get("results") if isinstance(res, dict) else []
+        rows = rows if isinstance(rows, list) else []
+        outcomes[str(pid)] = {"ok": any(bool(r.get("ok")) for r in rows) if rows else False,
+                             "total": len(rows),
+                             "refreshed": sum(1 for r in rows if r.get("ok")),
+                             "failed": sum(1 for r in rows if not r.get("ok")),
+                             "results": rows}
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    summary = {"lastRunAt": at, "force": bool(force), "aheadMs": ahead,
+               "platforms": {k: {kk: vv for kk, vv in v.items() if kk != "results"} for k, v in outcomes.items()}}
+    try:
+        data = get_platform()
+        data["refreshState"] = {**summary, "details": outcomes}
+        save_platform(data)
+    except Exception:
+        pass
+    return {"ok": any(v.get("ok") for v in outcomes.values()), **summary, "details": outcomes}
+
+
+async def _refresh_scheduler_loop():
+    """后台自动续期：按 refreshIntervalMs 检查，进入到期前 refreshAheadMs 窗口即续期。"""
+    try:
+        await asyncio.sleep(10)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            conf = _refresh_settings()
+            if conf["enabled"] and conf["ack"]:
+                await refresh_due_accounts(force=False, ahead_ms=conf["aheadMs"])
+        except Exception:
+            pass
+        try:
+            await asyncio.sleep(max(1.0, _refresh_settings()["intervalMs"] / 1000.0))
+        except asyncio.CancelledError:
+            return
+
+
+@app.post("/api/platform/accounts/refresh")
+@app.post("/v1/api/platform/accounts/refresh")
+async def api_platform_accounts_refresh_all(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    return await refresh_due_accounts(force=bool(body.get("force", True)))
+
+
+@app.post("/api/platform/accounts/{account_id}/refresh")
+@app.post("/v1/api/platform/accounts/{account_id}/refresh")
+async def api_platform_account_refresh(account_id: str, request: Request):
+    """立即续期该账号凭据（手动入口）；无 refreshToken 时返回 409 与明确原因。"""
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    if acc.get("refreshRevoked") is True:
+        return _err("refresh token 已被平台吊销，请点「重新授权」重新登录", 409)
+    if acc.get("refreshable") is False:
+        return _err("该账号没有 refreshToken（无法自动续期）；请重新导入带 refreshToken 的凭据或重新登录该平台", 409)
+    hook = provider_hub.get(str(acc.get("platform") or ""))
+    if not hook or not callable(hook.get("refresh")):
+        return _err(f"{acc.get('platform') or ''} 暂不支持续期（插件未提供 refresh 钩子）", 400)
+    result = await refresh_due_accounts(force=True)
+    rows = []
+    for pid, detail in (result.get("details") or {}).items():
+        rows.extend(detail.get("results") or [])
+    label = str(acc.get("account") or "")
+    plat = str(acc.get("platform") or "").lower()
+    same_plat = [r for r in rows if str(r.get("platform") or "").lower() == plat]
+    hit = next((r for r in same_plat if str(r.get("account") or "") == label), None) if label else None
+    if hit is None and len(same_plat) == 1:
+        hit = same_plat[0]
+    if hit is None:
+        return _err("续期结果中未找到该账号；该凭据可能不支持续期，请重新导入凭据", 400)
+    hit = dict(hit)
+    if hit.get("ok") is not True and not hit.get("error"):
+        hit["error"] = "刷新失败"
+    hit["accountState"] = next((a for a in (get_platform().get("accounts") or []) if str(a.get("id")) == str(acc.get("id"))), None)
+    return hit
 
 
 @app.get("/api/credentials")
