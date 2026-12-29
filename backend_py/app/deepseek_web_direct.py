@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import struct
@@ -222,17 +223,225 @@ async def verify(credential: dict, timeout_ms: int = 15000) -> bool:
         return False
 
 
-def _prompt_of(body: dict) -> str:
+async def upload_file(credential: dict, name: str, data: bytes, mime: str = "application/octet-stream",
+                      timeout_ms: int = 120000) -> str:
+    """上传单个文件（文本/图片/PDF 均可）→ 返回 file_id；网页端后续用 ref_file_ids 引用。"""
+    timeout = httpx.Timeout(connect=15.0, read=timeout_ms / 1000.0, write=60.0, pool=30.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        pj = await _post_json(client, credential, "/api/v0/chat/create_pow_challenge",
+                              {"target_path": "/api/v0/file/upload_file"})
+        challenge = (((pj.get("data") or {}).get("biz_data") or {}).get("challenge")) or {}
+        pow_header = solve_challenge(challenge)
+        headers = _auth_headers(credential, {
+            "x-ds-pow-response": pow_header, "x-thinking-enabled": "0",
+            "x-model-type": "default", "x-file-size": str(len(data)),
+        })
+        r = await client.post(API + "/api/v0/file/upload_file", headers=headers,
+                              files={"file": (name or "upload.bin", data, mime or "application/octet-stream")})
+        try:
+            j = r.json()
+        except Exception:
+            j = None
+        if r.status_code >= 400 or not j or j.get("code") not in (0, None):
+            raise _classify(j if j is not None else r.text, r.status_code)
+        bd = ((j.get("data") or {}).get("biz_data")) or {}
+        fid = bd.get("id")
+        if not fid:
+            raise DeepSeekWebError("文件上传失败：未取得 file_id", kind="other")
+        return str(fid)
+
+
+async def wait_file_ready(credential: dict, file_id: str, timeout_ms: int = 120000, interval_ms: int = 1500) -> bool:
+    """轮询 /api/v0/file/fetch_files 直到解析完成（SUCCESS）。返回是否就绪。"""
+    deadline = time.time() + timeout_ms / 1000.0
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+        while time.time() < deadline:
+            try:
+                r = await client.get(API + "/api/v0/file/fetch_files", params={"file_ids": file_id},
+                                     headers=_auth_headers(credential))
+                j = r.json()
+                bd = ((j.get("data") or {}).get("biz_data")) or j.get("data") or {}
+                files = bd.get("files") if isinstance(bd, dict) else None
+                if isinstance(files, list) and files:
+                    st = str(files[0].get("status") or "")
+                    if st == "SUCCESS":
+                        return True
+                    if st in ("FAILED", "ERROR"):
+                        return False
+            except Exception:
+                pass
+            await asyncio.sleep(interval_ms / 1000.0)
+    return False
+
+
+def _data_url_bytes(url: str) -> tuple[bytes, str, str] | None:
+    """解析 data:<mime>;base64,<b64> → (bytes, mime, ext)。"""
+    import base64 as _b64
+    s = str(url or "").strip()
+    if not s.startswith("data:") or "," not in s:
+        return None
+    head, payload = s.split(",", 1)
+    mime = head[5:].split(";")[0].strip() or "application/octet-stream"
+    try:
+        data = _b64.b64decode(payload, validate=False)
+    except Exception:
+        return None
+    ext = mime.split("/")[-1].split("+")[0] or "bin"
+    return data, mime, ext
+
+
+def _collect_inline_uploads(body: dict) -> list[dict]:
+    """从 OpenAI 风格的 messages 中提取 image_url / file 内联附件（data URL 或裸 base64）。"""
+    out: list[dict] = []
     msgs = body.get("messages") or []
-    for m in reversed(msgs):
-        if not isinstance(m, dict) or m.get("role") != "user":
+    for m in msgs:
+        if not isinstance(m, dict):
             continue
         c = m.get("content")
-        if isinstance(c, str):
-            return c
-        if isinstance(c, list):
-            return "\n".join(x.get("text") or "" for x in c if isinstance(x, dict) and x.get("type") == "text")
+        if not isinstance(c, list):
+            continue
+        for part in c:
+            if not isinstance(part, dict):
+                continue
+            typ = str(part.get("type") or "")
+            if typ == "image_url":
+                iu = part.get("image_url") or {}
+                url = iu.get("url") if isinstance(iu, dict) else iu
+                got = _data_url_bytes(url)
+                if got:
+                    data, mime, ext = got
+                    name = (iu.get("filename") if isinstance(iu, dict) else None) or f"image.{ext}"
+                    out.append({"kind": "image", "name": name, "data": data, "mime": mime})
+                elif isinstance(url, str) and url.startswith("http"):
+                    out.append({"kind": "image_url", "url": url})
+            elif typ in ("file", "file_data", "input_file"):
+                f = part.get("file") or part
+                if isinstance(f, dict):
+                    got = _data_url_bytes(f.get("file_data") or f.get("data") or "")
+                    if got:
+                        data, mime, ext = got
+                        out.append({"kind": "file", "name": f.get("filename") or f"file.{ext}",
+                                    "data": data, "mime": mime})
+    return out
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for x in content:
+            if isinstance(x, dict):
+                if x.get("type") == "text":
+                    parts.append(str(x.get("text") or ""))
+                elif x.get("type") == "image_url":
+                    parts.append("[图片]")
+                elif x.get("type") in ("file", "file_data", "input_file"):
+                    parts.append("[文件]")
+                else:
+                    t = x.get("text")
+                    if isinstance(t, str):
+                        parts.append(t)
+        return "\n".join(parts)
     return ""
+
+
+def _prompt_of(body: dict) -> str:
+    """把 OpenAI 风格 messages 压平为网页端单条 prompt（含 system / 多轮 / tool_calls / tool 结果）。"""
+    msgs = body.get("messages") or []
+    blocks: list[str] = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user").strip().lower()
+        text = _content_text(m.get("content"))
+        if role in ("system", "developer"):
+            if text:
+                blocks.append(f"[系统] {text}")
+        elif role == "user":
+            blocks.append(text if not blocks else f"用户：{text}")
+        elif role == "assistant":
+            piece = f"助手：{text}" if text else ""
+            for call in (m.get("tool_calls") or []):
+                fn = (call or {}).get("function") or {}
+                args = fn.get("arguments")
+                if not isinstance(args, str):
+                    args = json.dumps(args if args is not None else {}, ensure_ascii=False)
+                piece += f"\n[调用工具 {fn.get('name', '')} (call_id={call.get('id', '')}) 参数: {args}]"
+            blocks.append(piece)
+        elif role in ("tool", "function"):
+            blocks.append(f"工具结果 (call_id={m.get('tool_call_id') or m.get('call_id') or ''}): {text}")
+        else:
+            blocks.append(text)
+    return "\n\n".join([b for b in blocks if b])
+
+
+_TOOL_PROMPT_HEAD = """## Available Tools
+你可以调用下列工具。工具名区分大小写，必须使用给出的精确名称；不要改名、改写或发明工具名。
+"""
+
+_TOOL_PROMPT_TAIL = """
+调用工具时，只输出如下 XML 块（可以有多个 invoke）：
+<tool_calls>
+<invoke name="工具名">
+<parameter name="参数名">参数值</parameter>
+</invoke>
+</tool_calls>
+如果不需要调用工具，直接正常回答即可。"""
+
+
+def _render_tools_prompt(tools: list) -> str:
+    lines = [_TOOL_PROMPT_HEAD]
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        desc = str(fn.get("description") or "").strip()
+        params = fn.get("parameters")
+        lines.append(f"- {name}: {desc}")
+        if params is not None:
+            lines.append("  参数(JSON Schema): " + json.dumps(params, ensure_ascii=False))
+    return "\n".join(lines) + _TOOL_PROMPT_TAIL
+
+
+def _inject_tools(prompt: str, tools: list) -> str:
+    return prompt + "\n\n" + _render_tools_prompt(tools)
+
+
+_TOOL_BLOCK_RE = r"<tool_calls>([\s\S]*?)</tool_calls>"
+_INVOKE_RE = r"<invoke\s+name=\"([^\"]+)\"\s*>([\s\S]*?)</invoke>"
+_PARAM_RE = r"<parameter\s+name=\"([^\"]+)\"\s*>([\s\S]*?)</parameter>"
+_PARAM_SELF_RE = r"<parameter\s+name=\"([^\"]+)\"\s*/>"
+
+
+def _parse_tool_calls(content: str) -> tuple[str, list]:
+    """从模型输出中解析 <tool_calls>…</tool_calls>，返回 (去掉块后的正文, tool_calls)。"""
+    import re as _re
+    import uuid as _uuid
+    calls: list = []
+    if not content or "<tool_calls>" not in content:
+        return content, calls
+    for m in _re.finditer(_TOOL_BLOCK_RE, content):
+        body = m.group(1)
+        for im in _re.finditer(_INVOKE_RE, body):
+            name = im.group(1).strip()
+            params: dict = {}
+            inner = im.group(2)
+            for pm in _re.finditer(_PARAM_RE, inner):
+                params[pm.group(1).strip()] = pm.group(2).strip()
+            if not params:
+                for pm in _re.finditer(_PARAM_SELF_RE, inner):
+                    params[pm.group(1).strip()] = ""
+            calls.append({
+                "id": f"call_{_uuid.uuid4().hex[:24]}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(params, ensure_ascii=False)},
+            })
+    cleaned = _re.sub(_TOOL_BLOCK_RE, "", content).strip()
+    return cleaned, calls
 
 
 def _new_stream_state() -> dict:
@@ -312,13 +521,46 @@ def _advance_stream(state: dict, chunk: dict) -> list:
 
 
 async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: int = 45000) -> AsyncIterator[dict]:
-    """一次完整对话：建会话 → PoW → SSE → 产出 OpenAI chunk。"""
+    """一次完整对话：建会话 → PoW → SSE → 产出 OpenAI chunk。
+
+    支持 OpenAI 风格 content parts：image_url(data URL) / file(file_data) 会自动上传到网页端
+    并用 ref_file_ids 引用；也支持调用方直接传 ref_file_ids（已上传的 file_id）。
+    """
     model = str(model_id or "deepseek-chat")
-    is_think = ("think" in model) or ("r1" in model) or bool(body.get("thinking_enabled"))
+    effort = str(body.get("reasoning_effort") or "").strip().lower()
+    if effort in ("none", "off"):
+        effort_on = False
+    elif effort in ("low", "medium", "high", "xhigh", "max"):
+        effort_on = True
+    else:
+        effort_on = False
+    is_think = ("think" in model) or ("r1" in model) or bool(body.get("thinking_enabled")) or effort_on
     is_search = ("search" in model) or bool(body.get("search_enabled"))
     prompt = _prompt_of(body)
+    tools = body.get("tools") if isinstance(body.get("tools"), list) else None
+    if tools:
+        prompt = _inject_tools(prompt, tools)
+    ref_file_ids = [str(x) for x in (body.get("ref_file_ids") or []) if x]
     timeout = httpx.Timeout(connect=15.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
+    uploads = _collect_inline_uploads(body)
     async with httpx.AsyncClient(timeout=timeout) as client:
+        # 上传内联附件（图片 / 文件）→ 等解析就绪 → 加入 ref_file_ids
+        for up in uploads:
+            if up.get("kind") == "image_url" and up.get("url"):
+                try:
+                    r = await client.get(up["url"], timeout=60.0)
+                    if r.status_code == 200 and r.content:
+                        fid = await upload_file(credential, "image", r.content, r.headers.get("content-type") or "image/png", timeout_ms)
+                        await wait_file_ready(credential, fid, timeout_ms)
+                        ref_file_ids.append(fid)
+                except Exception:
+                    pass
+                continue
+            if up.get("data"):
+                fid = await upload_file(credential, up.get("name") or "upload.bin", up["data"],
+                                        up.get("mime") or "application/octet-stream", timeout_ms)
+                await wait_file_ready(credential, fid, timeout_ms)
+                ref_file_ids.append(fid)
         sess = await _post_json(client, credential, "/api/v0/chat_session/create", {})
         sid = ((sess.get("data") or {}).get("biz_data") or {}).get("chat_session", {}).get("id") \
             or ((sess.get("data") or {}).get("biz_data") or {}).get("id")
@@ -329,7 +571,7 @@ async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: i
         challenge = (((pow_j.get("data") or {}).get("biz_data") or {}).get("challenge")) or {}
         pow_header = solve_challenge(challenge)
         payload = {"chat_session_id": sid, "parent_message_id": None, "model_type": "default",
-                   "prompt": prompt, "ref_file_ids": [], "thinking_enabled": is_think,
+                   "prompt": prompt, "ref_file_ids": ref_file_ids, "thinking_enabled": is_think,
                    "search_enabled": is_search, "action": None, "preempt": False}
         headers = _auth_headers(credential, {"content-type": "application/json",
                                               "x-ds-pow-response": pow_header})
@@ -382,7 +624,15 @@ async def chat_complete(credential: dict, model_id: str, body: dict, timeout_ms:
     pout = max(1, len(content + reasoning) // 3)
     usage = {"prompt_tokens": pin, "completion_tokens": pout, "total_tokens": pin + pout}
     message = {"role": "assistant", "content": content}
+    finish = "stop"
+    # 若请求带 tools：解析 <tool_calls> 块 → OpenAI tool_calls
+    if isinstance(body.get("tools"), list) and body.get("tools"):
+        cleaned, tool_calls = _parse_tool_calls(content)
+        if tool_calls:
+            message["content"] = cleaned or None
+            message["tool_calls"] = tool_calls
+            finish = "tool_calls"
     if reasoning:
         message["reasoning_content"] = reasoning
     return {"id": cid, "object": "chat.completion", "created": created, "model": model_id,
-            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}], "usage": usage}, usage
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}, usage

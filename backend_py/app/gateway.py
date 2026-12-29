@@ -499,6 +499,32 @@ async def _relay_deepseek_web(request: Request, vkey: dict, entry: dict, model: 
         if not cred:
             continue
         try:
+            # 带 tools 的流式请求：网页端工具调用是提示词工程 + 整段解析，无法边流边解析 → 先非流式聚合，再转 SSE 输出
+            if streaming and isinstance(body.get("tools"), list) and body.get("tools"):
+                result, usage = await dsw.chat_complete(cred, model_id, body, timeout_ms)
+                msg = (result.get("choices") or [{}])[0].get("message") or {}
+                cid = result.get("id") or "chatcmpl"
+                now = int(time.time())
+
+                async def sse_gen():
+                    yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
+                    if msg.get("reasoning_content"):
+                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'reasoning_content': msg['reasoning_content']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
+                    if msg.get("content"):
+                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'content': msg['content']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
+                    if msg.get("tool_calls"):
+                        for i, tc in enumerate(msg["tool_calls"]):
+                            tc.setdefault("index", i)
+                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'tool_calls': msg['tool_calls']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
+                    finish = (result.get("choices") or [{}])[0].get("finish_reason") or ("tool_calls" if msg.get("tool_calls") else "stop")
+                    yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}], 'usage': result.get('usage')}, ensure_ascii=False)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    log_request(vkey.get("id"), "deepseek-web", model, 200, int((time.monotonic()-started)*1000),
+                                usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path,
+                                owner=vkey.get("owner"))
+                return StreamingResponse(sse_gen(), media_type="text/event-stream",
+                                         headers={"cache-control": "no-cache, no-transform",
+                                                  "connection": "keep-alive", "x-accel-buffering": "no"})
             if streaming:
                 agen = dsw.chat_direct(cred, model_id, body, timeout_ms)
                 first = None
