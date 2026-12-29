@@ -904,6 +904,73 @@ async def t2a_websocket(token: str, body: dict, site: str = "cn", timeout: float
             "segments": len(chunks), "model": model}
 
 
+async def t2a_websocket_bidi(token: str, body: dict, site: str = "cn", timeout: float = 120.0) -> dict:
+    """双向 WebSocket 语音合成（``/ws/v1/t2a_v2_bidi``）：服务端自动攒句、可打断。
+
+    事件流：connected_success → task_start → task_started → task_continue（可任意粒度）
+    → task_continued / sentence_start / sentence_end → task_flush / task_finish → task_finished。
+    ``text`` 可为字符串或字符串数组（数组时逐条发送，模拟流式）。
+    """
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    text = body.get("text")
+    texts = [str(t) for t in text] if isinstance(text, list) else ([str(text)] if text else [])
+    if not texts:
+        return {"ok": False, "error": "缺少 text"}
+    model = str(body.get("model") or "speech-2.8-hd")
+    start_msg: dict[str, Any] = {"event": "task_start", "model": model}
+    if isinstance(body.get("voice_setting"), dict):
+        start_msg["voice_setting"] = body["voice_setting"]
+    if isinstance(body.get("audio_setting"), dict):
+        start_msg["audio_setting"] = body["audio_setting"]
+    try:
+        import websockets
+    except Exception as exc:
+        return {"ok": False, "error": f"当前环境缺少 websockets 库：{exc}"}
+    import json as _json
+    host = "api.minimax.io" if str(site or "cn").lower() == "global" else "api.minimax.cn"
+    url = f"wss://{host}/ws/v1/t2a_v2_bidi"
+    chunks: list[str] = []
+    sentences: list[dict] = []
+    try:
+        async with websockets.connect(url, additional_headers={
+                "Authorization": f"Bearer {token}"}, open_timeout=timeout,
+                max_size=None) as ws:
+            await ws.send(_json.dumps(start_msg, ensure_ascii=False))
+            # 首条可能是 connected_success 或 task_started，都接受
+            got_started = False
+            for _ in range(2):
+                m0 = _json.loads(await ws.recv())
+                if m0.get("event") == "task_started":
+                    got_started = True
+                    break
+                if m0.get("event") == "connected_success":
+                    continue
+            if not got_started:
+                return {"ok": False, "error": "task_start 未返回 task_started"}
+            for t in texts:
+                await ws.send(_json.dumps({"event": "task_continue", "text": t}, ensure_ascii=False))
+            await ws.send(_json.dumps({"event": "task_flush"}))
+            await ws.send(_json.dumps({"event": "task_finish"}))
+            while True:
+                msg = _json.loads(await ws.recv())
+                ev = msg.get("event")
+                if ev == "sentence_end":
+                    sentences.append({"text": msg.get("text") or "",
+                                      "time_begin": msg.get("time_begin"),
+                                      "time_end": msg.get("time_end")})
+                d = msg.get("data") or {}
+                if isinstance(d, dict) and d.get("audio"):
+                    chunks.append(str(d["audio"]))
+                if ev == "task_finished":
+                    break
+    except Exception as exc:
+        return {"ok": False, "error": f"WebSocket 失败：{str(exc)[:200]}"}
+    joined = "".join(chunks)
+    return {"ok": True, "audioHex": joined, "bytes": len(joined) // 2,
+            "segments": len(chunks), "sentences": sentences, "model": model}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -986,6 +1053,8 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
         return await text_chat_v2(token, b, site)
     if act == "t2a-ws":
         return await t2a_websocket(token, b, site)
+    if act == "t2a-ws-bidi":
+        return await t2a_websocket_bidi(token, b, site)
     if act == "models-list":
         return await models_list(token, style=str(b.get("style") or "openai"),
                                  limit=int(b.get("limit") or 0) or None,

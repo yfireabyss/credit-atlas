@@ -580,3 +580,9 @@ def test_t2a_websocket_collects_segments(monkeypatch):
     assert out["ok"] and out["audioHex"] == "aabb" and out["bytes"] == 2 and out["segments"] == 2
     assert '"task_start"' in sent[0] and '"task_continue"' in sent[1]
     assert asyncio.run(m.t2a_websocket("sk", {"voice_setting": {}}))["ok"] is False
+
+
+def test_t2a_websocket_bidi_exists():
+    m = _load()
+    assert hasattr(m, "t2a_websocket_bidi")
+    assert asyncio.run(m.t2a_websocket_bidi("sk", {}))["ok"] is False
