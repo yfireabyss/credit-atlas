@@ -663,19 +663,26 @@ async def api_platform_providers(request: Request):
         return err
     plugins = (PLUGIN_RESULT.get("manifests") or []) if PLUGIN_MANAGER else []
     data = get_platform()
-    providers = []
+    # 内置供应商始终在列（WorkBuddy / Trae / MiniMax），不因新增插件而消失
+    providers = [
+        {"id": "workbuddy", "name": "WorkBuddy", "enabled": True, "builtin": True, "capabilities": ["login", "relay"], "ui": {"region": True}},
+        {"id": "trae", "name": "Trae", "enabled": True, "builtin": True, "capabilities": ["login", "relay"], "ui": {"authCode": True}},
+        {"id": "minimax", "name": "MiniMax", "enabled": True, "builtin": True, "capabilities": ["credentials"], "ui": {}},
+    ]
+    seen = {p["id"] for p in providers}
     for p in (data.get("providers") or []):
-        providers.append({"id": p.get("id"), "name": p.get("name") or p.get("id"),
-                          "enabled": p.get("enabled", True), "builtin": bool(p.get("builtin")),
-                          "capabilities": p.get("capabilities") or [], "ui": p.get("ui")})
+        pid = p.get("id")
+        if pid and pid not in seen:
+            providers.append({"id": pid, "name": p.get("name") or pid,
+                              "enabled": p.get("enabled", True), "builtin": bool(p.get("builtin")),
+                              "capabilities": p.get("capabilities") or [], "ui": p.get("ui")})
+            seen.add(pid)
     for m in plugins:
-        if "provider" in (m.get("capabilities") or []):
+        if "provider" in (m.get("capabilities") or []) and m["id"] not in seen:
             providers.append({"id": m["id"], "name": m.get("name") or m["id"],
                               "enabled": True, "builtin": m.get("builtin", False),
                               "capabilities": m.get("capabilities") or [], "ui": m.get("ui")})
-    if not providers:
-        providers = [{"id": "workbuddy", "name": "WorkBuddy", "enabled": True, "builtin": True, "capabilities": []},
-                     {"id": "trae", "name": "Trae", "enabled": True, "builtin": True, "capabilities": []}]
+            seen.add(m["id"])
     return {"providers": providers}
 
 
