@@ -30,6 +30,7 @@ def test_automatic_tick_signs_one_account_per_tick(monkeypatch):
     ], "settings": {"checkinEnabled": True, "checkinIntervalMs": 300000}, "checkins": []}
     monkeypatch.setattr(ck, "get_platform", lambda: store)
     monkeypatch.setattr(ck, "save_platform", lambda d: None)
+    monkeypatch.setattr(ck, "update_platform", lambda fn: fn(store))
     called = []
     async def fake(account):
         called.append(account["id"])
@@ -62,6 +63,7 @@ def test_checkin_after_grant_runs_for_new_account(monkeypatch):
     ], "settings": {}, "checkins": []}
     monkeypatch.setattr(ck, "get_platform", lambda: store)
     monkeypatch.setattr(ck, "save_platform", lambda d: None)
+    monkeypatch.setattr(ck, "update_platform", lambda fn: fn(store))
     called = []
 
     async def fake(account):

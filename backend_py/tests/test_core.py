@@ -320,7 +320,12 @@ def test_keepalive_scheduler_runs_only_idle_accounts(monkeypatch):
     provider_hub.clear()
     provider_hub.register("deepseek-web", {"platform": "DeepSeek web端", "keepalive": ka})
     monkeypatch.setattr(keepalive, "get_platform", lambda: data)
-    monkeypatch.setattr(keepalive, "save_platform", lambda d: None)
+
+    def _update(mutate):
+        mutate(data)
+        return None
+
+    monkeypatch.setattr("app.platform_state.update_platform", _update)
     try:
         res = asyncio.run(keepalive.run_keepalive())
         assert called == ["ds1"], called

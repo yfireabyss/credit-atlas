@@ -110,8 +110,8 @@ def note_activity(acc: dict | str) -> None:
 async def run_keepalive(account_id: str | None = None, force: bool = False) -> dict:
     """对长期未用且注册了 keepalive 钩子的账号执行一次保活。"""
     async with _LOCK:
+        from .platform_state import update_platform
         cfg = _enabled_settings()
-        from . import accounts as _accounts
         data = get_platform()
         accounts = data.get("accounts") or []
         plat_set = keepalive_platforms()
@@ -136,16 +136,27 @@ async def run_keepalive(account_id: str | None = None, force: bool = False) -> d
             except Exception as exc:
                 r = {"ok": False, "status": "error", "error": str(exc)[:200]}
             ok = bool(r.get("ok"))
-            ka = dict(acc.get("keepalive") or {})
-            ka.update({"lastRunAt": _now_iso(), "lastStatus": "active" if ok else (r.get("status") or "error"),
-                       "lastError": "" if ok else str(r.get("error") or "")[:300]})
-            acc["keepalive"] = ka
+            aid = str(acc.get("id") or acc.get("accountId") or "")
+            stamp = _now_iso()
+            # 关键：await 期间其它模块可能已改写 platform.json，不能拿旧快照整份覆盖。
+            # 每个账号单独做一次「读最新 → 只改自己那一行 → 写回」的原子更新。
+            def _mut(d, _aid=aid, _ok=ok, _status=(r.get("status") or "error"),
+                     _err=(r.get("error") or ""), _stamp=stamp):
+                for a in d.get("accounts") or []:
+                    if str(a.get("id")) == _aid or str(a.get("accountId")) == _aid:
+                        ka = dict(a.get("keepalive") or {})
+                        ka.update({"lastRunAt": _stamp,
+                                   "lastStatus": "active" if _ok else _status,
+                                   "lastError": "" if _ok else str(_err)[:300]})
+                        a["keepalive"] = ka
+                        break
+            if aid:
+                update_platform(_mut)
             results.append({"accountId": acc.get("id"), "platform": acc.get("platform"),
-                            "account": acc.get("account"), "ok": ok, "status": ka["lastStatus"],
-                            "error": ka["lastError"], "startedAt": started, "finishedAt": _now_iso()})
-        if results:
-            data["accounts"] = accounts
-            save_platform(data)
+                            "account": acc.get("account"), "ok": ok,
+                            "status": "active" if ok else (r.get("status") or "error"),
+                            "error": "" if ok else str(r.get("error") or "")[:300],
+                            "startedAt": started, "finishedAt": _now_iso()})
         return {"ok": True, "checked": len(results), "results": results}
 
 

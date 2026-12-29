@@ -10,7 +10,7 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 import httpx
 from .config import settings
-from .platform_state import get_platform, save_platform
+from .platform_state import get_platform, save_platform, update_platform
 from . import provider_hub
 
 CHECKIN_PLATFORMS: set[str] = set()
@@ -75,20 +75,29 @@ async def run_checkins(account_id: str | None = None) -> dict:
                 results.append({"accountId": acc.get("id"), "platform": acc.get("platform"), **r})
                 continue
             ok = r.get("ok") is True
-            ck = dict(acc.get("checkin") or {})
-            ck.update({"lastRunAt": finished, "lastStatus": r.get("status"), "lastError": "" if ok else str(r.get("message") or "")})
-            acc["checkin"] = ck
             item = {"id": f"chk_{uuid.uuid4().hex[:24]}", "accountId": acc.get("id"), "platform": acc.get("platform"),
                     "ok": ok, "status": r.get("status"), "message": str(r.get("message") or "")[:300],
                     "account": acc.get("account") or acc.get("accountId"), "startedAt": started, "finishedAt": finished}
             if r.get("credit") is not None:
                 item["credit"] = r.get("credit")
-            history = data.setdefault("checkins", [])
-            history.append(item)
-            data["checkins"] = history[-2000:]
             results.append(item)
-        data["accounts"] = accounts
-        save_platform(data)
+        # 签到期间有 await（每个账号的签到请求），不能拿旧快照整份覆盖 platform.json：
+        # 只把本次签到的结果按账号单独改到最新数据上（一次原子读改写）。
+
+        def _apply(d):
+            by_id = {str(a.get("id") or a.get("accountId") or ""): a for a in (d.get("accounts") or [])}
+            hist = d.setdefault("checkins", [])
+            for item in results:
+                a = by_id.get(str(item.get("accountId") or ""))
+                if a is not None:
+                    ck = dict(a.get("checkin") or {})
+                    ck.update({"lastRunAt": item.get("finishedAt"), "lastStatus": item.get("status"),
+                               "lastError": "" if item.get("ok") else str(item.get("message") or "")})
+                    a["checkin"] = ck
+                hist.append(item)
+            d["checkins"] = hist[-2000:]
+
+        update_platform(_apply)
         return {"ok": True, "results": results}
 
 

@@ -74,3 +74,17 @@ def users_public() -> list[dict]:
                     "usedCredits": float(u.get("usedCredits") or 0), "createdAt": u.get("createdAt"),
                     "lastLoginAt": u.get("lastLoginAt")})
     return out
+
+
+def update_platform(mutate):
+    """原子读改写 platform.json：读最新 → 交给 mutate 修改 → 写回，全程持锁。
+
+    用途：需要「读一份快照、做一段 await、再写回」的模块（**不可**沿用旧快照整份覆盖，
+    否则会吃掉别的并发写），改为每个账号一次很小的「读→改→写」窗口。
+    mutate(data) 返回非 None 时把该值作为返回值。
+    """
+    with _LOCK:
+        data = _read_json(platform_path(), {"version": 2, "settings": {}, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []})
+        r = mutate(data)
+        _write_json(platform_path(), data)
+        return r
