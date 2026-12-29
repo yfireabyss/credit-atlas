@@ -136,3 +136,18 @@ def test_backfill_labels_skips_phone_labeled_and_records_failure(sandbox, monkey
 def _run(coro):
     import asyncio
     return asyncio.run(coro)
+
+
+# ---------------- 签到（MiniMax 官方接口口径） ----------------
+def _make_signin(body_status, claim_result=None, points=400):
+    """构造 signin/status 与 claim 的假响应。"""
+    days = [{"day_no": 1, "points": 400, "status": body_status, "is_today": True, "bonus_points": 0}]
+    return days, claim_result, points
+
+
+def test_checkin_minimax_registered_as_capability():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mmplug", os.path.join(ROOT, "plugins", "py", "minimax.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert "checkin" in m.plugin["capabilities"]
