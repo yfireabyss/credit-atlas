@@ -129,6 +129,17 @@ if (mysqlConfigured()) {
   await initMysqlStore({ dataDir: DATA, credDir: CRED_DIR });
 }
 auth.seedUser(ADMIN_USER, ADMIN_PASS);
+if (process.env.SUPERADMIN_USER && process.env.SUPERADMIN_PASS) {
+  auth.seedUser(process.env.SUPERADMIN_USER, process.env.SUPERADMIN_PASS, { role: 'superadmin', allowWebLogin: process.env.SUPERADMIN_WEB_LOGIN === 'true' });
+}
+// 首次升级：若系统里还没有超级管理员，将环境变量管理员提升为超级管理员（保留Web登录）
+try {
+  const hasSuper = auth.listUsers().some(u => u.role === 'superadmin');
+  const adminRec = auth.getUser(ADMIN_USER);
+  if (!hasSuper && adminRec && auth.normalizeRole(adminRec.role) !== 'superadmin') {
+    auth.updateUser(ADMIN_USER, { role: 'superadmin', allowWebLogin: true });
+  }
+} catch { /* ignore */ }
 
 setCollectPlugins(listProviderPlugins());
 const store = new Store(path.join(DATA, 'usage.sqlite'));
@@ -263,6 +274,8 @@ async function pollOnce() {
       },
     );
     store.writeRows(rows, started);
+    // 上游账单回填：按 1:1 把采集到的每题积分扣到对应用户账号
+    try { platform.reconcileCredits(rows); } catch (e) { console.error('[credits] reconcile failed', String(e?.message || e).slice(0, 120)); }
     store.writeBalances(balances, started);
     // MiniMax 官方只给额度包累计消耗，按相邻余额快照推导时间分摊增量
     const todayCst = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -303,14 +316,14 @@ function identify(req) {
   const sess = auth.verifySession(secret);
   if (sess) {
     const u = auth.getUser(sess.user);
-    if (!u || u.disabled) return null;
-    return { actor: sess.user, scopes: ['read', 'write'], kind: 'session', role: u.role === 'admin' ? 'admin' : 'user' };
+    if (!u || u.disabled || u.allowWebLogin === false) return null;
+    return { actor: sess.user, scopes: ['read', 'write'], kind: 'session', role: auth.normalizeRole(u.role) };
   }
   const key = auth.verifyApiKey(secret);
   if (key) {
     const u = auth.getUser(key.user);
     if (u && u.disabled) return null;
-    return { actor: `${key.user}:${key.name}`, scopes: key.scopes, kind: 'apikey', keyId: key.id, owner: key.user, role: u?.role === 'admin' ? 'admin' : 'user' };
+    return { actor: `${key.user}:${key.name}`, scopes: key.scopes, kind: 'apikey', keyId: key.id, owner: key.user, role: auth.normalizeRole(u?.role) };
   }
   return null;
 }
@@ -331,6 +344,13 @@ async function handleApi(req, res, url) {
     const user = String(body.user ?? body.u ?? '').trim();
     const pass = String(body.pass ?? body.p ?? '');
     const ok = user && pass && auth.checkPassword(user, pass);
+    if (ok) {
+      const u = auth.getUser(user);
+      if (u && u.allowWebLogin === false) {
+        auth.audit({ actor: user, kind: 'login', action: 'login', ok: false, ip: clientIp(req), detail: 'web_login_disabled' });
+        return sendJson(res, 403, { error: '该账号不允许从 Web 端登录（超级管理员默认关闭，如需登录请在账号设置中开启「允许 Web 登录」）' });
+      }
+    }
     auth.audit({ actor: user || '(空)', kind: 'login', action: 'login', ok, ip: clientIp(req) });
     if (!ok) return sendJson(res, 401, { error: '用户名或密码错误' });
     // 15 日免登录：勾选后服务端 session 也延长到 15 天；不勾则用默认 7 天。
@@ -381,7 +401,9 @@ async function handleApi(req, res, url) {
   const rl = auth.rateLimit(id.kind + ':' + id.actor, 300, 60000);
   if (!rl.ok) return sendJson(res, 429, { error: `请求过于频繁（${rl.count}/${rl.max} 每分钟）` });
 
-  const isAdmin = id.role === 'admin';
+  const role = auth.normalizeRole(id.role);
+  const isSuper = role === 'superadmin';
+  const isAdmin = role === 'admin' || isSuper;
   const needAdmin = (action) => {
     if (isAdmin) return true;
     auth.audit({ actor: id.actor, kind: id.kind, action, ok: false, ip: clientIp(req), detail: '需要管理员权限' });
@@ -398,14 +420,14 @@ async function handleApi(req, res, url) {
   if (p === '/api/me' && req.method === 'GET') {
     const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
     const me = auth.getUserPublic(owner);
-    const isAdmin = me && me.role === 'admin';
-    let usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
+    const isAdmin = me && (me.role === 'admin' || me.role === 'superadmin');
+    let usage = { requests: 0, inputTokens: 0, outputTokens: 0, credit: 0 };
     try {
       // 普通用户按 owner 归属统计；管理员看到全平台（含管理员自用、owner 为空的历史密钥与请求）
       const r = (isAdmin
-        ? platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests").get()
-        : platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens FROM requests WHERE owner = ?").get(owner)) || {};
-      usage = { requests: Number(r.requests) || 0, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0 };
+        ? platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests").get()
+        : platform.db.prepare("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE owner = ?").get(owner)) || {};
+      usage = { requests: Number(r.requests) || 0, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0, credit: Math.round((Number(r.credit) || 0) * 10000) / 10000 };
     } catch { /* ignore */ }
     // 该用户的网关虚拟密钥（不含明文与哈希）与最近请求
     let keys = [];
@@ -459,16 +481,59 @@ async function handleApi(req, res, url) {
     if (req.method === 'DELETE') { platform.revokeVirtualKey(keyId); return sendJson(res, 200, { ok: true }); }
   }
 
-  // 用户管理（仅管理员）
+  // API 连接与用量总览（管理员）：按账号 + Key + 模型汇总 token 与积分
+  if (p === '/api/usage/apiconnections' && req.method === 'GET') {
+    if (!needAdmin('usage.apiconnections')) return sendJson(res, 403, { error: '需要管理员权限' });
+    try {
+      const users = auth.listUsers().filter(u => isSuper || auth.roleRank(u.role) <= 2);
+      const keys = platform.listVirtualKeys();
+      const keyRows = platform.db.prepare(`SELECT key_id AS keyId, owner,
+          COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
+          COALESCE(SUM(cache_read),0) AS cacheRead, COALESCE(SUM(cache_write),0) AS cacheWrite,
+          COALESCE(SUM(credit),0) AS credit, MAX(created_at) AS lastUsedAt
+        FROM requests WHERE key_id IS NOT NULL GROUP BY key_id`).all();
+      const keyById = new Map(keyRows.map(r => [String(r.keyId), r]));
+      const modelRows = platform.db.prepare(`SELECT key_id AS keyId, provider, model, upstream_model AS upstreamModel,
+          COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens,
+          COALESCE(SUM(cache_read),0) AS cacheRead, COALESCE(SUM(credit),0) AS credit, MAX(created_at) AS lastUsedAt
+        FROM requests WHERE key_id IS NOT NULL GROUP BY key_id, provider, model, upstream_model`).all();
+      const modelsByKey = new Map();
+      for (const m of modelRows) {
+        const k = String(m.keyId);
+        if (!modelsByKey.has(k)) modelsByKey.set(k, []);
+        modelsByKey.get(k).push({ ...m, credit: Math.round((Number(m.credit) || 0) * 10000) / 10000 });
+      }
+      const keyList = keys.map(k => {
+        const u = keyById.get(String(k.id)) || {};
+        return { ...k, requests: Number(u.requests) || 0, inputTokens: Number(u.inputTokens) || 0, outputTokens: Number(u.outputTokens) || 0,
+          cacheRead: Number(u.cacheRead) || 0, cacheWrite: Number(u.cacheWrite) || 0, credit: Math.round((Number(u.credit) || 0) * 10000) / 10000,
+          lastUsedAt: u.lastUsedAt || k.lastUsedAt || null, models: modelsByKey.get(String(k.id)) || [] };
+      });
+      const accountList = users.map(u => {
+        const own = keyList.filter(k => k.owner === u.name);
+        return { name: u.name, role: u.role, credits: u.credits, totalCredits: u.totalCredits, usedCredits: u.usedCredits,
+          keyCount: own.length, activeKeyCount: own.filter(k => !k.revoked && k.enabled !== false).length,
+          connected: own.some(k => k.lastUsedAt && (!k.revoked)), keys: own.length,
+          requests: own.reduce((a, k) => a + k.requests, 0), inputTokens: own.reduce((a, k) => a + k.inputTokens, 0),
+          outputTokens: own.reduce((a, k) => a + k.outputTokens, 0), credit: Math.round(own.reduce((a, k) => a + k.credit, 0) * 10000) / 10000 };
+      });
+      return sendJson(res, 200, { accounts: accountList, keys: keyList });
+    } catch (e) { return sendJson(res, 500, { error: String(e?.message || e) }); }
+  }
+
+  // 用户管理：超级管理员可管理普通管理员与普通用户；普通管理员仅可管理普通用户
   if (p === '/api/users' && req.method === 'GET') {
     if (!needAdmin('users.list')) return sendJson(res, 403, { error: '需要管理员权限' });
-    return sendJson(res, 200, { data: auth.listUsers(), authSettings: auth.getAuthSettings() });
+    let data = auth.listUsers();
+    if (!isSuper) data = data.filter(u => u.role !== 'superadmin');
+    return sendJson(res, 200, { data, authSettings: auth.getAuthSettings(), actorRole: role });
   }
   if (p === '/api/users' && req.method === 'POST') {
     if (!needAdmin('users.create')) return sendJson(res, 403, { error: '需要管理员权限' });
     const body = await readBody(req);
     try {
-      const user = auth.createUser({ name: body.name ?? body.user, pass: body.pass ?? body.password, role: body.role || 'user', credits: Number(body.credits ?? body.initialCredits ?? 0) || 0 });
+      if (role !== 'superadmin' && body.role === 'superadmin') throw new Error('只有超级管理员可以创建超级管理员');
+      const user = auth.createUser({ name: body.name ?? body.user, pass: body.pass ?? body.password, role: body.role || 'user', credits: Number(body.credits ?? body.initialCredits ?? 0) || 0, allowWebLogin: body.allowWebLogin });
       auth.audit({ actor: id.actor, kind: 'admin', action: 'users.create', ok: true, ip: clientIp(req), detail: user.user });
       return sendJson(res, 200, { ok: true, user });
     } catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
@@ -482,12 +547,19 @@ async function handleApi(req, res, url) {
   if (userMatch) {
     if (!needAdmin('users.' + req.method.toLowerCase())) return sendJson(res, 403, { error: '需要管理员权限' });
     const uname = decodeURIComponent(userMatch[1]);
+    const target = auth.getUser(uname);
+    if (!target) return sendJson(res, 404, { error: '用户不存在' });
+    const targetRole = auth.normalizeRole(target.role);
+    const allowed = isSuper ? true : targetRole !== 'superadmin';
+    if (!allowed) return sendJson(res, 403, { error: '无权管理该角色账号' });
     if (req.method === 'PATCH') {
       const body = await readBody(req);
+      if (!isSuper && body.role === 'superadmin') return sendJson(res, 403, { error: '普通管理员不能设置超级管理员角色' });
       try { const user = auth.updateUser(uname, body); auth.audit({ actor: id.actor, kind: 'admin', action: 'users.update', ok: true, ip: clientIp(req), detail: uname }); return sendJson(res, 200, { ok: true, user }); }
       catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
     }
     if (req.method === 'DELETE') {
+      if (uname === id.actor) return sendJson(res, 400, { error: '不能删除当前登录账号' });
       try { auth.deleteUser(uname); auth.audit({ actor: id.actor, kind: 'admin', action: 'users.delete', ok: true, ip: clientIp(req), detail: uname }); return sendJson(res, 200, { ok: true }); }
       catch (error) { return sendJson(res, 400, { error: String(error?.message || error) }); }
     }
