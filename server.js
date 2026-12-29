@@ -458,7 +458,7 @@ async function handleApi(req, res, url) {
   }
 
   // 管理接口仅管理员可访问（普通用户只能用网关中转与查看自己）
-  if (!isAdmin && (p.startsWith('/api/platform/') || p === '/api/dashboard' || p === '/api/query' || p === '/api/accounts' || p === '/api/balances' || p === '/api/credentials' || p === '/api/audit' || p === '/api/keys' || p.startsWith('/api/keys/') || p === '/api/poll/status' || p === '/api/poll/history' || p === '/api/poll/now' || p === '/api/expiring')) {
+  if (!isAdmin && (p.startsWith('/api/platform/') || p === '/api/dashboard' || p === '/api/query' || p === '/api/accounts' || p === '/api/balances' || p === '/api/credentials' || p === '/api/audit' || p === '/api/keys' || p.startsWith('/api/keys/') || p === '/api/poll/status' || p === '/api/poll/history' || p === '/api/poll/now' || p === '/api/expiring' || p === '/api/credits/detail')) {
     return sendJson(res, 403, { error: '需要管理员权限' });
   }
 
@@ -489,6 +489,18 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { data });
   }
   if (p === '/api/balances') return sendJson(res, 200, { data: store.latestBalances() });
+  // 积分消耗明细（专用表 credits_detail）：?platform=&accountId=&month=YYYY-MM&from=&to=&limit=
+  if (p === '/api/credits/detail') {
+    const g = url.searchParams;
+    return sendJson(res, 200, store.queryCreditsDetail({
+      platform: g.get('platform') || undefined,
+      accountId: g.get('accountId') || undefined,
+      month: g.get('month') || undefined,
+      from: g.get('from') || undefined,
+      to: g.get('to') || undefined,
+      limit: Number(g.get('limit') || 500),
+    }));
+  }
 
   // 今日看板：一次返回首页所需的全部汇总（避免前端多次往返）
   if (p === '/api/dashboard') {
