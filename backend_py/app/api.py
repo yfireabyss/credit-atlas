@@ -1872,8 +1872,9 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
         os.makedirs(vdir, exist_ok=True)
         fname = f"{uid}.json"
         json.dump(doc, open(os.path.join(vdir, fname), "w", encoding="utf-8"), ensure_ascii=False)
-        aid = hashlib.sha256(f"WorkBuddy:{uid}/{fname}".encode()).hexdigest()
-        acct_name, acct_id, file_rel = nickname, uid, f"workbuddy-vault/cn/{fname}"
+        file_rel = f"workbuddy-vault/cn/{fname}"
+        aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()
+        acct_name, acct_id = nickname, uid
     elif platform == "Trae":
         uid = str(acc.get("userId") or acc.get("accountId") or "")
         name = str(acc.get("accountName") or acc.get("account") or uid)
@@ -1893,8 +1894,9 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
                           "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
         os.makedirs(settings.cred_dir, exist_ok=True)
         json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-        aid = hashlib.sha256(f"Trae:{uid}/{name}".encode()).hexdigest()
-        acct_name, acct_id, file_rel = name, uid, ".trae-auth.cn.json"
+        file_rel = ".trae-auth.cn.json"
+        aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
+        acct_name, acct_id = name, uid
     else:
         return acc
     existing = next((a for a in accounts if str(a.get("id")) == aid), None)
