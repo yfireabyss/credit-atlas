@@ -1,4 +1,4 @@
-"""MiniMax 供应商插件（Python 契约 v1）——按 MiniMax 开放平台官方文档实现。
+"""MiniMax 供应商插件（Python 契约 v1）——按 MiniMax 官方文档实现直连与缓存。
 
 官方端点（platform.minimax.cn/docs）
 ------------------------------------
@@ -20,17 +20,15 @@
 1. ``GET  /api/plugins/minimax``             —— 状态与配置摘要（不输出任何密钥明文）；
 2. ``POST /api/plugins/minimax/chat``        —— 转发一次（OpenAI 形状入，Anthropic 形状出）；
 3. ``POST /api/plugins/minimax/probe-cache`` —— 连发两次相同请求，实测缓存命中；
-4. ``POST /api/plugins/minimax/login/start`` / ``/login/poll`` —— 设备码授权登录。
+4. ``POST /api/plugins/minimax/login/start`` / ``/login/poll`` —— 设备码授权（授权后写回凭据池）；
+5. 向核心注册 provider 钩子：``probe`` / ``refresh`` / ``save_credential`` / ``persist_account`` /
+   ``login_start`` / ``login_poll``。
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
-import secrets
 import sys
-import time
 from typing import Any
 
 import httpx
@@ -39,35 +37,39 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import importlib  # noqa: E402
+from minimax_impl import login as _mm_login  # noqa: E402
+from minimax_impl import pool as _mm_pool  # noqa: E402
+from minimax_impl import probe as _mm_probe  # noqa: E402
+from minimax_impl import refresh as _mm_refresh  # noqa: E402
+
+# ⚠️ 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，
+# 直接 import 会拿到旧代码（表现为「改了插件文件但线上行为没变」）。
+# 这里强制 reload，保证热重载真的加载到最新实现。
+mm_login = importlib.reload(_mm_login)
+mm_pool = importlib.reload(_mm_pool)
+mm_probe = importlib.reload(_mm_probe)
+mm_refresh = importlib.reload(_mm_refresh)
+
 # ---------------------------------------------------------------------------
 # 常量（官方协议值）
 # ---------------------------------------------------------------------------
-CLIENT_ID = "mcode-public"
-SCOPE = "agent.default"
-AUDIENCE = "agent-backend"
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
-
-SITE_CN = {
-    "id": "cn",
-    "accountHost": "https://account.minimax.cn",
-    "apiHost": "https://api.minimax.cn",
-    "anthropicBase": "https://api.minimax.cn/anthropic",
-    "openaiBase": "https://api.minimax.cn/v1",
-}
-SITE_GLOBAL = {
-    "id": "global",
-    "accountHost": "https://account.minimax.io",
-    "apiHost": "https://api.minimax.io",
-    "anthropicBase": "https://api.minimax.io/anthropic",
-    "openaiBase": "https://api.minimax.io/v1",
-}
-SITES = {"cn": SITE_CN, "global": SITE_GLOBAL}
-
 ANTHROPIC_VERSION = "2023-06-01"
 
-# 登录会话与已授权令牌（进程内；插件热加载会重建，属短态）
-_LOGIN_SESSIONS: dict[str, dict] = {}
-_TOKENS: dict[str, dict] = {}
+SITES = {
+    "cn": {
+        "id": "cn",
+        "accountHost": "https://account.minimax.cn",
+        "anthropicBase": "https://api.minimax.cn/anthropic",
+        "openaiBase": "https://api.minimax.cn/v1",
+    },
+    "global": {
+        "id": "global",
+        "accountHost": "https://account.minimax.io",
+        "anthropicBase": "https://api.minimax.io/anthropic",
+        "openaiBase": "https://api.minimax.io/v1",
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -109,12 +111,8 @@ def _admin_guard(auth, request):
     return None
 
 
-def _b64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
 def _site(cfg: dict) -> dict:
-    return SITES.get(str(cfg.get("site") or "cn").lower(), SITE_CN)
+    return SITES.get(str(cfg.get("site") or "cn").lower(), SITES["cn"])
 
 
 def _mask(value: str) -> str:
@@ -158,9 +156,7 @@ def _messages_of(body: dict) -> list[dict]:
         if not isinstance(m, dict):
             continue
         role = str(m.get("role") or "").lower()
-        if role in ("system", "developer"):
-            continue
-        if role not in ("user", "assistant"):
+        if role in ("system", "developer") or role not in ("user", "assistant"):
             continue
         content = m.get("content")
         if isinstance(content, str):
@@ -169,9 +165,8 @@ def _messages_of(body: dict) -> list[dict]:
             blocks = [b for b in content if isinstance(b, dict)]
         else:
             blocks = []
-        if not blocks:
-            continue
-        out.append({"role": role, "content": blocks})
+        if blocks:
+            out.append({"role": role, "content": blocks})
     return out
 
 
@@ -192,11 +187,7 @@ def _tools_of(body: dict) -> list[dict]:
                 schema = {"type": "object", "properties": {}}
         if not isinstance(schema, dict):
             schema = {"type": "object", "properties": {}}
-        tools.append({
-            "name": name,
-            "description": str(fn.get("description") or ""),
-            "input_schema": schema,
-        })
+        tools.append({"name": name, "description": str(fn.get("description") or ""), "input_schema": schema})
     return tools
 
 
@@ -205,7 +196,8 @@ def to_anthropic_payload(body: dict, cfg: dict) -> dict:
     shaping = _cache_shaping()
     payload: dict[str, Any] = {
         "model": str(body.get("model") or cfg.get("model") or "MiniMax-M4"),
-        "max_tokens": int(body.get("max_tokens") or body.get("max_completion_tokens") or cfg.get("maxTokens") or 4096),
+        "max_tokens": int(body.get("max_tokens") or body.get("max_completion_tokens")
+                           or cfg.get("maxTokens") or 4096),
         "messages": _messages_of(body),
     }
     system = _system_of(body)
@@ -215,7 +207,7 @@ def to_anthropic_payload(body: dict, cfg: dict) -> dict:
     if tools:
         payload["tools"] = tools
         choice = body.get("tool_choice")
-        if isinstance(choice, str) and choice in ("auto", "required", "none"):
+        if isinstance(choice, str) and choice in ("auto", "required"):
             payload["tool_choice"] = {"type": "any"} if choice == "required" else {"type": "auto"}
     for key in ("temperature", "top_p"):
         if body.get(key) is not None:
@@ -223,16 +215,33 @@ def to_anthropic_payload(body: dict, cfg: dict) -> dict:
     if isinstance(body.get("stop"), list) and body["stop"]:
         payload["stop_sequences"] = [str(x) for x in body["stop"]]
 
-    # 缓存断点：mode=auto 时只在 Anthropic 形状上游生效；explicit 无条件注入
     mode = str(cfg.get("cacheMode") or "auto")
+    max_bp = cfg.get("maxCacheBreakpoints")
+    min_tok = cfg.get("minCacheTokens")
     return shaping.apply_cache_breakpoints(
         payload,
         mode=mode,
-        max_breakpoints=int(cfg.get("maxCacheBreakpoints") if cfg.get("maxCacheBreakpoints") is not None
-                            else shaping.DEFAULT_MAX_BREAKPOINTS),
-        min_tokens=int(cfg.get("minCacheTokens") if cfg.get("minCacheTokens") is not None
-                       else shaping.DEFAULT_MIN_TOKENS),
+        max_breakpoints=int(max_bp if max_bp is not None else shaping.DEFAULT_MAX_BREAKPOINTS),
+        min_tokens=int(min_tok if min_tok is not None else shaping.DEFAULT_MIN_TOKENS),
     )
+
+
+def _count_breakpoints(payload: dict) -> int:
+    """统计请求里实际打上的缓存断点数量（用于回执与自检）。"""
+    total = 0
+    system = payload.get("system")
+    if isinstance(system, list):
+        total += sum(1 for b in system if isinstance(b, dict) and b.get("cache_control"))
+    for t in payload.get("tools") or []:
+        if isinstance(t, dict) and t.get("cache_control"):
+            total += 1
+    for m in payload.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        for b in m.get("content") or []:
+            if isinstance(b, dict) and b.get("cache_control"):
+                total += 1
+    return total
 
 
 # ---------------------------------------------------------------------------
@@ -269,116 +278,20 @@ def _pick_token(cfg: dict, body: dict) -> str:
     token = str(cfg.get("apiKey") or "").strip()
     if token:
         return token
-    return str(_TOKENS.get("default", {}).get("accessToken") or "")
+    # 凭据池里的账号（任一有有效 accessToken 的账号）
+    for row in mm_pool.accounts():
+        token = str((row.get("credential") or {}).get("accessToken") or "")
+        if token:
+            return token
+    return ""
 
 
 def _normalize_usage(usage: Any) -> dict:
-    shaping = _cache_shaping()
-    return shaping.normalize_cache_usage(usage)
+    return _cache_shaping().normalize_cache_usage(usage)
 
 
 def _hit_rate(usage: dict) -> float:
-    shaping = _cache_shaping()
-    return shaping.cache_hit_rate(usage)
-
-
-# ---------------------------------------------------------------------------
-# 设备码 OAuth
-# ---------------------------------------------------------------------------
-async def _device_start(cfg: dict) -> dict:
-    site = _site(cfg)
-    verifier = _b64url(secrets.token_bytes(48))
-    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-    form = {
-        "client_id": CLIENT_ID,
-        "scope": SCOPE,
-        "audience": AUDIENCE,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-    }
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(f"{site['accountHost']}/oauth2/device/code", data=form)
-    if resp.status_code != 200:
-        return {"ok": False, "error": f"设备码申请失败 HTTP {resp.status_code}：{resp.text[:200]}"}
-    d = resp.json()
-    device_code = str(d.get("device_code") or "")
-    user_code = str(d.get("user_code") or "")
-    verification = str(d.get("verification_uri") or d.get("verification_url") or "")
-    if not device_code or not user_code or not verification:
-        return {"ok": False, "error": "设备码响应缺少必要字段"}
-    login_id = "mm_" + secrets.token_hex(12)
-    interval = int(d.get("interval") or 5)
-    _LOGIN_SESSIONS[login_id] = {
-        "deviceCode": device_code,
-        "codeVerifier": verifier,
-        "intervalSec": interval,
-        "nextPollMs": int(time.time() * 1000) + interval * 1000,
-        "expiresAtMs": int(time.time() * 1000) + int(d.get("expires_in") or 600) * 1000,
-    }
-    return {
-        "ok": True,
-        "loginId": login_id,
-        "platform": "MiniMax",
-        "userCode": user_code,
-        "authUrl": str(d.get("verification_uri_complete") or verification),
-        "expiresInSec": int(d.get("expires_in") or 600),
-        "instruction": f"请在浏览器打开 MiniMax 授权页并输入用户码 {user_code}，完成后回到这里点「我已完成授权」。",
-    }
-
-
-async def _device_poll(cfg: dict, login_id: str) -> dict:
-    session = _LOGIN_SESSIONS.get(login_id)
-    if not session:
-        return {"state": "error", "error": "授权会话不存在或已过期"}
-    if int(time.time() * 1000) > session["expiresAtMs"]:
-        _LOGIN_SESSIONS.pop(login_id, None)
-        return {"state": "error", "error": "授权会话已过期，请重新发起"}
-    if int(time.time() * 1000) < session["nextPollMs"]:
-        return {"state": "pending", "pendingMessage": "等待 MiniMax 授权…"}
-    site = _site(cfg)
-    form = {
-        "grant_type": DEVICE_GRANT,
-        "device_code": session["deviceCode"],
-        "client_id": CLIENT_ID,
-        "code_verifier": session["codeVerifier"],
-    }
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(f"{site['accountHost']}/oauth2/token", data=form)
-    try:
-        d = resp.json()
-    except Exception:
-        d = {}
-    status = str(d.get("status") or "")
-    err = str(d.get("error") or "")
-    if status == "pending" or err == "authorization_pending":
-        return {"state": "pending", "pendingMessage": "等待 MiniMax 授权…"}
-    if status == "slow_down" or err == "slow_down":
-        session["intervalSec"] += 5
-        session["nextPollMs"] = int(time.time() * 1000) + session["intervalSec"] * 1000
-        return {"state": "pending", "pendingMessage": "MiniMax 要求放慢轮询，继续等待…"}
-    if status in ("denied", "access_denied") or err == "access_denied":
-        _LOGIN_SESSIONS.pop(login_id, None)
-        return {"state": "error", "error": "用户拒绝了 MiniMax 授权"}
-    if resp.status_code != 200 or not d.get("access_token"):
-        _LOGIN_SESSIONS.pop(login_id, None)
-        return {"state": "error", "error": str(d.get("error_description") or d.get("error")
-                                               or f"token 交换失败 HTTP {resp.status_code}")}
-    _LOGIN_SESSIONS.pop(login_id, None)
-    expires_in = int(d.get("expires_in") or 0)
-    _TOKENS["default"] = {
-        "accessToken": str(d.get("access_token")),
-        "refreshToken": str(d.get("refresh_token") or ""),
-        "expiresAtMs": int(time.time() * 1000) + expires_in * 1000 if expires_in else None,
-        "userId": str(d.get("user_id") or d.get("sub") or ""),
-    }
-    return {"state": "done", "account": {
-        "platform": "MiniMax",
-        "account": str(d.get("nickname") or d.get("account") or (d.get("user_id") or "MiniMax")),
-        "accountId": str(d.get("user_id") or d.get("sub") or ""),
-        "accessToken": _TOKENS["default"]["accessToken"],
-        "refreshToken": _TOKENS["default"]["refreshToken"],
-        "expiresAtMs": _TOKENS["default"]["expiresAtMs"],
-    }}
+    return _cache_shaping().cache_hit_rate(usage)
 
 
 # ---------------------------------------------------------------------------
@@ -407,8 +320,7 @@ def on_load(ctx):
             "maxCacheBreakpoints": int(cfg.get("maxCacheBreakpoints") or 4),
             "minCacheTokens": int(cfg.get("minCacheTokens") or 1024),
             "apiKeyMasked": _mask(cfg.get("apiKey") or ""),
-            "tokenMasked": _mask(_TOKENS.get("default", {}).get("accessToken") or ""),
-            "hasToken": bool(_TOKENS.get("default", {}).get("accessToken")),
+            "accounts": mm_login.read_pool_accounts(),
             "docs": {
                 "promptCaching": "https://platform.minimax.cn/docs/api-reference/text-prompt-caching",
                 "anthropicActiveCache": "https://platform.minimax.cn/docs/api-reference/anthropic-api-compatible-cache",
@@ -463,11 +375,17 @@ def on_load(ctx):
             "messages": [{"role": "user", "content": str(body.get("userText") or "用一句话总结参考条款。")}],
             "max_tokens": int(body.get("max_tokens") or 256),
         }
-        rounds = []
         payload = to_anthropic_payload(probe_body, cfg)
+        rounds = []
         for _ in range(2):
             status_code, data = await _call_anthropic(cfg, token, payload)
             usage = _normalize_usage(data.get("usage") or {})
+            err = None
+            if status_code != 200:
+                raw = data.get("error")
+                err = str(raw if isinstance(raw, str)
+                          else (raw or {}).get("message") if isinstance(raw, dict)
+                          else f"HTTP {status_code}")
             rounds.append({
                 "status": status_code,
                 "cacheReadInputTokens": int(usage.get("cache_read_input_tokens") or 0),
@@ -475,10 +393,7 @@ def on_load(ctx):
                 "inputTokens": int(usage.get("input_tokens") or 0),
                 "promptTokens": int(usage.get("prompt_tokens") or 0),
                 "cacheHitRate": _hit_rate(usage),
-                "error": None if status_code == 200 else str(
-                    (data.get("error") if isinstance(data.get("error"), str)
-                     else (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict)
-                     else f"HTTP {status_code}")),
+                "error": err,
             })
             if status_code != 200:
                 break
@@ -496,7 +411,7 @@ def on_load(ctx):
         denied = _admin_guard(auth, request)
         if denied:
             return denied
-        return await _device_start(cfg)
+        return await mm_login.start_login(str(cfg.get("site") or "cn"))
 
     async def login_poll(request):
         denied = _admin_guard(auth, request)
@@ -506,7 +421,7 @@ def on_load(ctx):
         login_id = str(body.get("loginId") or "")
         if not login_id:
             return {"state": "error", "error": "缺少 loginId"}
-        return await _device_poll(cfg, login_id)
+        return await mm_login.poll_login(login_id, str(cfg.get("site") or "cn"))
 
     if callable(register_route):
         register_route("GET", "/api/plugins/minimax", status)
@@ -515,36 +430,40 @@ def on_load(ctx):
         register_route("POST", "/api/plugins/minimax/login/start", login_start)
         register_route("POST", "/api/plugins/minimax/login/poll", login_poll)
 
+    # 向核心注册供应商能力：探测 / 续期 / 凭据落盘 / 授权登录
+    hooks = {
+        "platform": "MiniMax",
+        "tag": "mm",
+        "probe": mm_probe.probe_minimax,
+        "refresh": mm_refresh.refresh_minimax,
+        "save_credential": mm_login.save_credential,
+        "persist_account": mm_login.persist_account,
+        "login_start": lambda *a, **k: mm_login.start_login(str(cfg.get("site") or "cn")),
+        "login_poll": lambda *a, **k: mm_login.poll_login(str((a[0] if a else k.get("loginId") or "")), str(cfg.get("site") or "cn")),
+        "login_get": mm_login.get_session_info,
+    }
+    reg = _get(ctx, "register_provider")
+    hub = _get(ctx, "provider_hub")
+    try:
+        if callable(reg):
+            reg("minimax", hooks)
+        elif hub is not None and hasattr(hub, "register"):
+            hub.register("minimax", hooks)
+    except Exception:
+        pass
     return status
-
-
-def _count_breakpoints(payload: dict) -> int:
-    """统计请求里实际打上的缓存断点数量（用于回执与自检）。"""
-    total = 0
-    system = payload.get("system")
-    if isinstance(system, list):
-        total += sum(1 for b in system if isinstance(b, dict) and b.get("cache_control"))
-    for t in payload.get("tools") or []:
-        if isinstance(t, dict) and t.get("cache_control"):
-            total += 1
-    for m in payload.get("messages") or []:
-        if not isinstance(m, dict):
-            continue
-        for b in m.get("content") or []:
-            if isinstance(b, dict) and b.get("cache_control"):
-                total += 1
-    return total
 
 
 plugin = {
     "id": "minimax",
     "name": "MiniMax 供应商插件",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "color": "#ff7a9c",
     "glyph": "MM",
     "apiVersion": 1,
-    "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、设备码授权与缓存命中探针。",
-    "capabilities": ["provider", "credentials", "login", "relay", "cache"],
+    "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
+                   "设备码授权、凭据落库、探测与自动续期。",
+    "capabilities": ["provider", "credentials", "collectUsage", "login", "relay", "refresh", "cache"],
     "configSchema": {
         "type": "object",
         "properties": {

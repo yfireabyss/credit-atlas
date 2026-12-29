@@ -67,6 +67,8 @@ RELAY_ROOT_PATHS = (
 )
 PLUGIN_MANAGER: Any = None
 PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "slots": []}
+# FastAPI 应用实例（热重载时用来替换插件路由表）
+_APP: Any = None
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
 CHECKIN_TASK: asyncio.Task | None = None
 PROVIDER_TASK: asyncio.Task | None = None
@@ -263,11 +265,30 @@ def _reload_plugins(force: bool = True) -> dict[str, Any]:
         PLUGIN_RESULT = PLUGIN_MANAGER.load(app_services=services, force=force)
     except TypeError:
         PLUGIN_RESULT = PLUGIN_MANAGER.load()
+    # 热重载：路由表与 handler 一并替换（否则插件改动要重启容器才生效）
+    if _APP is not None:
+        try:
+            _register_plugin_routes(_APP)
+        except Exception:
+            pass
     return PLUGIN_RESULT
 
 
 def _register_plugin_routes(application: FastAPI) -> None:
+    """注册（或热更新）插件路由。
+
+    ⚠️ 热重载必须先摘掉上一次挂载的插件路由再挂新的：
+    FastAPI 的路由表在启动后不会自动替换，只追加的话，
+    插件文件改了以后线上仍跑着旧 handler（表现为「改了没生效」）。
+    """
     routes = PLUGIN_RESULT.get("routes") or {}
+    kept = []
+    for r in list(application.router.routes):
+        endpoint = getattr(r, "endpoint", None)
+        if getattr(endpoint, "_credit_atlas_plugin_route", False):
+            continue
+        kept.append(r)
+    application.router.routes = kept
     for key, handler in routes.items():
         parts = str(key).split(" ", 1)
         if len(parts) != 2:
@@ -275,9 +296,9 @@ def _register_plugin_routes(application: FastAPI) -> None:
         method, path = parts[0].upper(), parts[1]
         if method not in CORS_METHODS:
             continue
-        application.add_api_route(path, _make_plugin_endpoint(handler),
-                                  methods=[method], include_in_schema=False)
-
+        endpoint = _make_plugin_endpoint(handler)
+        setattr(endpoint, "_credit_atlas_plugin_route", True)
+        application.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
 
 def _make_plugin_endpoint(handler: Any):
     async def endpoint(request: Request) -> Any:
@@ -325,6 +346,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Credit Atlas API", version="2.0.0", docs_url=None, redoc_url=None, lifespan=lifespan)
+_APP = app
 
 
 @app.middleware("http")
@@ -791,16 +813,14 @@ def _write_provider_state(state: dict) -> None:
 
 
 BUILTIN_PROVIDERS = [
-    {"id": "trae", "name": "Trae", "color": "#3ddba8", "glyph": "TR", "builtin": True,
-     "checkinInfo": "接口签到",
-     "capabilities": ["credentials", "collectUsage", "collectBalances", "collectAccountUsage",
-                      "checkin", "refresh", "login", "relay"],
-     "ui": {"region": False, "authCode": True,
-            "authCodeLabel": "Trae 授权码（授权页上显示的 10 分钟有效码）：", "manualToken": True,
-            "loginHint": "Trae 授权完成后页面会显示 10 分钟有效的授权码，请复制并粘贴到下方。"}},
     {"id": "minimax", "name": "MiniMax", "color": "#ff7a9c", "glyph": "MM", "builtin": True,
-     "checkinInfo": "不支持", "capabilities": ["credentials"],
-     "ui": {"region": False, "authCode": False, "manualToken": True}},
+     "checkinInfo": "不支持",
+     # login/refresh 由 MiniMax 供应商插件（plugins/py/minimax.py）注册：
+     # 设备码授权 + refresh_token 自动续期，授权成功即写回凭据池。
+     "capabilities": ["credentials", "login", "refresh", "relay"],
+     "ui": {"region": False, "authCode": False, "manualToken": True,
+            "loginHint": "MiniMax 使用 OAuth 设备码授权：打开授权页并输入页面显示的用户码；"
+                         "授权成功后凭据立即写回凭据池，账号状态刷新为可用。"}},
 ]
 
 
@@ -1552,20 +1572,7 @@ async def api_platform_account_import(request: Request):
     settings_map = data.setdefault("settings", {})
     settings_map["credentialOverrides"] = settings_map.get("credentialOverrides") or {}
     override_key = f"{platform}:{account_id or account}"
-    if platform.lower() == "trae":
-        pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
-        try: pool = json.load(open(pool_path, encoding="utf-8"))
-        except Exception: pool = {"credentials": []}
-        creds = pool.setdefault("credentials", [])
-        for c in creds:
-            if str(c.get("userId")) == account_id:
-                c["accessToken"] = token
-                break
-        else:
-            creds.append({"userId": account_id, "accessToken": token, "host": "https://api.trae.cn"})
-        os.makedirs(settings.cred_dir, exist_ok=True)
-        json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-    elif platform.lower() in ("deepseek-web", "deepseek web端"):
+    if platform.lower() in ("deepseek-web", "deepseek web端"):
         # DeepSeek web 端：凭据池 data/credentials/deepseek-web.json（明文 token 只落凭据文件）
         try:
             from . import deepseek_web_direct as _dsw
@@ -1760,7 +1767,7 @@ async def api_platform_accounts_model_probe(request: Request):
 @app.post("/api/platform/accounts/{account_id}/reauthorize")
 @app.post("/v1/api/platform/accounts/{account_id}/reauthorize")
 async def api_platform_account_reauthorize(account_id: str, request: Request):
-    """为已有账号重新发起授权登录：核心 Trae PKCE 授权码；其他平台由供应商插件 login_start 钩子提供。"""
+    """为已有账号重新发起授权登录：由供应商插件 login_start 钩子提供。"""
     _, err = _require_admin(request)
     if err:
         return err
@@ -1769,14 +1776,11 @@ async def api_platform_account_reauthorize(account_id: str, request: Request):
     if not acc:
         return _err("账号不存在", 404)
     plat = str(acc.get("platform") or "").strip().lower()
-    if plat == "trae":
-        result = await _account_login.start_trae_login()
+    hook = provider_hub.get(plat)
+    if hook and callable(hook.get("login_start")):
+        result = await hook["login_start"](acc)
     else:
-        hook = provider_hub.get(plat)
-        if hook and callable(hook.get("login_start")):
-            result = await hook["login_start"](acc)
-        else:
-            return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
+        return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
     if result.get("ok"):
         result["platform"] = acc.get("platform")
         result["account"] = acc.get("account")
@@ -1983,8 +1987,6 @@ def _platform_display_name(pkey: str) -> str:
     hook = provider_hub.get(pkey)
     if hook and hook.get("platform"):
         return str(hook["platform"])
-    if str(pkey).lower() == "trae":
-        return "Trae"
     for m in (PLUGIN_RESULT.get("manifests") or []):
         if str(m.get("id")) == str(pkey) and m.get("name"):
             return str(m["name"])
@@ -2169,12 +2171,78 @@ async def api_platform_audit(request: Request):
     return {"lines": lines, "data": lines}
 
 
+ROTATION_PRIORITY_FIELDS = [
+    {"id": "packageExpiry", "label": "积分包最近到期时间", "hint": "剩余积分包中最早到期的先用（升序=越早到期越优先）"},
+    {"id": "balance", "label": "剩余积分余额", "hint": "账号剩余积分（升序=少优先，降序=多优先）"},
+    {"id": "priority", "label": "账号优先级数值", "hint": "账号编辑里的优先级，数值越小越优先"},
+    {"id": "weight", "label": "账号权重", "hint": "账号编辑里的权重"},
+    {"id": "lastUsedAt", "label": "最近使用时间", "hint": "最久未用的先上（同层内轮转）"},
+    {"id": "tokenExpiry", "label": "凭据到期时间", "hint": "凭据到期早的先用，避免被迫续期"},
+    {"id": "consecutiveFailures", "label": "连续失败次数", "hint": "连续失败少的优先"},
+    {"id": "failureCount", "label": "累计失败次数", "hint": "累计失败少的优先"},
+    {"id": "successCount", "label": "成功次数", "hint": "成功多的优先"},
+    {"id": "createdAt", "label": "加入账号池时间", "hint": "先加入的优先"},
+]
+
+
+def _rotation_settings(data: dict) -> dict:
+    """global 轮换设置（存于 settings.accountRotation*）→ 前端 rotSet 形状。"""
+    st = data.get("settings") or {}
+    return {
+        "enabled": st.get("accountRotationEnabled", True) is not False,
+        "strategy": st.get("accountRotationStrategy") or "priority",
+        "priorityLevels": st.get("accountRotationPriorityLevels") or [{"field": "priority", "direction": "asc"}],
+        "cooldownMs": st.get("accountRotationCooldownMs", 1800000),
+        "failureThreshold": st.get("accountRotationFailureThreshold", 3),
+    }
+
+
+def _rotation_state(data: dict) -> list[dict]:
+    """accountRotation 的 dict（key "platform:accountId"）→ [{key, ...state}]。"""
+    out = []
+    for key, rec in (data.get("accountRotation") or {}).items():
+        if isinstance(rec, dict):
+            row = dict(rec)
+            row["key"] = key
+            out.append(row)
+    return out
+
+
 @app.get("/api/platform/account-rotation")
 @app.get("/v1/api/platform/account-rotation")
 async def api_account_rotation(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return get_platform().get("accountRotation") or {"strategy": "priority", "enabled": True}
+    data = get_platform()
+    return {
+        "settings": _rotation_settings(data),
+        "state": _rotation_state(data),
+        "profiles": data.get("rotationProfiles") or [],
+        "customStrategies": data.get("customStrategies") or [],
+        "priorityFields": ROTATION_PRIORITY_FIELDS,
+    }
+
+
+@app.patch("/api/platform/account-rotation")
+@app.patch("/v1/api/platform/account-rotation")
+async def api_account_rotation_patch(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    data = get_platform()
+    st = data.setdefault("settings", {})
+    field_map = {
+        "strategy": "accountRotationStrategy",
+        "enabled": "accountRotationEnabled",
+        "priorityLevels": "accountRotationPriorityLevels",
+        "cooldownMs": "accountRotationCooldownMs",
+        "failureThreshold": "accountRotationFailureThreshold",
+    }
+    for src, dst in field_map.items():
+        if src in body:
+            st[dst] = body[src]
+    save_platform(data)
+    return {"ok": True, "settings": _rotation_settings(data)}
 
 
 @app.get("/api/platform/rotation-profiles")
@@ -2182,7 +2250,9 @@ async def api_account_rotation(request: Request):
 async def api_rotation_profiles(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"profiles": get_platform().get("rotationProfiles") or [], "activeId": get_platform().get("activeRotationProfileId") or ""}
+    profiles = get_platform().get("rotationProfiles") or []
+    return {"profiles": profiles, "data": profiles,
+            "activeId": get_platform().get("activeRotationProfileId") or ""}
 
 
 @app.get("/api/platform/rotation-strategies")
@@ -2190,7 +2260,8 @@ async def api_rotation_profiles(request: Request):
 async def api_rotation_strategies(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"strategies": get_platform().get("customStrategies") or []}
+    strategies = get_platform().get("customStrategies") or []
+    return {"strategies": strategies, "data": strategies}
 
 
 @app.get("/api/platform/web-search/status")
@@ -2286,46 +2357,35 @@ async def api_keys_list(request: Request):
 
 
 def _persist_login_account(platform: str, acc: dict) -> dict:
-    """把授权得到的账号写入凭据池（vault/收据池）与 platform.json，不记录明文 token。"""
-    import hashlib
-    if platform != "Trae":
-        hook = provider_hub.get(platform)
-        if hook and callable(hook.get("persist_account")):
-            return hook["persist_account"](acc)
-        return acc
-    data = get_platform()
-    accounts = data.setdefault("accounts", [])
-    uid = str(acc.get("userId") or acc.get("accountId") or "")
-    name = str(acc.get("accountName") or acc.get("account") or uid)
-    pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
-    try: pool = json.load(open(pool_path, encoding="utf-8"))
-    except Exception: pool = {"version": 1, "credentials": []}
-    creds = pool.setdefault("credentials", [])
-    for c in creds:
-        if str(c.get("userId")) == uid:
-            c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                      "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                      "expiresAtMs": acc.get("expiresAtMs")})
-            break
-    else:
-        creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                      "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                      "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
-    os.makedirs(settings.cred_dir, exist_ok=True)
-    json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-    file_rel = ".trae-auth.cn.json"
-    aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
-    existing = next((a for a in accounts if str(a.get("id")) == aid), None)
-    entry = {"id": aid, "platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
-             "present": True, "enabled": True, "healthy": True, "status": "active",
-             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-             "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
-    if existing:
-        existing.update({k: v for k, v in entry.items() if k != "createdAt"})
-    else:
-        accounts.append(entry)
-    save_platform(data)
-    return {"platform": "Trae", "account": name, "accountId": uid, "id": aid}
+    """把授权得到的账号写入供应商插件凭据池与 platform.json（由插件 persist_account 钩子实现）。"""
+    hook = provider_hub.get(platform)
+    if hook and callable(hook.get("persist_account")):
+        return hook["persist_account"](acc)
+    return acc
+
+
+async def _plugin_login_poll(login_id: str) -> dict | None:
+    """插件自持授权会话的轮询（MiniMax 设备码等，核心不存会话状态）。
+
+    约定：插件钩子 ``login_poll(login_id)`` 返回
+    ``{"state": "pending"|"done"|"error", ...}``；
+    会话不属于该插件时返回「不存在」类错误，核心据此继续试下一个插件。
+    """
+    for _plat, hook in provider_hub.all().items():
+        fn = hook.get("login_poll")
+        if not callable(fn):
+            continue
+        try:
+            result = await fn(login_id)
+        except Exception:
+            continue
+        if not isinstance(result, dict):
+            continue
+        err = str(result.get("error") or "")
+        if result.get("state") == "error" and "不存在" in err:
+            continue
+        return result
+    return None
 
 
 @app.post("/api/platform/account-login/start")
@@ -2335,8 +2395,6 @@ async def api_account_login_start(request: Request):
     if err: return err
     body = await _body(request)
     platform = str(body.get("platform") or "").strip()
-    if platform == "Trae":
-        return await _account_login.start_trae_login()
     hook = provider_hub.get(platform)
     if hook and callable(hook.get("login_start")):
         return await hook["login_start"](str(body.get("region") or "cn"))
@@ -2349,6 +2407,18 @@ async def api_account_login_get(login_id: str, request: Request):
     _, err = _require_admin(request)
     if err: return err
     info = _account_login.get_login(login_id)
+    if not info:
+        for _plat, hook in provider_hub.all().items():
+            fn = hook.get("login_get")
+            if not callable(fn):
+                continue
+            try:
+                hit = fn(login_id)
+            except Exception:
+                continue
+            if isinstance(hit, dict) and hit.get("loginId"):
+                info = hit
+                break
     if not info:
         return {"ok": False, "loginId": login_id, "error": "登录会话不存在或已过期"}
     return {"ok": True, **info}
@@ -2365,10 +2435,16 @@ async def api_account_login_poll(login_id: str, request: Request):
         if not sub.get("ok"):
             return {"state": "error", "error": sub.get("error") or "授权码提交失败"}
     result = await _account_login.poll_login(login_id)
-    if result.get("state") == "done" and result.get("account"):
+    from_plugin = False
+    if result.get("state") == "error" and "不存在" in str(result.get("error") or ""):
+        plugin_result = await _plugin_login_poll(login_id)
+        if plugin_result is not None:
+            result = plugin_result
+            from_plugin = True
+    if result.get("state") == "done" and result.get("account") and not from_plugin:
         acc = result["account"]
         info = _account_login.get_login(login_id) or {}
-        platform = str(info.get("platform") or ("Trae" if ("userId" in acc or "accountName" in acc) else ""))
+        platform = str(info.get("platform") or "")
         try:
             saved = _persist_login_account(platform, acc)
             result["account"] = {**acc, **saved}
@@ -2392,11 +2468,6 @@ async def api_account_login_code(login_id: str, request: Request):
     if err: return err
     body = await _body(request)
     return _account_login.submit_login_code(login_id, str(body.get("code") or ""))
-
-
-@app.get("/api/platform/trae/callback")
-async def api_trae_callback(login_id: str = "", code: str = "", state: str = ""):
-    return _account_login.accept_trae_callback(code, state, login_id)
 
 
 @app.post("/api/platform/rates/refresh")

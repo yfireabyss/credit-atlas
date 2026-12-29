@@ -4,6 +4,7 @@ from app import checkins as ck
 from app import provider_hub
 
 provider_hub.register("workbuddy", {"platform": "WorkBuddy", "checkin": lambda a: {"ok": True, "status": "claimed"}})
+provider_hub.register("trae", {"platform": "Trae", "checkin": lambda a: {"ok": True, "status": "claimed"}})
 
 def test_pending_skips_today_done_and_respects_gap():
     import time

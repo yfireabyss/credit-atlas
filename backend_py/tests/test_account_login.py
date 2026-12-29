@@ -8,12 +8,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"
 from app import account_login as al
 from app import provider_hub
 from workbuddy_impl import login as wb_login, probe as wb_probe
+from trae_impl import login as trae_login
 
 provider_hub.register("workbuddy", {
     "platform": "WorkBuddy",
     "login_start": wb_login.start_workbuddy_login,
     "login_poll": wb_login.poll_workbuddy,
     "probe": wb_probe.probe_workbuddy,
+})
+provider_hub.register("trae", {
+    "platform": "Trae",
+    "login_start": trae_login.start_trae_login,
+    "login_poll": trae_login.poll_trae,
+    "login_submit_code": trae_login.submit_code,
 })
 
 
@@ -23,7 +30,7 @@ def _clear():
 
 def test_trae_start_url_has_traecli_params():
     _clear()
-    r = asyncio.run(al.start_trae_login())
+    r = asyncio.run(trae_login.start_trae_login())
     assert r["ok"] is True
     assert r["authMode"] == "code"
     q = parse_qs(urlparse(r["authUrl"]).query)
@@ -33,13 +40,13 @@ def test_trae_start_url_has_traecli_params():
     assert q["code_challenge_method"] == ["S256"]
     assert q["loginScope"] == ["toc"]
     assert q["client_id"] == ["ono9krqynydwx5"]
-    assert q["plugin_version"] == [al.TRAE_PLUGIN_VERSION]
+    assert q["plugin_version"] == [trae_login.TRAE_PLUGIN_VERSION]
     assert q["auth_from"] and q["code_challenge"][0]
 
 
 def test_trae_poll_requires_code_then_exchanges_token(monkeypatch):
     _clear()
-    r = asyncio.run(al.start_trae_login())
+    r = asyncio.run(trae_login.start_trae_login())
     lid = r["loginId"]
     pending = asyncio.run(al.poll_login(lid))
     assert pending["state"] == "pending"
@@ -99,7 +106,7 @@ def test_workbuddy_start_and_poll(monkeypatch):
 
 def test_login_expiry_and_cancel():
     _clear()
-    r = asyncio.run(al.start_trae_login())
+    r = asyncio.run(trae_login.start_trae_login())
     assert al.get_login(r["loginId"])["authMode"] == "code"
     assert al.cancel_login(r["loginId"])["ok"] is True
     assert al.get_login(r["loginId"]) is None
@@ -114,8 +121,12 @@ def test_provider_list_exposes_login_metadata():
     spec = importlib.util.spec_from_file_location("wb_provider_list_test", plugin_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    trae_path = Path(__file__).resolve().parents[2] / "plugins" / "py" / "trae.py"
+    spec2 = importlib.util.spec_from_file_location("trae_provider_list_test", trae_path)
+    mod2 = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(mod2)
     old_manifests = api.PLUGIN_RESULT.get("manifests")
-    api.PLUGIN_RESULT["manifests"] = [mod.plugin]
+    api.PLUGIN_RESULT["manifests"] = [mod.plugin, mod2.plugin]
     try:
         providers = {p["id"]: p for p in api._provider_list()}
     finally:
