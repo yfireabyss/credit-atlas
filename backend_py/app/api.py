@@ -3017,6 +3017,9 @@ def _refresh_settings() -> dict:
             "ack": st.get("refreshOwnerAcknowledged") is not False}
 
 
+_REFRESH_DUE_LOCK: asyncio.Lock | None = None
+
+
 async def refresh_due_accounts(force: bool = False, ahead_ms: int | None = None) -> dict:
     """对所有可续期账号调用插件 refresh 钩子（同一个平台一次调用，由插件按自身到期时间筛选）。
 
@@ -3024,6 +3027,16 @@ async def refresh_due_accounts(force: bool = False, ahead_ms: int | None = None)
     - force=True：无论是否临期都刷新（手动「立即续期」用）
     返回各平台结果汇总，写回 refreshState 供控制台展示。
     """
+    global _REFRESH_DUE_LOCK
+    if _REFRESH_DUE_LOCK is None:
+        _REFRESH_DUE_LOCK = asyncio.Lock()
+    if _REFRESH_DUE_LOCK.locked():
+        return {"ok": True, "skipped": True, "reason": "已有续期轮次在运行，跳过并发刷新"}
+    async with _REFRESH_DUE_LOCK:
+        return await _refresh_due_accounts_impl(force=force, ahead_ms=ahead_ms)
+
+
+async def _refresh_due_accounts_impl(force: bool = False, ahead_ms: int | None = None) -> dict:
     st = get_platform().get("settings") or {}
     ahead = ahead_ms if ahead_ms is not None else int(st.get("refreshAheadMs") or 7 * 86400000)
     outcomes: dict[str, dict] = {}

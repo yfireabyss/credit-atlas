@@ -10,6 +10,7 @@
 （重新授权后旧 refresh token 即失效），此时只能重新走设备码授权。
 """
 from __future__ import annotations
+import asyncio
 
 import time
 
@@ -21,8 +22,15 @@ AUTH_HOST = "https://account.minimax.cn"
 # 提前 7 天刷新（远大于 12 小时寿命），避免错过窗口后整条刷新链断裂
 REFRESH_AHEAD_MS = 7 * 24 * 3600 * 1000
 
+# refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
+_REFRESH_LOCK = asyncio.Lock()
+
 
 async def refresh_minimax(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+    async with _REFRESH_LOCK:
+        return await _locked_refresh_minimax(force=force, ahead_ms=ahead_ms)
+
+async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
     ahead = int(ahead_ms if ahead_ms is not None else REFRESH_AHEAD_MS)
     now = int(time.time() * 1000)
     results: list[dict] = []

@@ -163,3 +163,35 @@ def test_model_item_supports_output_modalities_and_generation_caps():
     # 默认（未声明 output）→ 文本
     plain = api._model_item({"id": "m", "name": "M", "bindings": {"x": {"modelId": "m"}}}, "x", "x")
     assert plain["output_modalities"] == ["text"]
+
+
+def test_refresh_due_accounts_serializes_concurrent_calls(monkeypatch):
+    import asyncio
+    from app import api, provider_hub
+
+    active = 0
+    peak = 0
+    seen = []
+
+    async def fake_refresh(force=False, ahead_ms=None):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        seen.append(force)
+        return [{"platform": "MiniMax", "account": "a", "ok": True}]
+
+    provider_hub.clear()
+    provider_hub.register("minimax", {"platform": "MiniMax", "refresh": fake_refresh})
+    monkeypatch.setattr(api, "get_platform", lambda: {"settings": {"refreshAheadMs": 604800000}, "accounts": []})
+    monkeypatch.setattr(api, "save_platform", lambda d: None)
+    api._REFRESH_DUE_LOCK = None
+    try:
+        async def both():
+            return await asyncio.gather(api.refresh_due_accounts(force=True), api.refresh_due_accounts(force=True))
+        r1, r2 = asyncio.run(both())
+        assert peak <= 1
+        assert sum(1 for r in (r1, r2) if r.get("skipped")) == 1
+    finally:
+        provider_hub.clear()

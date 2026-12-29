@@ -6,6 +6,7 @@ base：domain 含 .workbuddy.ai → https://www.workbuddy.ai，否则 https://ww
 失败：文案含 revoked / invalid_grant 或 code=12153 → 标记 auth.refreshRevoked。
 """
 from __future__ import annotations
+import asyncio
 
 import json
 import os
@@ -17,6 +18,13 @@ from ._core import core
 
 DEFAULT_AHEAD_MS = 7 * 86400 * 1000
 
+# refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
+_REFRESH_LOCK = asyncio.Lock()
+
+
+async def refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+    async with _REFRESH_LOCK:
+        return await _locked_refresh_workbuddy(force=force, ahead_ms=ahead_ms)
 
 def _vault_dir(cred_dir: str) -> str:
     return os.path.join(cred_dir, "workbuddy-vault", "cn")
@@ -33,7 +41,7 @@ def _base_of(domain: str) -> str:
     return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
 
 
-async def refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
     settings = core("config").settings
     directory = _vault_dir(getattr(settings, "cred_dir", "") or "")
     try:

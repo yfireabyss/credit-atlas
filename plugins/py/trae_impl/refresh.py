@@ -8,6 +8,7 @@
 ⚠️ 同一账号可能有多条凭据，按 accountName 去重只刷新一次，再回填全部同账号条目。
 """
 from __future__ import annotations
+import asyncio
 
 import json
 import os
@@ -21,6 +22,13 @@ TRAE_CLIENT_ID = "ono9krqynydwx5"
 EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
 DEFAULT_AHEAD_MS = 30 * 60 * 1000
 
+# refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
+_REFRESH_LOCK = asyncio.Lock()
+
+
+async def refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+    async with _REFRESH_LOCK:
+        return await _locked_refresh_trae(force=force, ahead_ms=ahead_ms)
 
 def _cred_file() -> str:
     settings = core("config").settings
@@ -39,7 +47,7 @@ def _is_revoked(status: int, message: str) -> bool:
     return status in (401, 403) or any(k in msg for k in ("invalid_grant", "revoked", "expired"))
 
 
-async def refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
     path = _cred_file()
     try:
         with open(path, encoding="utf-8") as f:
