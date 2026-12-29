@@ -33,6 +33,7 @@ from .platform_state import (
     users_public,
 )
 from .store import balances, credits_detail, dashboard, expiring, monitor_snapshot, usage_query
+from . import checkins as _checkins
 
 try:
     from . import security as _security
@@ -62,6 +63,7 @@ RELAY_ROOT_PATHS = (
 PLUGIN_MANAGER: Any = None
 PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "slots": []}
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
+CHECKIN_TASK: asyncio.Task | None = None
 
 
 # ---------- 基础工具 ----------
@@ -278,7 +280,7 @@ def _make_plugin_endpoint(handler: Any):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER
+    global PLUGIN_MANAGER, CHECKIN_TASK
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(
@@ -291,7 +293,17 @@ async def lifespan(application: FastAPI):
             _register_plugin_routes(application)
         except Exception as exc:
             PLUGIN_RESULT["errors"]["plugin_manager"] = str(exc)
+    try:
+        CHECKIN_TASK = asyncio.create_task(_checkins.checkin_scheduler_loop())
+    except Exception:
+        CHECKIN_TASK = None
     yield
+    if CHECKIN_TASK is not None:
+        CHECKIN_TASK.cancel()
+        try:
+            await CHECKIN_TASK
+        except Exception:
+            pass
     try:
         db.close()
     except Exception:
@@ -642,6 +654,18 @@ async def api_platform_accounts(request: Request):
             "onlineAccountCount": sum(1 for a in accounts if a.get("connected") or a.get("enabled", True)),
             "totalAccountCount": len(accounts), "totalKeyCount": len(keys),
             "activeKeyCount": sum(1 for k in keys if k.get("enabled", True) and not k.get("revokedAt"))}
+
+
+@app.post("/api/platform/checkins/run")
+@app.post("/v1/api/platform/checkins/run")
+async def api_platform_checkins_run(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    account_id = body.get("accountId") or body.get("id")
+    result = await _checkins.run_checkins(str(account_id) if account_id else None)
+    return result
 
 
 @app.get("/api/platform/checkins")
