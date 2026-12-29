@@ -84,6 +84,11 @@ services:
     ports:
       - "192.168.1.5:18080:8080"
       - "192.168.188.11:18080:8080"
+    volumes:
+      # 整个 /app 来自宿主 frontend/ 目录（内含 server.py + console.html）：
+      # 改宿主 frontend/console.html 即刻生效（server.py 每次请求都 read_bytes()），
+      # 不重建镜像、不重启容器。挂目录而非单文件，避免宿主替换 inode 后容器读到旧文件。
+      - ./frontend:/app:ro
     depends_on:
       - credit-pool-service-mcp
   credit-pool-service-mysql:

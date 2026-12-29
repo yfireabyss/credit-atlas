@@ -38,6 +38,7 @@ from . import checkins as _checkins
 from . import free_quota as _free_quota
 from . import account_login as _account_login
 from . import rate_refresh as _rate_refresh
+from . import account_probe as _account_probe
 
 try:
     from . import security as _security
@@ -655,35 +656,164 @@ async def api_hot_reload_apply(request: Request):
 
 
 # ---------- 平台数据（直接复用 platform.json） ----------
+def _providers_file() -> str:
+    return os.path.join(settings.data_dir, "providers.json")
+
+
+def _read_provider_state() -> dict:
+    """旧版供应商插件状态文件 providers.json：{disabled:[...], custom:[...]}。"""
+    try:
+        doc = json.load(open(_providers_file(), encoding="utf-8"))
+        if isinstance(doc, dict):
+            return {"disabled": [str(x) for x in (doc.get("disabled") or [])],
+                    "custom": [c for c in (doc.get("custom") or []) if isinstance(c, dict) and c.get("id")]}
+    except Exception:
+        pass
+    return {"disabled": [], "custom": []}
+
+
+def _write_provider_state(state: dict) -> None:
+    path = _providers_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    doc = {"disabled": sorted(set(str(x) for x in (state.get("disabled") or []))),
+           "custom": [c for c in (state.get("custom") or []) if isinstance(c, dict)]}
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+BUILTIN_PROVIDERS = [
+    {"id": "workbuddy", "name": "WorkBuddy", "color": "#6ea8ff", "glyph": "WB", "builtin": True,
+     "checkinInfo": "接口签到",
+     "capabilities": ["credentials", "collectUsage", "collectBalances", "collectAccountUsage",
+                      "checkin", "refresh", "login", "relay"],
+     "ui": {"region": True, "regionLabel": "WorkBuddy 区域", "authCode": False, "manualToken": True,
+            "loginHint": "WorkBuddy 授权完成后网页提示成功即可；无需授权码。"}},
+    {"id": "trae", "name": "Trae", "color": "#3ddba8", "glyph": "TR", "builtin": True,
+     "checkinInfo": "接口签到",
+     "capabilities": ["credentials", "collectUsage", "collectBalances", "collectAccountUsage",
+                      "checkin", "refresh", "login", "relay"],
+     "ui": {"region": False, "authCode": True,
+            "authCodeLabel": "Trae 授权码（授权页上显示的 10 分钟有效码）：", "manualToken": True,
+            "loginHint": "Trae 授权完成后页面会显示 10 分钟有效的授权码，请复制并粘贴到下方。"}},
+    {"id": "minimax", "name": "MiniMax", "color": "#ff7a9c", "glyph": "MM", "builtin": True,
+     "checkinInfo": "不支持", "capabilities": ["credentials"],
+     "ui": {"region": False, "authCode": False, "manualToken": True}},
+]
+
+
+def _provider_list() -> list[dict]:
+    """合并内置供应商 + providers.json 自定义 + 插件声明（按 id 去重），并应用启停状态。"""
+    state = _read_provider_state()
+    disabled = {str(x).lower() for x in state.get("disabled") or []}
+    plugins = (PLUGIN_RESULT.get("manifests") or []) if PLUGIN_MANAGER else []
+    data = get_platform()
+    out: list[dict] = []
+
+    def add(p: dict) -> None:
+        if not p.get("id") or any(x["id"].lower() == str(p["id"]).lower() for x in out):
+            return
+        p["enabled"] = str(p["id"]).lower() not in disabled and p.get("enabled", True) is not False
+        out.append(p)
+
+    for p in BUILTIN_PROVIDERS:
+        add(dict(p))
+    for p in (data.get("providers") or []):
+        if isinstance(p, dict) and p.get("id"):
+            add({"id": p.get("id"), "name": p.get("name") or p.get("id"), "enabled": p.get("enabled", True),
+                 "builtin": bool(p.get("builtin")), "capabilities": p.get("capabilities") or [],
+                 "ui": p.get("ui") or {}})
+    for spec in state.get("custom") or []:
+        pid = str(spec.get("id") or "").lower()
+        add({"id": pid, "name": spec.get("name") or pid, "color": spec.get("color") or "#8fb4ff",
+             "glyph": spec.get("glyph") or str(spec.get("name") or pid)[:2], "builtin": False,
+             "custom": True, "note": spec.get("note") or "", "checkinInfo": "不支持",
+             "capabilities": ["credentials"],
+             "ui": {"manualToken": True, "region": False, "authCode": False,
+                    "loginHint": f"{spec.get('name') or pid} 为自定义供应商：请使用「手动填写 accessToken」导入账号。"}})
+    for m in plugins:
+        if "provider" in (m.get("capabilities") or []):
+            add({"id": m["id"], "name": m.get("name") or m["id"], "builtin": bool(m.get("builtin", False)),
+                 "checkinInfo": "接口签到" if "checkin" in (m.get("capabilities") or []) else "不支持",
+                 "capabilities": m.get("capabilities") or [], "ui": m.get("ui") or {"manualToken": True}})
+    return out
+
+
 @app.get("/api/platform/providers")
 @app.get("/v1/api/platform/providers")
 async def api_platform_providers(request: Request):
     _, err = _require_admin(request)
     if err:
         return err
-    plugins = (PLUGIN_RESULT.get("manifests") or []) if PLUGIN_MANAGER else []
-    data = get_platform()
-    # 内置供应商始终在列（WorkBuddy / Trae / MiniMax），不因新增插件而消失
-    providers = [
-        {"id": "workbuddy", "name": "WorkBuddy", "enabled": True, "builtin": True, "capabilities": ["login", "relay"], "ui": {"region": True}},
-        {"id": "trae", "name": "Trae", "enabled": True, "builtin": True, "capabilities": ["login", "relay"], "ui": {"authCode": True}},
-        {"id": "minimax", "name": "MiniMax", "enabled": True, "builtin": True, "capabilities": ["credentials"], "ui": {}},
-    ]
-    seen = {p["id"] for p in providers}
-    for p in (data.get("providers") or []):
-        pid = p.get("id")
-        if pid and pid not in seen:
-            providers.append({"id": pid, "name": p.get("name") or pid,
-                              "enabled": p.get("enabled", True), "builtin": bool(p.get("builtin")),
-                              "capabilities": p.get("capabilities") or [], "ui": p.get("ui")})
-            seen.add(pid)
-    for m in plugins:
-        if "provider" in (m.get("capabilities") or []) and m["id"] not in seen:
-            providers.append({"id": m["id"], "name": m.get("name") or m["id"],
-                              "enabled": True, "builtin": m.get("builtin", False),
-                              "capabilities": m.get("capabilities") or [], "ui": m.get("ui")})
-            seen.add(m["id"])
-    return {"providers": providers}
+    return {"providers": _provider_list()}
+
+
+@app.post("/api/platform/providers")
+@app.post("/v1/api/platform/providers")
+async def api_platform_provider_create(request: Request):
+    """新增自定义供应商（只登记凭据池，供手动导入 accessToken）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    pid = re.sub(r"[^a-z0-9_-]", "", str(body.get("id") or "").strip().lower())
+    name = str(body.get("name") or "").strip()
+    if not pid or not name:
+        return _err("供应商 id 与 name 必填（id 只允许小写字母/数字/-/_）", 400)
+    if any(p["id"].lower() == pid for p in _provider_list()):
+        return _err(f"供应商 {pid} 已存在", 409)
+    state = _read_provider_state()
+    state["custom"] = list(state.get("custom") or []) + [{
+        "id": pid, "name": name, "color": str(body.get("color") or "#8fb4ff")[:16],
+        "glyph": str(body.get("glyph") or name[:2])[:4], "note": str(body.get("note") or "")[:200],
+    }]
+    _write_provider_state(state)
+    plugin = next((p for p in _provider_list() if p["id"] == pid), None)
+    return {"ok": True, "provider": plugin, "id": pid}
+
+
+@app.patch("/api/platform/providers/{provider_id}")
+@app.patch("/v1/api/platform/providers/{provider_id}")
+async def api_platform_provider_patch(provider_id: str, request: Request):
+    """启用/停用供应商（内置供应商只可停用，不可删除）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    target = next((p for p in _provider_list() if p["id"].lower() == str(provider_id).lower()), None)
+    if not target:
+        return _err("供应商不存在", 404)
+    state = _read_provider_state()
+    disabled = {str(x).lower() for x in state.get("disabled") or []}
+    enabled = bool(body.get("enabled", True))
+    if enabled:
+        disabled.discard(target["id"].lower())
+    else:
+        disabled.add(target["id"].lower())
+    state["disabled"] = sorted(disabled)
+    _write_provider_state(state)
+    target["enabled"] = enabled
+    return {"ok": True, "provider": target, "id": target["id"], "enabled": enabled}
+
+
+@app.delete("/api/platform/providers/{provider_id}")
+@app.delete("/v1/api/platform/providers/{provider_id}")
+async def api_platform_provider_delete(provider_id: str, request: Request):
+    """删除自定义供应商（内置仅可停用）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    target = next((p for p in _provider_list() if p["id"].lower() == str(provider_id).lower()), None)
+    if not target:
+        return _err("供应商不存在", 404)
+    if target.get("builtin"):
+        return _err("内置供应商不支持删除，请停用", 400)
+    state = _read_provider_state()
+    state["custom"] = [c for c in (state.get("custom") or []) if str(c.get("id") or "").lower() != target["id"].lower()]
+    state["disabled"] = [d for d in (state.get("disabled") or []) if str(d).lower() != target["id"].lower()]
+    _write_provider_state(state)
+    return {"ok": True, "id": target["id"]}
 
 
 @app.get("/api/platform/accounts")
@@ -1386,6 +1516,113 @@ async def api_platform_account_probe(account_id: str, request: Request):
     ok = acc.get("healthy") is True and acc.get("present") is not False
     return {"ok": ok, "accountId": acc.get("id"), "healthy": ok, "status": acc.get("status") or ("active" if ok else "invalid"),
             "message": acc.get("lastError") or ("账号可用" if ok else "账号状态异常")}
+
+
+@app.post("/api/platform/accounts/probe")
+@app.post("/v1/api/platform/accounts/probe")
+async def api_platform_accounts_probe(request: Request):
+    """一键检测全部账号（或 body.id 指定单个）：只读请求，不消耗积分。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    single = str(body.get("id") or body.get("accountId") or "").strip()
+    if single:
+        acc = _find_account(data, single)
+        if not acc:
+            return _err("账号不存在", 404)
+        res = await _account_probe.probe_account(acc)
+        out = _account_probe.apply_probe(acc, res)
+        save_platform(data)
+        out["account"] = acc.get("account")
+        out["error"] = out.get("error") or ""
+        return out
+    targets = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
+    results = []
+    sem = asyncio.Semaphore(4)
+
+    async def one(acc: dict) -> dict:
+        async with sem:
+            r = await _account_probe.probe_account(acc)
+        out = _account_probe.apply_probe(acc, r)
+        out["account"] = acc.get("account")
+        return out
+
+    if targets:
+        results = list(await asyncio.gather(*[one(a) for a in targets]))
+    save_platform(data)
+    available = sum(1 for r in results if r.get("ok"))
+    return {"ok": True, "total": len(results), "available": available,
+            "unavailable": len(results) - available, "results": results,
+            "accounts": data.get("accounts") or []}
+
+
+@app.post("/api/platform/accounts/model-probe")
+@app.post("/v1/api/platform/accounts/model-probe")
+async def api_platform_accounts_model_probe(request: Request):
+    """账号-模型巡检：先只读探测账号，再按到期时间恢复冻结记录。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    if (data.get("settings") or {}).get("modelProbeEnabled") is False:
+        return {"ok": True, "skipped": True, "reason": "modelProbeEnabled=false",
+                "checked": 0, "frozen": 0, "recovered": 0}
+    started = time.time()
+    now_ms = int(started * 1000)
+    accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False and a.get("enabled") is not False]
+    fm = _freeze_map(data)
+    frozen = recovered = unavailable = 0
+    details = []
+    for acc in accounts:
+        res = await _account_probe.probe_account(acc)
+        out = _account_probe.apply_probe(acc, res)
+        if not out.get("ok"):
+            unavailable += 1
+            details.append({"accountId": acc.get("id"), "account": acc.get("account"),
+                            "platform": acc.get("platform"), "ok": False, "error": out.get("error") or "不可用"})
+            continue
+        for key in list(fm.keys()):
+            rec = fm.get(key)
+            if isinstance(rec, dict) and str(rec.get("accountId")) == str(acc.get("id")) and float(rec.get("frozenUntil") or 0) <= now_ms:
+                del fm[key]
+                recovered += 1
+        details.append({"accountId": acc.get("id"), "account": acc.get("account"),
+                        "platform": acc.get("platform"), "ok": True})
+    data["accountModelFreeze"] = fm
+    last = {"lastRunAt": _account_probe._now_iso(), "durationMs": int((time.time() - started) * 1000),
+            "accounts": len(accounts), "frozen": frozen, "recovered": recovered, "unavailableAccounts": unavailable}
+    data["modelProbe"] = last
+    save_platform(data)
+    return {"ok": True, "checked": len(accounts), "frozen": frozen, "recovered": recovered,
+            "unavailableAccounts": unavailable, "lastRunAt": last["lastRunAt"], "details": details}
+
+
+@app.post("/api/platform/accounts/{account_id}/reauthorize")
+@app.post("/v1/api/platform/accounts/{account_id}/reauthorize")
+async def api_platform_account_reauthorize(account_id: str, request: Request):
+    """为已有账号重新发起授权登录（WorkBuddy 授权链接 / Trae PKCE 授权码）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    plat = str(acc.get("platform") or "").strip().lower()
+    if plat == "workbuddy":
+        region = "global" if ".workbuddy.ai" in str(acc.get("domain") or "") else "cn"
+        result = await _account_login.start_workbuddy_login(region)
+    elif plat == "trae":
+        result = await _account_login.start_trae_login()
+    else:
+        return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
+    if result.get("ok"):
+        result["platform"] = acc.get("platform")
+        result["account"] = acc.get("account")
+        result["accountId"] = acc.get("accountId")
+    return _json(result, 200 if result.get("ok") else 400)
 
 
 @app.get("/api/platform/upstreams")
