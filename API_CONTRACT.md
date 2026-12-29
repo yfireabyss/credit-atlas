@@ -1,5 +1,7 @@
 # Credit Atlas 前后端 API 契约（v1）
 
+> 详细接口字段/错误码/示例见 [docs/API_SPEC.md](docs/API_SPEC.md) 与 [docs/openapi.yaml](docs/openapi.yaml)；插件开发规范见 [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md)。
+
 前后端完全分离，前端容器只提供静态页面（`credit-frontend`），全部数据经 HTTP API 与后端容器（`credit-mcp`）交换；数据库容器（`credit-mysql`）只由后端访问。
 
 ## 基础约定
@@ -22,6 +24,6 @@
 
 ## 同步开发流程
 1. 前后端先以本契约为唯一接口标准，可并行开发。
-2. 前端改动：只改 `frontend/` → `docker compose up -d --build credit-frontend`，后端与数据库零停机。
-3. 后端插件改动：放入 `plugins/` 或更新热加载白名单资产 → `/api/hot-reload/apply` 在线生效，后端容器零重启。
+2. 前端页面改动：直接改仓库根 `lib/console.js` → 该目录以只读卷挂载到 `credit-frontend`，前端按文件 mtime 动态加载新页面，无需重建镜像或重启容器。控制台唯一入口是 `18080`；`3100` 根路径 302 跳转到前端，只提供 API 与网关。
+3. 后端插件改动：放入 `plugins/` → `/api/hot-reload/apply` 在线生效，后端容器零重启。
 4. 后端核心框架升级：`docker compose up -d --build credit-mcp`（滚动发布，MySQL 数据不动）。

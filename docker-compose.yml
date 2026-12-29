@@ -31,7 +31,7 @@ services:
       HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:18080}
       PLUGIN_DIR: /app/plugins
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: mysql
@@ -80,7 +80,10 @@ services:
       - "192.168.188.11:18080:8080"
     depends_on:
       - credit-mcp
-    # 前端为静态页面：更新页面时只需 docker compose up -d --build credit-frontend，后端与数据库不受影响
+    volumes:
+      # 宿主页面文件直接固化挂载到前端容器（只读目录挂载，避免单文件 bind mount 的 inode 替换失效）
+      - ./lib:/app/lib:ro
+    # 更新 lib/console.js 后前端按 mtime 自动加载新页面，无需重建镜像或重启容器
   mysql:
     image: mysql:8.4.4
     container_name: credit-mysql

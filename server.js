@@ -201,24 +201,36 @@ await platform.ready;
 await store.ready;
 // 热插拔后端插件框架：从 PLUGIN_DIR 加载独立业务插件，路由在运行时注册
 const pluginRoutes = new Map();
+let pluginManifests = [];
 function registerPluginRoute(method, routePath, handler) {
   pluginRoutes.set(`${String(method).toUpperCase()} ${routePath}`, handler);
 }
 async function loadBackendPlugins() {
   const dir = process.env.PLUGIN_DIR || '/app/plugins';
-  pluginRoutes.clear();
+  const nextRoutes = new Map();
+  const nextManifests = [];
+  const register = (method, routePath, handler) => { nextRoutes.set(`${String(method).toUpperCase()} ${routePath}`, handler); };
   try {
     for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.js'))) {
       try {
         const mod = await import(path.join(dir, name) + '?v=' + Date.now());
-        const pl = mod.plugin || mod.default;
-        if (pl && typeof pl.onLoad === 'function') {
-          pl.onLoad({ registerRoute: registerPluginRoute, platform, auth, cache, store, rbac, taskPlugins });
-          console.log('[plugins] loaded', pl.id || name);
-        }
+        const pl = mod.plugin || mod.default || (typeof mod.apply === 'function' ? { id: name.replace(/\.js$/, ''), apply: mod.apply, inject: mod.inject, Config: mod.Config } : null);
+        if (!pl) continue;
+        const id = String(pl.id || name.replace(/\.js$/, ''));
+        if (pl.apiVersion !== undefined && Number(pl.apiVersion) !== 1) throw new Error('apiVersion 仅支持 1');
+        const meta = { id, name: pl.name || pl.meta?.name || id, version: pl.version || '1.0.0', description: pl.description || pl.meta?.description || '', capabilities: Array.isArray(pl.capabilities) ? pl.capabilities : [], apiVersion: 1, routes: [], ui: pl.ui || null };
+        const ctx = { registerRoute: register, platform, auth, cache, store, rbac, taskPlugins, effect: () => () => {}, on: () => () => {}, logger: console };
+        if (typeof pl.apply === 'function') await pl.apply(ctx, {});
+        else if (typeof pl.onLoad === 'function') pl.onLoad(ctx);
+        meta.routes = [...nextRoutes.keys()].filter(k => k.includes(`/api/plugins/${id}`));
+        nextManifests.push(meta);
+        console.log('[plugins] loaded', id);
       } catch (e) { console.error('[plugins] load failed', name, String(e?.message || e).slice(0, 120)); }
     }
   } catch { /* 首次无插件目录 */ }
+  pluginRoutes.clear();
+  for (const [k, v] of nextRoutes) pluginRoutes.set(k, v);
+  pluginManifests = nextManifests;
 }
 
 // 生产热加载：在线更新代码后动态 reload 各子系统，避免每次更新重启容器
@@ -639,7 +651,10 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/plugins' && req.method === 'GET') {
-    return sendJson(res, 200, { routes: [...pluginRoutes.keys()] });
+    return sendJson(res, 200, { routes: [...pluginRoutes.keys()], plugins: pluginManifests });
+  }
+  if (p === '/api/ui/plugins' && req.method === 'GET') {
+    return sendJson(res, 200, { plugins: pluginManifests.filter(m => m.ui && m.ui.module).map(m => ({ id: m.id, ...m.ui })) });
   }
 
   // 自助注册（需管理员开启）
@@ -1561,6 +1576,13 @@ const server = http.createServer(async (req, res) => {
     // 兼容部分客户端只填 Base URL 后直接请求 /models 的情况（标准 OpenAI 路径是 /v1/models）
     if (url.pathname === '/models' || url.pathname === '/chat/completions' || url.pathname === '/search') {
       return await platform.handleRelay(req, res, null, '/v1' + url.pathname + url.search);
+    }
+    const uiModule = url.pathname.match(/^\/api\/ui\/plugins\/([a-zA-Z0-9_-]+)\/module$/);
+    if (uiModule && req.method === 'GET') {
+      const dir = process.env.PLUGIN_DIR || '/app/plugins';
+      const file = path.join(dir, 'ui', `${uiModule[1]}.js`);
+      try { const src = fs.readFileSync(file, 'utf8'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); return res.end(src); }
+      catch { return sendJson(res, 404, { error: 'UI 插件模块不存在' }); }
     }
     const pluginHandler = pluginRoutes.get(`${req.method} ${url.pathname}`);
     if (pluginHandler) {
