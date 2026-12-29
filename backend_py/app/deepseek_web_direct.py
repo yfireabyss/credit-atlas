@@ -478,35 +478,50 @@ def _inject_tools(prompt: str, tools: list) -> str:
 
 
 _TOOL_BLOCK_RE = r"<tool_calls>([\s\S]*?)</tool_calls>"
+# DeepSeek 网页端模型自己还会原生吐 DSML 工具块（<｜｜DSML｜｜ calls>…）：两种格式都要认。
+# 引号内的 ｜ 是全角竖线 U+FF5C，标签名后可能带空格（"｜｜DSML｜｜ calls"）。
+_DSML = "\uff5c\uff5cDSML\uff5c\uff5c"
+_DSML_BLOCK_RE = r"<" + _DSML + r"\s*calls>([\s\S]*?)</" + _DSML + r"\s*calls>"
+_DSML_INVOKE_RE = r"<" + _DSML + r"\s*invoke\s+name=\"([^\"]+)\"\s*>([\s\S]*?)</" + _DSML + r"\s*invoke>"
+_DSML_PARAM_RE = r"<" + _DSML + r"\s*parameter\s+name=\"([^\"]+)\"[^>]*>([\s\S]*?)</" + _DSML + r"\s*parameter>"
+_DSML_PARAM_SELF_RE = r"<" + _DSML + r"\s*parameter\s+name=\"([^\"]+)\"[^>]*/>"
 _INVOKE_RE = r"<invoke\s+name=\"([^\"]+)\"\s*>([\s\S]*?)</invoke>"
 _PARAM_RE = r"<parameter\s+name=\"([^\"]+)\"\s*>([\s\S]*?)</parameter>"
 _PARAM_SELF_RE = r"<parameter\s+name=\"([^\"]+)\"\s*/>"
 
 
 def _parse_tool_calls(content: str) -> tuple[str, list]:
-    """从模型输出中解析 <tool_calls>…</tool_calls>，返回 (去掉块后的正文, tool_calls)。"""
+    """从模型输出里解析工具调用，返回 (去掉块后的正文, tool_calls)。
+
+    认两种格式：注入时教它的 <tool_calls><invoke>…；以及网页端模型原生吐的
+    <｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=…>（全角竖线，标签名后可能带空格）。
+    """
     import re as _re
     import uuid as _uuid
     calls: list = []
-    if not content or "<tool_calls>" not in content:
-        return content, calls
-    for m in _re.finditer(_TOOL_BLOCK_RE, content):
-        body = m.group(1)
-        for im in _re.finditer(_INVOKE_RE, body):
-            name = im.group(1).strip()
-            params: dict = {}
-            inner = im.group(2)
-            for pm in _re.finditer(_PARAM_RE, inner):
-                params[pm.group(1).strip()] = pm.group(2).strip()
-            if not params:
-                for pm in _re.finditer(_PARAM_SELF_RE, inner):
-                    params[pm.group(1).strip()] = ""
-            calls.append({
-                "id": f"call_{_uuid.uuid4().hex[:24]}",
-                "type": "function",
-                "function": {"name": name, "arguments": json.dumps(params, ensure_ascii=False)},
-            })
-    cleaned = _re.sub(_TOOL_BLOCK_RE, "", content).strip()
+    text = content or ""
+    if not text:
+        return text, calls
+    for block_re, invoke_re, param_re, self_re in (
+            (_TOOL_BLOCK_RE, _INVOKE_RE, _PARAM_RE, _PARAM_SELF_RE),
+            (_DSML_BLOCK_RE, _DSML_INVOKE_RE, _DSML_PARAM_RE, _DSML_PARAM_SELF_RE)):
+        for m in _re.finditer(block_re, text):
+            for im in _re.finditer(invoke_re, m.group(1)):
+                name = im.group(1).strip()
+                params: dict = {}
+                inner = im.group(2)
+                for pm in _re.finditer(param_re, inner):
+                    params[pm.group(1).strip()] = pm.group(2).strip()
+                if not params:
+                    for pm in _re.finditer(self_re, inner):
+                        params[pm.group(1).strip()] = ""
+                calls.append({
+                    "id": f"call_{_uuid.uuid4().hex[:24]}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(params, ensure_ascii=False)},
+                })
+        text = _re.sub(block_re, "", text)
+    cleaned = text.strip()
     return cleaned, calls
 
 

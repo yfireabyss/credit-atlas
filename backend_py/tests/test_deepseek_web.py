@@ -285,3 +285,19 @@ def test_short_schema_shapes():
                            "opts": {"type": "object", "properties": {"x": {"type": "string"}}}}}
     assert dsw._short_schema(node) == "{city:string, days?:integer[], unit?:c|f, opts?:{x?:string}}"
     assert dsw._short_schema(node, 0, 1) == "{city:string, days?:integer[], unit?:c|f, opts?:{…}}"
+
+
+def test_parse_tool_calls_accepts_dsml_native_format():
+    """网页端模型会原生吐 <｜｜DSML｜｜ calls>（全角竖线）；两种格式都要认出来。"""
+    dsml = ("\n\n<｜｜DSML｜｜ calls>\n"
+            '<｜｜DSML｜｜ invoke name="bash">\n'
+            '<｜｜DSML｜｜ parameter name="command" string="true">echo hi</｜｜DSML｜｜ parameter>\n'
+            "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>")
+    cleaned, calls = dsw._parse_tool_calls(dsml)
+    assert cleaned == ""
+    assert calls[0]["function"]["name"] == "bash"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"command": "echo hi"}
+    # 老格式仍然可用，且混排时两种都解析
+    mixed = dsml + '\n<tool_calls><invoke name="t"><parameter name="a">1</parameter></invoke></tool_calls>'
+    _, calls2 = dsw._parse_tool_calls(mixed)
+    assert {c["function"]["name"] for c in calls2} == {"bash", "t"}
