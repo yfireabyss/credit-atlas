@@ -10,7 +10,6 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { Store } from './lib/store.js';
 import { collectAll, collectAccountUsage, setCollectPlugins } from './lib/collectors.js';
-import { uiHtml } from './lib/webui.js';
 import { PlatformService } from './lib/platform.js';
 import { initMysqlStore, mysqlConfigured } from './lib/mysql-store.js';
 import { handlePlatformApi } from './lib/platform-api.js';
@@ -228,6 +227,7 @@ try {
   setHotReloadHooks({
     providers: () => { reg.reloadState(); setCollectPlugins(reg.listProviderPlugins()); platform.reloadAccounts(); },
     taskPlugins: () => taskPlugins.load(),
+    // 页面由 credit-frontend 按挂载文件 mtime 动态加载，此处仅保留版本戳以兼容历史部署
     console: () => { process.env.HOT_RELOAD_VERSION = String(Date.now()); },
     plugins: () => loadBackendPlugins(),
     collectPlugins: () => setCollectPlugins(reg.listProviderPlugins()),
@@ -1575,14 +1575,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     if (url.pathname.startsWith('/mcp/')) return await handleMcp(req, res, url);
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        // 避免手机/代理缓存到旧版界面
-        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
-        'Pragma': 'no-cache',
-      });
-      const { consoleHtml } = await import('./lib/console.js?v=' + String(Number(process.env.HOT_RELOAD_VERSION || 0)));
-      return res.end(url.searchParams.get('legacy') === '1' ? uiHtml() : consoleHtml({ adminUser: ADMIN_USER, apiBase: process.env.CONSOLE_API_BASE || '' }));
+      // 3100 只提供 API / 网关；控制台页面统一由 credit-frontend（18080）提供
+      const ui = process.env.FRONTEND_ORIGIN || '/';
+      res.writeHead(302, { Location: ui, 'Cache-Control': 'no-store' });
+      return res.end();
     }
     if (url.pathname === '/health') return sendJson(res, 200, { ok: true, lastPoll, errors: lastErrors.length, platform: platform.getStats() });
     // 任务插件路由（manifest routes 声明的路径，如 /demo/v1/jobs）
