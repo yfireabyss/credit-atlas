@@ -68,6 +68,19 @@ def _mark_cooldown(acc_id: str, seconds: float) -> None:
     _save_cool()
 
 
+def reset_cooldowns(account_id: str | None = None) -> int:
+    """清除账号冷却（全部或指定账号），返回被清除的条数，并同步落盘。"""
+    _load_cool()
+    if account_id:
+        keys = [k for k in list(_ACCOUNT_COOLDOWN.keys()) if k == str(account_id)]
+    else:
+        keys = list(_ACCOUNT_COOLDOWN.keys())
+    for k in keys:
+        _ACCOUNT_COOLDOWN.pop(k, None)
+    _save_cool()
+    return len(keys)
+
+
 def _parse_reset_ms(message: str) -> float | None:
     """从上游 429 文案解析“重置于 2026-12-30 14:13:53 UTC+8”，对齐冷却时间。"""
     import re, datetime
@@ -85,6 +98,12 @@ def _parse_reset_ms(message: str) -> float | None:
     except Exception:
         return None
     return None
+
+
+def _is_context_too_large(msg: str) -> bool:
+    """请求本身过长（插件端已按 Trae 1 MiB user_input 硬上限预检）：不该轮换账号，也不该冻账号。"""
+    text = str(msg or "")
+    return "TRAE_PROMPT_TOO_LARGE" in text or "context_length_exceeded" in text
 
 
 def _is_rate_limit_body(msg: str) -> bool:
@@ -592,9 +611,14 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     try: await agen.aclose()
                     except Exception: pass
                     last_err = str(e)[:300]
+                    if _is_context_too_large(str(e)):
+                        log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
+                                    path=path, error=str(e)[:300], owner=vkey.get("owner"))
+                        raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
                     if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)):
                         _mark_account_invalid(acc, "auth", str(e))
-                    elif _upstream_gate_code(str(e)) is None and _is_rate_limit_body(str(e)):
+                    elif _upstream_gate_code(str(e)) is None and (
+                            _is_rate_limit_body(str(e)) or "429" in str(e) or "频率" in str(e) or "限流" in str(e)):
                         try:
                             _freeze_account_model(acc, model_id, "rate_limit", str(e), _parse_reset_simple(str(e)))
                         except Exception:
@@ -681,12 +705,19 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             msg = str(e)
             last_err = msg[:300]
             _forget_affinity(affinity_key, aid)
+            if _is_context_too_large(msg):
+                log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
+                            path=path, error=msg[:300], owner=vkey.get("owner"))
+                raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
             # 模型级门禁（套餐不含该模型 / 该路由不支持该模型名）不是账号故障：
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
             if _upstream_gate_code(msg) is None:
                 if _is_auth_error(msg):
                     _mark_account_invalid(acc, "auth", msg)
-                else:
+                elif not ("429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg)):
+                    # 限流（429）是「账号-模型」级：只冻结该账号该模型（见下方 _freeze_account_model），
+                    # 不再把整个账号冷却 6 小时（否则整池账号会被一次免费模型限流全部拖进冷却，
+                    # 所有请求只能挤在最早解冻的那个账号上，吞吐骤降）。
                     _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             else:
                 gate_err = msg[:300]

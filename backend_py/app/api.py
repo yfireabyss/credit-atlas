@@ -2751,6 +2751,54 @@ async def api_account_rotation_patch(request: Request):
     return {"ok": True, "settings": _rotation_settings(data)}
 
 
+@app.post("/api/platform/account-rotation/reset")
+@app.post("/v1/api/platform/account-rotation/reset")
+async def api_account_rotation_reset(request: Request):
+    """重置全部账号冷却与失败计数（控制台「重置账号轮换」按钮）。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from . import gateway as _gateway
+    cleared = _gateway.reset_cooldowns(None)
+    data = get_platform()
+    stat = data.get("accountRuntime") or data.get("accountRotationState")
+    if isinstance(stat, dict) and stat:
+        data["accountRuntime"] = {}
+        data["accountRotationState"] = {}
+        save_platform(data)
+    return {"ok": True, "cleared": cleared}
+
+
+@app.post("/api/platform/accounts/{account_id}/rotation/reset")
+@app.post("/v1/api/platform/accounts/{account_id}/rotation/reset")
+async def api_account_rotation_reset_one(account_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    from . import gateway as _gateway
+    cleared = _gateway.reset_cooldowns(str(acc.get("id") or account_id))
+    return {"ok": True, "cleared": cleared, "account": acc.get("id")}
+
+
+@app.post("/api/platform/models/runtime/reset")
+@app.post("/v1/api/platform/models/runtime/reset")
+async def api_models_runtime_reset(request: Request):
+    """清除模型运行态冷却与计数：清空 accountModelFreeze 与模型条目 runtime。"""
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform()
+    n = len(data.get("accountModelFreeze") or {})
+    data["accountModelFreeze"] = {}
+    entries = (data.get("models") or {}).get("entries") if isinstance(data.get("models"), dict) else None
+    for e in entries or []:
+        if isinstance(e, dict) and e.get("runtime"):
+            e["runtime"] = {}
+    save_platform(data)
+    return {"ok": True, "clearedFreezes": n}
+
+
 @app.get("/api/platform/rotation-profiles")
 @app.get("/v1/api/platform/rotation-profiles")
 async def api_rotation_profiles(request: Request):

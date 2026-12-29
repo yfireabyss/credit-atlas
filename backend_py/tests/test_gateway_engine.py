@@ -300,3 +300,30 @@ def test_relay_provider_no_account_available(monkeypatch):
         assert False
     except gateway.RelayError as exc:
         assert exc.status == 503 and exc.code == "no_available_account"
+
+
+def test_rate_limit_429_freezes_account_model_not_whole_account(monkeypatch):
+    """429 是账号-模型级限流：只冻结该账号该模型，不把整个账号放进 6 小时冷却。"""
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "a1", "platform": "WorkBuddy", "enabled": True, "healthy": True},
+                     {"id": "a2", "platform": "WorkBuddy", "enabled": True, "healthy": True}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    monkeypatch.setattr(gateway, "_freeze_account_model", lambda *a, **k: None)
+    gateway._ACCOUNT_COOLDOWN.clear()
+    calls = []
+
+    async def complete(handle, model_id, body, timeout_ms):
+        calls.append(handle)
+        if handle == "a1":
+            raise RuntimeError("WorkBuddy HTTP 429 · 您的使用量已超出频率限制，将在 2026-12-30 15:46:41 UTC+8 重置，您也可以切换其他模型继续使用。")
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}, {}
+
+    hook = {"platform": "WorkBuddy", "stream_attempt": lambda *a: None, "complete_attempt": complete,
+            "prepare_account": lambda acc: acc["id"]}
+    entry = {"id": "m", "platform": "workbuddy", "upstreamModel": "m"}
+    res = asyncio.run(gateway._relay_provider(None, {"id": "k"}, entry, "m", {"messages": [{"role": "user", "content": "hi"}]}, "/v1/chat/completions", 0.0, hook))
+    assert res["choices"][0]["message"]["content"] == "ok"
+    assert calls == ["a1", "a2"]
+    assert gateway._ACCOUNT_COOLDOWN.get("a1", 0) <= gateway.time.time()
