@@ -1399,6 +1399,8 @@ def _relay_identity(request: Request) -> dict:
 
 
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+# 默认输入模态：绑定未显式声明 input 时按「文本 + 图像」算，识图能力默认对所有平台模型可用
+DEFAULT_INPUT_MODALITIES = ("text", "image")
 
 
 def _entry_reasoning(entry: dict, platform: str | None = None) -> dict | None:
@@ -1455,16 +1457,20 @@ def _model_item(entry: dict, platform: str, tag: str) -> dict:
         item["context_length"] = int(b["contextWindow"])
     if b.get("maxTokens"):
         item["max_output_tokens"] = int(b["maxTokens"])
+    # 输入模态默认声明「文本 + 图像」：绑定未显式配置 input 时按默认可用来算，
+    # 否则视能力会因为在绑定里缺一个字段而整块消失。
     inp = b.get("input")
-    if isinstance(inp, list) and inp:
-        item["input_modalities"] = list(inp)
-        item["input"] = list(inp)
+    if not isinstance(inp, list) or not inp:
+        inp = list(DEFAULT_INPUT_MODALITIES)
+    item["input_modalities"] = list(inp)
+    item["input"] = list(inp)
     if b.get("creditMultiplier") is not None:
         item["credit_multiplier"] = float(b["creditMultiplier"])
-    if "tools" in b:
-        item["tools"] = bool(b.get("tools"))
-        item["supports_tools"] = bool(b.get("tools"))
-        item["capabilities"] = (["tools"] if b.get("tools") else []) + (["vision"] if isinstance(b.get("input"), list) and "image" in b.get("input") else [])
+    # 能力清单独立于 tools 字段输出：缺 tools 时按默认支持处理，视能力不会因字段缺失而丢失
+    tools_ok = b.get("tools") is not False
+    item["tools"] = tools_ok
+    item["supports_tools"] = tools_ok
+    item["capabilities"] = (["tools"] if tools_ok else []) + (["vision"] if "image" in inp else [])
     item.update(_reasoning_fields(entry, platform))
     return item
 

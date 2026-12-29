@@ -38,3 +38,23 @@ def test_sync_plugin_models_adds_and_preserves(monkeypatch):
     model_sync.sync_plugin_models(result)
     assert entries["minimax-m4"]["bindings"]["minimax"]["enabled"] is False
     assert entries["minimax-m4"]["bindings"]["minimax"]["modelId"] == "custom-upstream"
+
+
+def test_sync_fills_capability_defaults_even_without_models(monkeypatch):
+    store = {"models": {"entries": [
+        {"id": "trae-only", "name": "TraeOnly", "exposed": True,
+         "bindings": {"trae": {"modelId": "trae-only", "enabled": True}}},
+        {"id": "with-caps", "name": "WithCaps", "exposed": True,
+         "bindings": {"trae": {"modelId": "with-caps", "enabled": True,
+                               "input": ["text"], "tools": False}}},
+    ]}}
+    monkeypatch.setattr(model_sync, "get_platform", lambda: store)
+    monkeypatch.setattr(model_sync, "save_platform", lambda d: None)
+    # 插件没有声明任何 models（Trae 现状）：已有绑定也要补齐默认能力
+    model_sync.sync_plugin_models({"manifests": [{"id": "trae", "models": []}]})
+    entries = {e["id"]: e for e in store["models"]["entries"]}
+    b = entries["trae-only"]["bindings"]["trae"]
+    assert b["input"] == ["text", "image"] and b["tools"] is True
+    # 显式配置过的能力不被覆盖
+    c = entries["with-caps"]["bindings"]["trae"]
+    assert c["input"] == ["text"] and c["tools"] is False

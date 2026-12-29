@@ -14,6 +14,36 @@ from typing import Any
 from .platform_state import get_platform, save_platform
 
 
+# 默认可能力：所有平台绑定的模型默认按「文本 + 图像输入、支持工具调用」声明。
+# 识图能力属于平台模型的通用能力，不因某个绑定少写一个字段就丢失。
+DEFAULT_INPUT = ["text", "image"]
+DEFAULT_TOOLS = True
+
+
+def _fill_capability_defaults(entries: list) -> int:
+    """给所有模型绑定的缺失能力字段补默认值（input / tools），返回补写数量。
+
+    只补「没写到」的字段，不覆盖用户或插件显式配置过的值。
+    """
+    filled = 0
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        binds = e.get("bindings")
+        if not isinstance(binds, dict):
+            continue
+        for _pid, b in binds.items():
+            if not isinstance(b, dict):
+                continue
+            if not isinstance(b.get("input"), list) or not b.get("input"):
+                b["input"] = list(DEFAULT_INPUT)
+                filled += 1
+            if "tools" not in b:
+                b["tools"] = DEFAULT_TOOLS
+                filled += 1
+    return filled
+
+
 def _spec_dict(spec: Any) -> dict | None:
     if isinstance(spec, str):
         s = spec.strip()
@@ -99,6 +129,9 @@ def sync_plugin_models(plugin_result: dict | None = None) -> int:
             if b != before or mid not in by_id:
                 changed = True
                 count += 1
+    # 兜底：即便插件没声明 models（如 Trae），已有绑定的能力字段也补齐默认值
+    if _fill_capability_defaults(entries):
+        changed = True
     if changed:
         save_platform(data)
     return count

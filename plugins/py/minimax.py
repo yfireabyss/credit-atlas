@@ -39,6 +39,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import importlib  # noqa: E402
+from minimax_impl import checkin as _mm_checkin  # noqa: E402
 from minimax_impl import login as _mm_login  # noqa: E402
 from minimax_impl import pool as _mm_pool  # noqa: E402
 from minimax_impl import probe as _mm_probe  # noqa: E402
@@ -48,6 +49,7 @@ from minimax_impl import refresh as _mm_refresh  # noqa: E402
 # ⚠️ 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，
 # 直接 import 会拿到旧代码（表现为「改了插件文件但线上行为没变」）。
 # 这里强制 reload，保证热重载真的加载到最新实现。
+mm_checkin = importlib.reload(_mm_checkin)
 mm_login = importlib.reload(_mm_login)
 mm_pool = importlib.reload(_mm_pool)
 mm_probe = importlib.reload(_mm_probe)
@@ -675,6 +677,7 @@ def on_load(ctx):
         "stream_attempt": stream_attempt,
         "complete_attempt": complete_attempt,
         "probe": mm_probe.probe_minimax,
+        "checkin": mm_checkin.checkin_minimax,
         "refresh": mm_refresh.refresh_minimax,
         "save_credential": mm_login.save_credential,
         "persist_account": mm_login.persist_account,
@@ -707,13 +710,18 @@ plugin = {
     "apiVersion": 1,
     "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
                    "设备码授权、凭据落库、探测与自动续期。",
-    "capabilities": ["provider", "credentials", "collectUsage", "login", "relay", "refresh", "cache"],
+    "capabilities": ["provider", "credentials", "collectUsage", "checkin", "login", "relay", "refresh", "cache"],
     "models": [
-        {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7"},
-        {"id": "minimax-m3", "name": "MiniMax-M3", "modelId": "MiniMax-M3"},
-        {"id": "minimax-m3.1-flash", "name": "MiniMax-M3.1-Flash", "modelId": "MiniMax-M3.1-Flash"},
-        {"id": "minimax-m4", "name": "MiniMax-M4", "modelId": "MiniMax-M4"},
-        {"id": "minimax-m4-highspeed", "name": "MiniMax-M4-Highspeed", "modelId": "MiniMax-M4-Highspeed"},
+        {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+        {"id": "minimax-m3", "name": "MiniMax-M3", "modelId": "MiniMax-M3",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+        {"id": "minimax-m3.1-flash", "name": "MiniMax-M3.1-Flash", "modelId": "MiniMax-M3.1-Flash",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+        {"id": "minimax-m4", "name": "MiniMax-M4", "modelId": "MiniMax-M4",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+        {"id": "minimax-m4-highspeed", "name": "MiniMax-M4-Highspeed", "modelId": "MiniMax-M4-Highspeed",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
     ],
     "configSchema": {
         "type": "object",
