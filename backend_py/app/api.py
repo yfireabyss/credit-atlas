@@ -303,6 +303,8 @@ async def lifespan(application: FastAPI):
         CHECKIN_TASK.cancel()
         try:
             await CHECKIN_TASK
+        except asyncio.CancelledError:
+            pass
         except Exception:
             pass
     try:
@@ -982,6 +984,73 @@ def _relay_identity(request: Request) -> dict:
     return vkey
 
 
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+
+
+def _entry_reasoning(entry: dict, platform: str | None = None) -> dict | None:
+    """汇总模型绑定里的思考档位：supportedEfforts / defaultEffort / allowOff。"""
+    bindings = entry.get("bindings") or {}
+    plats = [platform] if platform else list(bindings)
+    efforts: list[str] = []
+    default_effort = None
+    allow_off = False
+    found = False
+    for plat in plats:
+        b = bindings.get(plat)
+        if not isinstance(b, dict) or b.get("enabled", True) is False:
+            continue
+        r = b.get("reasoning")
+        if not isinstance(r, dict):
+            continue
+        found = True
+        for e in (r.get("supportedEfforts") or []):
+            if str(e) not in efforts:
+                efforts.append(str(e))
+        if default_effort is None and r.get("defaultEffort"):
+            default_effort = str(r["defaultEffort"])
+        if r.get("canDisableThinking") is True or r.get("allowOff") is True:
+            allow_off = True
+    if not found:
+        return None
+    efforts = sorted(efforts, key=lambda x: (EFFORT_ORDER.index(x) if x in EFFORT_ORDER else 99, x))
+    if not efforts and not default_effort:
+        return None
+    return {"supported": bool(efforts), "efforts": efforts, "defaultEffort": default_effort, "allowOff": allow_off}
+
+
+def _reasoning_fields(entry: dict, platform: str | None = None) -> dict:
+    r = _entry_reasoning(entry, platform)
+    if not r or not r["supported"]:
+        return {}
+    labels = {"low": "低", "medium": "中", "high": "高", "xhigh": "超高", "max": "最大"}
+    return {
+        "reasoning": {"supported": True, "efforts": [{"id": e, "label": labels.get(e, e)} for e in r["efforts"]],
+                      "default_effort": r["defaultEffort"], "allow_off": r["allowOff"]},
+        "reasoning_effort": {"supported": True, "efforts": r["efforts"],
+                             "default": r["defaultEffort"], "allow_off": r["allowOff"]},
+    }
+
+
+def _model_item(entry: dict, platform: str, tag: str) -> dict:
+    b = (entry.get("bindings") or {}).get(platform) or {}
+    item = {"id": f"{entry.get('id')}-{tag}", "object": "model", "created": 1700000000,
+            "owned_by": "Credit Atlas", "name": f"[{tag}] {entry.get('name') or entry.get('id')}",
+            "display_name": f"[{tag}] {entry.get('name') or entry.get('id')}", "base_name": entry.get("name") or entry.get("id"),
+            "platforms": [platform], "platform": platform, "available": True}
+    if b.get("contextWindow"):
+        item["context_length"] = int(b["contextWindow"])
+    if b.get("maxTokens"):
+        item["max_output_tokens"] = int(b["maxTokens"])
+    inp = b.get("input")
+    if isinstance(inp, list) and inp:
+        item["input_modalities"] = list(inp)
+        item["input"] = list(inp)
+    if b.get("creditMultiplier") is not None:
+        item["credit_multiplier"] = float(b["creditMultiplier"])
+    item.update(_reasoning_fields(entry, platform))
+    return item
+
+
 @app.get("/models")
 @app.get("/v1/models")
 async def relay_models(request: Request):
@@ -989,10 +1058,44 @@ async def relay_models(request: Request):
     data = get_platform()
     settings = data.get("settings") or {}
     items: list[dict] = []
+    entries = [e for e in _platform_models() if isinstance(e, dict)]
     if settings.get("autoModesEnabled", True) is not False:
-        for mid, mname in (("auto-free", "免费优先"), ("auto-speed", "速度优先"), ("auto-performance", "性能优先")):
-            items.append({"id": mid, "object": "model", "created": 1700000000, "owned_by": "Credit Atlas", "name": mname, "auto": True})
-    for e in _platform_models():
+        by_id = {e.get("id"): e for e in entries}
+        for mid, mname, mid_mode in (("auto-free", "免费优先", "free"), ("auto-speed", "速度优先", "speed"), ("auto-performance", "性能优先", "performance")):
+            auto_item = {"id": mid, "object": "model", "created": 1700000000, "owned_by": "Credit Atlas",
+                         "name": mname, "display_name": mname, "auto": True, "autoMode": mid_mode, "available": True}
+            # 自动档的思考档位：取候选模型（用户自定义库或默认）共同支持的档位
+            try:
+                from .gateway import _auto_candidates
+                cands = _auto_candidates(mid)
+            except Exception:
+                cands = []
+            efforts: list[str] = []
+            default_effort = None
+            allow_off = True
+            any_reason = False
+            for c in cands:
+                ent = by_id.get(c.get("id"))
+                r = _entry_reasoning(ent or {}, c.get("platform"))
+                if not r or not r["supported"]:
+                    allow_off = False
+                    continue
+                any_reason = True
+                for e in r["efforts"]:
+                    if e not in efforts:
+                        efforts.append(e)
+                if default_effort is None and r["defaultEffort"]:
+                    default_effort = r["defaultEffort"]
+                allow_off = allow_off and bool(r["allowOff"])
+            if any_reason and efforts:
+                efforts = sorted(efforts, key=lambda x: (EFFORT_ORDER.index(x) if x in EFFORT_ORDER else 99, x))
+                labels = {"low": "低", "medium": "中", "high": "高", "xhigh": "超高", "max": "最大"}
+                auto_item["reasoning"] = {"supported": True, "efforts": [{"id": e, "label": labels.get(e, e)} for e in efforts],
+                                          "default_effort": default_effort, "allow_off": allow_off}
+                auto_item["reasoning_effort"] = {"supported": True, "efforts": efforts,
+                                                 "default": default_effort, "allow_off": allow_off}
+            items.append(auto_item)
+    for e in entries:
         if not e.get("exposed"):
             continue
         bindings = e.get("bindings") or {}
@@ -1000,8 +1103,7 @@ async def relay_models(request: Request):
             if not isinstance(bindings.get(p), dict) or bindings[p].get("enabled", True) is False:
                 continue
             tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else str(p))
-            items.append({"id": f"{e.get('id')}-{tag}", "object": "model", "created": 1700000000,
-                          "owned_by": "Credit Atlas", "name": f"[{tag}] {e.get('name') or e.get('id')}"})
+            items.append(_model_item(e, p, tag))
     return {"object": "list", "data": items}
 
 
