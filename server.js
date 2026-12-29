@@ -172,19 +172,44 @@ const platform = new PlatformService({
     },
     preConsume(owner, info = {}) {
       try {
+        const u = auth.getUser(owner);
+        const bal = Number(u?.credits) || 0;
+        if (bal <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
+        const hold = Math.round(Math.min(bal, Math.max(0.01, Number(info.estimate) || 0.01)) * 10000) / 10000;
+        const holdRes = auth.chargeUserCredits(owner, hold);
+        if (!holdRes.ok) return { ok: false, error: holdRes.error || '预扣费失败' };
         const id = crypto.randomUUID();
         platform.db.prepare(`INSERT INTO billing_reservations (id, key_id, owner, model, provider, reserved, settled, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`).run(id, info.keyId || '', owner, info.model || '', '', 0, 0, Date.now());
-        return { ok: true, reservationId: id };
-      } catch { return { ok: true, reservationId: null }; }
+          VALUES (?, ?, ?, ?, ?, ?, 0, 'held', ?)`).run(id, info.keyId || '', owner, info.model || '', '', hold, Date.now());
+        return { ok: true, reservationId: id, reserved: hold };
+      } catch (e) { return { ok: false, error: '预扣费失败' }; }
     },
     settle(owner, cost, info = {}) {
-      try { if (info.reservationId) platform.db.prepare(`UPDATE billing_reservations SET settled = ?, status = 'settled', settled_at = ? WHERE id = ?`).run(Number(cost) || 0, Date.now(), info.reservationId); return { ok: true }; }
-      catch { return { ok: true }; }
+      try {
+        const id = info.reservationId;
+        if (!id) return { ok: true };
+        const rec = platform.db.prepare('SELECT reserved, status FROM billing_reservations WHERE id = ?').get(id);
+        if (!rec || rec.status !== 'held') return { ok: true };
+        const actual = Number.isFinite(Number(cost)) && Number(cost) >= 0 && Number(cost) <= 1e9 ? Math.round(Number(cost) * 10000) / 10000 : 0;
+        const delta = Math.round((actual - (Number(rec.reserved) || 0)) * 10000) / 10000;
+        if (delta > 0) auth.chargeUserCredits(owner, delta);
+        else if (delta < 0) auth.refundUserCredits(owner, -delta);
+        platform.db.prepare(`UPDATE billing_reservations SET settled = ?, status = 'settled', settled_at = ? WHERE id = ?`).run(actual, Date.now(), id);
+        auth.audit({ actor: owner, kind: 'credits', action: 'billing.settle', ok: true, detail: `reserved=${rec.reserved} settled=${actual} delta=${delta}` });
+        return { ok: true, delta };
+      } catch { return { ok: true }; }
     },
     refund(owner, info = {}) {
-      try { if (info.reservationId) platform.db.prepare(`UPDATE billing_reservations SET status = 'refunded', settled_at = ? WHERE id = ?`).run(Date.now(), info.reservationId); return { ok: true }; }
-      catch { return { ok: true }; }
+      try {
+        const id = info.reservationId;
+        if (!id) return { ok: true };
+        const rec = platform.db.prepare('SELECT reserved, status FROM billing_reservations WHERE id = ?').get(id);
+        if (!rec || rec.status !== 'held') return { ok: true };
+        auth.refundUserCredits(owner, Number(rec.reserved) || 0);
+        platform.db.prepare(`UPDATE billing_reservations SET status = 'refunded', settled_at = ? WHERE id = ?`).run(Date.now(), id);
+        auth.audit({ actor: owner, kind: 'credits', action: 'billing.refund', ok: true, detail: `reserved=${rec.reserved}` });
+        return { ok: true };
+      } catch { return { ok: true }; }
     },
   },
   balanceLookup: () => {
@@ -363,6 +388,23 @@ async function readBody(req) {
   try { return JSON.parse(body || '{}'); } catch { return {}; }
 }
 
+async function issueLogin(req, res, user, method = 'password', remember = false) {
+  const uinfo = auth.getUserPublic(user);
+  const ttlMs = remember ? 15 * 86400000 : 7 * 86400000;
+  const sid = crypto.randomUUID();
+  platform.db.prepare(`INSERT INTO auth_sessions (sid, user, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(sid, user, clientIp(req), String(req.headers['user-agent'] || '').slice(0, 300), method, Date.now(), Date.now(), Date.now() + ttlMs);
+  const accessToken = signJwt({ sub: user, role: uinfo?.role || 'user', sid, av: auth.getUser(user)?.auth_version || 0 }, 900);
+  const refreshRaw = crypto.randomBytes(32).toString('hex');
+  const refreshHash = crypto.createHash('sha256').update(refreshRaw).digest('hex');
+  const refreshTtl = remember ? 30 * 86400000 : 7 * 86400000;
+  await cache.set('refresh:' + refreshHash, JSON.stringify({ user, sid, exp: Date.now() + refreshTtl }), refreshTtl);
+  res.setHeader('Set-Cookie', `ct_refresh=${refreshRaw}; Path=/api/auth; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(refreshTtl / 1000)}; new_api_has_session=1; Path=/`);
+  auth.recordLogin(user);
+  return sendJson(res, 200, { token: accessToken, access_token: accessToken, token_type: 'Bearer', access_expires_at: Math.floor(Date.now() / 1000) + 900,
+    user: uinfo, role: uinfo?.role || 'user', session: { sid, current: true, login_method: method, ip: clientIp(req), expires_at: Date.now() + ttlMs }, expiresAt: Date.now() + 900 * 1000 });
+}
+
 // ---------- REST API：管理、查询与鉴权入口 ----------
 async function handleApi(req, res, url) {
   const p = url.pathname;
@@ -389,23 +431,16 @@ async function handleApi(req, res, url) {
     }
     auth.audit({ actor: user || '(空)', kind: 'login', action: 'login', ok, ip: clientIp(req) });
     if (!ok) return sendJson(res, 401, { error: '用户名或密码错误' });
-    const uinfo = auth.getUserPublic(user);
+    // TOTP 二次验证：已启用 TOTP 的账号必须提交有效 6 位码
+    let mfa = null;
+    try { mfa = platform.db.prepare('SELECT totp_secret, totp_enabled FROM auth_mfa WHERE user = ?').get(user); } catch { mfa = null; }
+    if (mfa?.totp_enabled) {
+      if (!totpVerify(mfa.totp_secret, body.totp)) {
+        return sendJson(res, 401, { error: '请输入有效的 TOTP 验证码', totpRequired: true });
+      }
+    }
     const remember = body.remember === true || body.remember === 'true' || body.remember === 1;
-    const ttlMs = remember ? 15 * 86400000 : 7 * 86400000;
-    const sid = crypto.randomUUID();
-    platform.db.prepare(`INSERT INTO auth_sessions (sid, user, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
-      VALUES (?, ?, ?, ?, 'password', ?, ?, ?, 0)`).run(sid, user, clientIp(req), String(req.headers['user-agent'] || '').slice(0, 300), Date.now(), Date.now(), Date.now() + ttlMs);
-    // JWT 短效 Access Token（15 分钟）+ HttpOnly Refresh Cookie（最长 30 天，每次刷新轮换）
-    const accessToken = signJwt({ sub: user, role: uinfo?.role || 'user', sid, av: auth.getUser(user)?.auth_version || 0 }, 900);
-    const refreshRaw = crypto.randomBytes(32).toString('hex');
-    const refreshHash = crypto.createHash('sha256').update(refreshRaw).digest('hex');
-    const refreshTtl = remember ? 30 * 86400000 : 7 * 86400000;
-    await cache.set('refresh:' + refreshHash, JSON.stringify({ user, sid, exp: Date.now() + refreshTtl }), refreshTtl);
-    const cookie = [`ct_refresh=${refreshRaw}`, 'Path=/api/auth', 'HttpOnly', 'SameSite=Strict', 'Max-Age=' + Math.floor(refreshTtl / 1000), 'new_api_has_session=1; Path=/'];
-    res.setHeader('Set-Cookie', cookie.join('; '));
-    auth.recordLogin(user);
-    return sendJson(res, 200, { token: accessToken, access_token: accessToken, token_type: 'Bearer', access_expires_at: Math.floor(Date.now() / 1000) + 900,
-      user, role: uinfo?.role || 'user', session: { sid, current: true, login_method: 'password', ip: clientIp(req), expires_at: Date.now() + ttlMs }, expiresAt: Date.now() + 900 * 1000 });
+    return await issueLogin(req, res, user, mfa?.totp_enabled ? 'password+totp' : 'password', remember);
   }
 
   // Access Token 刷新（HttpOnly Refresh Cookie，单次轮换）
@@ -432,8 +467,60 @@ async function handleApi(req, res, url) {
   if (p === '/api/auth/logout' && req.method === 'POST') {
     const raw = String(req.headers.cookie || '').match(/(?:^|;\s*)ct_refresh=([^;]+)/)?.[1] || '';
     if (raw) await cache.del('refresh:' + crypto.createHash('sha256').update(raw).digest('hex'));
+    const id = identify(req, url);
+    if (id?.sid) platform.db.prepare('UPDATE auth_sessions SET revoked = 1 WHERE sid = ?').run(id.sid);
     res.setHeader('Set-Cookie', 'ct_refresh=; Path=/api/auth; HttpOnly; Max-Age=0; new_api_has_session=; Path=/; Max-Age=0');
     return sendJson(res, 200, { ok: true });
+  }
+
+  // Passkey 登录（无密码）：先取挑战，再用断言验证
+  if (p === '/api/auth/passkey/login/options' && req.method === 'POST') {
+    const b = await readBody(req);
+    const uname = String(b.user || '').trim();
+    if (!uname) return sendJson(res, 400, { error: '缺少用户名' });
+    const ch = webauthnGenerateChallenge();
+    await cache.set('webauthn-login:' + uname, ch, 300000);
+    let creds = [];
+    try { const m = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE user = ?').get(uname); creds = m?.passkeys ? JSON.parse(m.passkeys).map(x => x.credentialId) : []; } catch { /* ignore */ }
+    return sendJson(res, 200, { challenge: ch, allowCredentials: creds });
+  }
+  if (p === '/api/auth/passkey/login/verify' && req.method === 'POST') {
+    const b = await readBody(req);
+    const uname = String(b.user || '').trim();
+    const ch = await cache.get('webauthn-login:' + uname);
+    const u = auth.getUser(uname);
+    if (!ch || !u || u.disabled || u.allowWebLogin === false) return sendJson(res, 401, { error: 'Passkey 验证失败' });
+    let rec = null; try { rec = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE user = ?').get(uname); } catch { /* ignore */ }
+    const list = rec?.passkeys ? JSON.parse(rec.passkeys) : [];
+    const pk = list.find(x => x.credentialId === String(b.credentialId || ''));
+    if (!pk || !webauthnVerifyAssertion({ challenge: ch, clientDataJSON: b.clientDataJSON, authenticatorData: b.authenticatorData, signature: b.signature, publicKeyJwk: pk.publicKeyJwk, storedCounter: pk.counter || 0 })) {
+      return sendJson(res, 401, { error: 'Passkey 验证失败' });
+    }
+    await cache.del('webauthn-login:' + uname);
+    return await issueLogin(req, res, uname, 'passkey', b.remember === true);
+  }
+
+  // OAuth/OIDC 授权码回调：校验 state，带 PKCE verifier 交换 token，绑定 subject
+  if (p === '/api/auth/oauth/callback' && (req.method === 'GET' || req.method === 'POST')) {
+    let q = {};
+    if (req.method === 'GET') q = { code: url.searchParams.get('code') || '', state: url.searchParams.get('state') || '' };
+    else { const b = await readBody(req); q = { code: b.code || '', state: b.state || '' }; }
+    const recStr = await cache.get('oauth:' + q.state);
+    if (!recStr) return sendJson(res, 400, { error: 'OAuth state 无效或已过期' });
+    const rec = JSON.parse(recStr);
+    await cache.del('oauth:' + q.state);
+    const tokenUrl = String(process.env.OAUTH_TOKEN_URL || '');
+    if (!tokenUrl) return sendJson(res, 200, { ok: true, state: q.state, linked: false, user: rec.user, codeReceived: Boolean(q.code), message: '未配置 OAUTH_TOKEN_URL，已完成 state/授权码接收' });
+    try {
+      const clientId = process.env.OAUTH_CLIENT_ID || '';
+      const redirectUri = process.env.OAUTH_REDIRECT_URI || '';
+      const resp = await fetch(tokenUrl, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: q.code, client_id: clientId, redirect_uri: redirectUri, code_verifier: rec.verifier }) });
+      const tok = await resp.json().catch(() => ({}));
+      if (!resp.ok) return sendJson(res, 400, { error: 'OAuth token 交换失败' });
+      const subject = String(tok.sub || tok.id_token || tok.email || '');
+      platform.db.prepare(`INSERT INTO auth_mfa (user, oauth_subject, oauth_provider) VALUES (?, ?, ?) ON CONFLICT(user) DO UPDATE SET oauth_subject=excluded.oauth_subject, oauth_provider=excluded.oauth_provider`).run(rec.user, subject.slice(0, 200), String(rec.provider || 'oidc').slice(0, 40));
+      return sendJson(res, 200, { ok: true, linked: true, user: rec.user });
+    } catch (e) { return sendJson(res, 500, { error: 'OAuth 回调处理失败' }); }
   }
   // 安全控制面：TOTP / WebAuthn / OAuth / RBAC / 会话 / 任务插件 / i18n / 多数据库
   if (p === '/api/security/status' && req.method === 'GET') {
@@ -494,6 +581,18 @@ async function handleApi(req, res, url) {
       if (!r) return sendJson(res, 404, { error: '没有匹配的插件路由' });
       return sendJson(res, 200, r);
     }
+    if (p === '/api/security/task-plugins/install') {
+      const iRole = auth.normalizeRole(id.role);
+      if (iRole !== 'superadmin' && !rbac.allow(iRole, 'platform', 'write')) return sendJson(res, 403, { error: '需要平台管理权限' });
+      const key = String(b.key || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      if (!key || !b.code) return sendJson(res, 400, { error: '需要 key 与 code' });
+      const fsLocal = await import('node:fs'); const dir = process.env.TASK_PLUGIN_DIR || '/app/data/task-plugins';
+      fsLocal.mkdirSync(dir, { recursive: true });
+      fsLocal.writeFileSync(dir + '/' + key + '.js', String(b.code).slice(0, 200000), { mode: 0o600 });
+      taskPlugins.load();
+      return sendJson(res, 200, { ok: true, plugins: taskPlugins.list() });
+    }
+
     if (p === '/api/security/i18n/save') {
       saveLocale(String(b.lang || 'zh'), b.dict || {});
       return sendJson(res, 200, { ok: true, locales: locales() });
@@ -502,6 +601,18 @@ async function handleApi(req, res, url) {
   if (p === '/api/security/i18n' && req.method === 'GET') {
     const lang = String(url.searchParams.get('lang') || 'zh');
     return sendJson(res, 200, getLocale(lang));
+  }
+  if (p.startsWith('/api/security/task-plugins/') && req.method === 'DELETE') {
+    const id = identify(req, url);
+    if (!id) return sendJson(res, 401, { error: '未授权' });
+    const dRole = auth.normalizeRole(id.role);
+    if (dRole !== 'superadmin' && !rbac.allow(dRole, 'platform', 'write')) return sendJson(res, 403, { error: '需要平台管理权限' });
+    const key = p.split('/').pop().replace(/[^a-zA-Z0-9_-]/g, '');
+    const fsLocal = await import('node:fs'); const dir = process.env.TASK_PLUGIN_DIR || '/app/data/task-plugins';
+    try { fsLocal.unlinkSync(dir + '/' + key + '.js'); } catch { /* ignore */ }
+    taskPlugins.plugins.delete(key);
+    taskPlugins.load();
+    return sendJson(res, 200, { ok: true, plugins: taskPlugins.list() });
   }
   if (p.startsWith('/api/security/') && req.method === 'GET' && !p.startsWith('/api/security/status') && !p.startsWith('/api/security/i18n')) {
     const id = identify(req, url);
@@ -553,8 +664,28 @@ async function handleApi(req, res, url) {
   const role = auth.normalizeRole(id.role);
   const isSuper = role === 'superadmin';
   const isAdmin = role === 'admin' || isSuper;
+  const rbacResource = (pathName) => {
+    if (pathName.startsWith('/api/users')) return 'users';
+    if (pathName.startsWith('/api/platform/providers')) return 'provider';
+    if (pathName.startsWith('/api/platform')) return 'platform';
+    if (pathName.startsWith('/api/monitor')) return 'monitor';
+    if (pathName.startsWith('/api/usage')) return 'usage';
+    if (pathName.startsWith('/api/security/rbac')) return 'rbac';
+    if (pathName.startsWith('/api/security')) return 'security';
+    if (pathName.startsWith('/api/keys')) return 'keys';
+    if (pathName.startsWith('/api/credentials')) return 'credentials';
+    if (pathName.startsWith('/api/audit')) return 'audit';
+    if (pathName.startsWith('/api/settings')) return 'settings';
+    if (pathName.startsWith('/v1/')) return 'relay';
+    return 'data';
+  };
+  const rbacAction = req.method === 'GET' ? 'read' : 'write';
   const needAdmin = (action) => {
-    if (isAdmin) return true;
+    if (isAdmin && rbac.allow(role, rbacResource(p), rbacAction)) return true;
+    if (isAdmin) {
+      auth.audit({ actor: id.actor, kind: id.kind, action, ok: false, ip: clientIp(req), detail: 'RBAC 拒绝' });
+      return false;
+    }
     auth.audit({ actor: id.actor, kind: id.kind, action, ok: false, ip: clientIp(req), detail: '需要管理员权限' });
     return false;
   };
@@ -1410,6 +1541,16 @@ const server = http.createServer(async (req, res) => {
       return res.end(url.searchParams.get('legacy') === '1' ? uiHtml() : consoleHtml({ adminUser: ADMIN_USER }));
     }
     if (url.pathname === '/health') return sendJson(res, 200, { ok: true, lastPoll, errors: lastErrors.length, platform: platform.getStats() });
+    // 任务插件路由（manifest routes 声明的路径，如 /demo/v1/jobs）
+    try {
+      const hit = taskPlugins.match(req.method, url.pathname);
+      if (hit) {
+        let b = {};
+        if (req.method !== 'GET' && req.method !== 'HEAD') b = await readBody(req);
+        const out = await taskPlugins.execute(req.method, url.pathname, b);
+        return sendJson(res, out?.ok === false ? 400 : 200, out || { error: '插件未返回结果' });
+      }
+    } catch (pe) { return sendJson(res, 500, { error: '任务插件执行失败: ' + String(pe?.message || pe).slice(0, 160) }); }
     sendJson(res, 404, { error: 'not found' });
   } catch (e) {
     console.error(e);
