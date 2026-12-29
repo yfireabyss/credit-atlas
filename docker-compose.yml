@@ -23,10 +23,13 @@ services:
       REQUEST_TIMEOUT_MS: "300000"  # 上游/流式读超时（长思考回复 30s 会被误杀）
       DAYS: "30"
       # 主业务库驱动：mysql（统一落 credit-mysql 的 credit_mcp 库）或 sqlite（回退）
-      DB_DRIVER: ${DB_DRIVER:-sqlite}
+      DB_DRIVER: ${DB_DRIVER:-mysql}
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.188.11:3100}
+      HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
+      HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
@@ -53,6 +56,7 @@ services:
       - mysql
     volumes:
       - ./data:/app/data
+      - ./release-src:/app/release-src:ro
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
