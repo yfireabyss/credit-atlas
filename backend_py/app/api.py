@@ -332,7 +332,11 @@ async def cors_and_error_middleware(request: Request, call_next):
     except RelayError as exc:
         response = _json({"error": {"message": exc.message, "type": "invalid_request_error", "code": exc.code}}, exc.status)
     except Exception as exc:
-        response = _err(str(exc), 500)
+        try:
+            print("[relay] internal error:", str(exc)[:400], flush=True)
+        except Exception:
+            pass
+        response = _json({"error": {"message": "服务暂时不可用，请稍后重试", "type": "server_error", "code": "internal_error"}}, 500)
     return _set_cors(response, request)
 
 
