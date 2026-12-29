@@ -52,11 +52,12 @@ def on_load(ctx):
                                 checkin as checkin_mod, probe as probe_mod, rates as rates_mod,
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
                                 refresh as refresh_mod, direct_test)
-    from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod
+    from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod, media as media_mod
     # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期/成长模块（同 trae/minimax 做法）
     refresh_mod = importlib.reload(refresh_mod)
     growth_mod = importlib.reload(growth_mod)
     busy_mod = importlib.reload(busy_mod)
+    media_mod = importlib.reload(media_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     ps = None
@@ -239,6 +240,32 @@ def on_load(ctx):
             return {"ok": False, "error": "找不到 WorkBuddy 账号凭据"}
         return await busy_mod.busy_levels(doc, body.get("models") or [])
 
+    async def media_route(request):
+        """图片/视频生成：action=image|edit|video-submit|video-poll。会消耗账号积分。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        body = await _maybe_json(request)
+        doc = _doc_for(str(body.get("accountId") or ""))
+        if doc is None:
+            return {"ok": False, "error": "找不到 WorkBuddy 账号凭据"}
+        action = str(body.get("action") or "")
+        if action == "image":
+            return await media_mod.generate_image(doc, str(body.get("model") or ""), str(body.get("prompt") or ""),
+                                                  body.get("size"), body.get("n"))
+        if action == "edit":
+            return await media_mod.edit_image(doc, str(body.get("model") or ""), str(body.get("prompt") or ""),
+                                              body.get("images") or [], body.get("size"), body.get("n"))
+        if action == "video-submit":
+            return await media_mod.submit_video(doc, media_mod.build_video_body(
+                str(body.get("prompt") or ""), str(body.get("model") or ""), int(body.get("seconds") or 5),
+                str(body.get("resolution") or "768P"), body.get("aspectRatio"),
+                body.get("image"), body.get("lastImage"), str(body.get("negativePrompt") or ""),
+                body.get("enableAudio", True) is not False))
+        if action == "video-poll":
+            return await media_mod.poll_video(doc, str(body.get("taskId") or ""))
+        return {"ok": False, "error": f"未知 action: {action}"}
+
     async def _maybe_json(request):
         try:
             j = await request.json()
@@ -253,6 +280,7 @@ def on_load(ctx):
         register_route("POST", "/api/plugins/workbuddy/growth", growth_action_route)
         register_route("GET", "/api/plugins/workbuddy/growth/travel", growth_travel_status_route)
         register_route("POST", "/api/plugins/workbuddy/busy", busy_route)
+        register_route("POST", "/api/plugins/workbuddy/media", media_route)
         register_route("POST", "/api/platform/workbuddy/direct/test", direct_test_route)
         register_route("POST", "/v1/api/platform/workbuddy/direct/test", direct_test_route)
 
