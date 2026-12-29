@@ -644,7 +644,10 @@ def _load_catalog() -> dict:
         bid = e.get("id") or e.get("modelId")
         if not bid:
             continue
-        bindings = e.get("bindings") or {}
+        bindings = {p: b for p, b in (e.get("bindings") or {}).items()
+                    if isinstance(b, dict) and b.get("enabled", True) is not False}
+        if not isinstance(bindings, dict) or not bindings:
+            continue
         first = next(iter(bindings.values()), {}) if isinstance(bindings, dict) else {}
         up = first.get("upstream") or {}
         if not up.get("baseUrl"):

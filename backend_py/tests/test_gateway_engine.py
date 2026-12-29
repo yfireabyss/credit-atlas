@@ -205,3 +205,20 @@ def test_relay_provider_plan_gate_all_accounts_clear_error(monkeypatch):
     # 失败请求也要能落库：path 必须是关键字参数（不能顶到 input_tokens）
     assert captured["kwargs"].get("path") == "/v1/chat/completions"
     assert captured["args"][3] == 400
+
+
+def test_load_catalog_respects_binding_enabled(monkeypatch):
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "models": {"entries": [
+            {"id": "m1", "exposed": True, "bindings": {
+                "workbuddy": {"modelId": "wb-m1"},
+                "trae": {"modelId": "trae-m1", "enabled": False},
+            }},
+            {"id": "m2", "exposed": True, "bindings": {"trae": {"modelId": "t2", "enabled": False}}},
+        ]},
+        "upstreams": [],
+    })
+    cat = gateway._load_catalog()
+    assert "m1" in cat and cat["m1"]["platform"] == "workbuddy"
+    assert "m1-trae" not in cat
+    assert "m2" not in cat and "m2-trae" not in cat
