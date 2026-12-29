@@ -30,8 +30,8 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.188.11:3100}
       HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:8080}
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:18080}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:18080}
       PLUGIN_DIR: /app/plugins
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: mysql
@@ -73,8 +73,8 @@ services:
       PORT: "8080"
       API_BASE: ${CONSOLE_API_BASE:-http://192.168.188.11:3100}
     ports:
-      - "192.168.1.5:8080:8080"
-      - "192.168.188.11:8080:8080"
+      - "192.168.1.5:18080:8080"
+      - "192.168.188.11:18080:8080"
     depends_on:
       - credit-mcp
     # 前端为静态页面：更新页面时只需 docker compose up -d --build credit-frontend，后端与数据库不受影响

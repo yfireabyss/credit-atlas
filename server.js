@@ -221,7 +221,6 @@ async function loadBackendPlugins() {
     }
   } catch { /* 首次无插件目录 */ }
 }
-await loadBackendPlugins();
 
 // 生产热加载：在线更新代码后动态 reload 各子系统，避免每次更新重启容器
 try {
@@ -1603,6 +1602,7 @@ const altDb = process.env.DB_DRIVER && process.env.DB_DRIVER !== 'sqlite'
   ? await new Db({ driver: process.env.DB_DRIVER, sqlitePath: path.join(DATA, 'platform.sqlite') }).init().then(d => d.migrate().then(() => d)).catch(e => { console.error('[db] 多数据库初始化失败', String(e?.message || e).slice(0, 120)); return null; })
   : null;
 const taskPlugins = new TaskPluginRuntime();
+await loadBackendPlugins();
 
 
 server.listen(PORT, '0.0.0.0', () => {
