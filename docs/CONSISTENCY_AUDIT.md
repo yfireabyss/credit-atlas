@@ -123,3 +123,15 @@
 | `ARCHITECTURE.md`「模块边界与数据归属」 | 21 个核心模块职责表 + 17 类数据归属表 + 扩展新功能自检三问；明确「读→await→写」必须用 `update_platform` |
 
 遗留（后续可继续）：`api.py` 仍 3760 行（254 条路由），已把账号/身份/去重/设置/存储入口外移；路由仍集中在 api.py 属可选拆分项。
+
+### 架构整改第三批
+
+| 整改 | 说明 |
+|---|---|
+| `device.py` 抽出 | 设备身份（`_device_salt` / `_expand_hmac` / `_numeric_device_id` / `_derive_device_identity` / `_apply_device`）从 api.py 移出，api.py 只剩薄委托；api.py 3760 → 3704 行 |
+| `ARCHITECTURE.md` 模块表 | 补 `device.py` 一行 |
+
+现状（本 goal 收尾）：
+- 已收口：`accounts.py`（身份键/查找/去重/授权定位/按平台筛账号）、`device.py`（设备身份）、`platform_state.py`（含 `update_platform` 原子读改写、`get_settings`）。
+- `api.py` 仍 3704 行（254 条路由），属「路由集中」而非「同类逻辑多份实现」，逐段拆路由留作后续可选优化。
+- 全量 226 passed，`guard.sh PASS`，t430 已重建通过 `/health`。
