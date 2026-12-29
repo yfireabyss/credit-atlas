@@ -305,7 +305,7 @@ curl http://192.168.188.11:3100/v1/messages \
 
 - **添加账号（授权链接登录，推荐）**：「账号管理」→「添加账号」→ 选择平台 → 点「生成授权链接」→ 复制或打开链接在浏览器登录该平台账号并授权 → 回到弹窗点「我已完成授权」。
   - WorkBuddy：后台向 `https://www.codebuddy.cn/v2/plugin/auth/state` 申请 state 并生成登录授权链接；你在浏览器登录后，后台轮询 `auth/token` 自动换取 `accessToken` / `refreshToken` 并读取账号资料（uid、昵称）。
-  - Trae：后台生成带 PKCE 的官方授权链接（`auth_type=code`）；你在浏览器登录后页面会显示 10 分钟有效的**授权码**，复制粘贴回弹窗，再点「我已完成授权」；后台用 `code_verifier` 向 `/trae/api/v3/oauth/ExchangeToken` 换取令牌并读取账号资料。
+  - Trae：后台生成带 PKCE 的官方授权链接（`auth_type=code`）；你在浏览器登录后页面会显示 10 分钟有效的**授权码**，复制粘贴回弹窗，再点「我已完成授权」；后台用 `code_verifier` 向 `/cloudide/api/v3/trae/oauth/ExchangeToken` 换取令牌并读取账号资料（`PlatformCode=TRAE_CLI`）。
   - 备用方式：弹窗底部「手动填写 accessToken（备用）」仍可用于直接粘贴凭据。
 - **续期**：账号行内点「续期」，服务端立即向平台刷新接口换取新凭据并原子写回；已启用自动续期时定时器也会在到期前自动续期。
 - **删除账号**：账号行内点「删除」，凭据会从本服务凭据目录移除。
