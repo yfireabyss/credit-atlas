@@ -2,7 +2,7 @@
 
 ## 进程与端口
 
-- 服务进程：`node server.js`（容器内由 `Dockerfile` 的 `CMD ["node","server.js"]` 启动）。
+- 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-mcp:2.0-py`）。
 - 默认端口：`3100`（环境变量 `PORT`）。
 - 健康检查：`GET /health` 返回 `{ok:true, lastPoll, errors, platform}`；Dockerfile 内置 `HEALTHCHECK` 每 30 秒访问一次。
 - 生产 Compose 只绑定 `192.168.188.11:3100` 与 `192.168.1.5:3100`，不监听 `0.0.0.0`。
@@ -69,6 +69,6 @@ curl -s http://192.168.188.11:3100/health
 ## 升级
 
 1. 备份数据目录与凭据目录；
-2. 拉取代码后运行 `npm run check`；
+2. 拉取代码后运行 `bash scripts/guard.sh`（Python 全栈守卫）；
 3. 构建并启动容器：`docker compose up -d --build`；
 4. 访问 `/health` 与页面确认正常；确认无异常后再清理旧备份。

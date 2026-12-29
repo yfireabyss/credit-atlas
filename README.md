@@ -222,7 +222,7 @@ PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 
 ## 测试与验证脚本
 
-- `npm test` / `npm run check` — 单元与集成测试（见 [docs/TESTING.md](docs/TESTING.md)）
+- `python3 -m pytest -q backend_py/tests` / `bash scripts/guard.sh` — 单元测试与部署守卫（见 [docs/TESTING.md](docs/TESTING.md)）
 - `verify_v2.py` — 旧版看板功能/鉴权/权限/MCP/凭据/审计回归
 - `audit_accuracy.py` — 与 WorkBuddy、Trae 官方接口对账
 - `audit_trae.py` — Trae 独立对账

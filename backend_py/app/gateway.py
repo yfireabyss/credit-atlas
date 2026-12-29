@@ -129,7 +129,7 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
 
 
 AUTO_DEFAULT_ORDER = {
-    "auto-free": ["hy4.1-flash", "hy4flash-free"],
+    "auto-free": ["hy4.1-flash", "hy4flash-free", "deepseek-v4.1-flash-trae"],
     "auto-speed": ["deepseek-v4.1-flash", "glm-5.3-flash"],
     "auto-performance": ["kimi-k3.1-pro-highspeed", "kimi-k3.1-pro"],
 }
@@ -163,15 +163,22 @@ def _auto_candidates(model: str) -> list[dict]:
         if not rid or rid in seen:
             continue
         seen.add(rid)
-        entry = cache.get(rid)
-        if entry:
-            out.append(entry)
+        # 带平台后缀的 ID 精确匹配；基础 ID 自动展开为 trae 优先、workbuddy 次之的多平台候选
+        if rid.endswith("-trae") or rid.endswith("-wb") or rid.endswith("-deepseek-web"):
+            entry = cache.get(rid)
+            if entry:
+                out.append(entry)
             continue
-        # 允许填写目录基础 ID，自动尝试其所有已启用平台绑定
+        expanded = False
         for p, tag in (("trae", "trae"), ("workbuddy", "wb")):
             ent = cache.get(f"{rid}-{tag}")
             if ent:
                 out.append(ent)
+                expanded = True
+        if not expanded:
+            entry = cache.get(rid)
+            if entry:
+                out.append(entry)
     return out
 
 

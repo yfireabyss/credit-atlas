@@ -264,3 +264,62 @@ async def chat_complete(doc: dict, salt: str, model_id: str, parsed_body: dict, 
         "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
     return result, (usage or {})
+
+
+# ---------- 凭据/设备/地址辅助（恢复被误删的兼容函数） ----------
+def uuidv7(now_ms: int | None = None) -> str:
+    now_ms = int(now_ms or time.time() * 1000)
+    b = bytearray(os.urandom(16))
+    for i in range(6):
+        b[i] = (now_ms >> (8 * (5 - i))) & 0xFF
+    b[6] = (b[6] & 0x0F) | 0x70
+    b[8] = (b[8] & 0x3F) | 0x80
+    return b.hex()
+
+
+def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
+    for path in (os.path.join(cred_dir or "", ".workbuddy-device.json"), os.path.join(data_dir or "", ".workbuddy-device.json")):
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            doc = json.load(open(path, encoding="utf-8"))
+            salt = str(doc.get("salt") or "")
+            if doc.get("version") == 1 and len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
+                return salt
+        except Exception:
+            pass
+    return None
+
+
+def derive_device_id(uid: str, purpose: str, salt: str) -> str:
+    if not uid or not salt:
+        return ""
+    return hashlib.sha256(f"{DEVICE_NAMESPACE}\0{salt}\0{purpose}\0{uid}".encode("utf-8")).hexdigest()[:36]
+
+
+def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
+    directory = os.path.join(cred_dir, "workbuddy-vault/cn")
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(".json")]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            doc = json.load(open(os.path.join(directory, name), encoding="utf-8"))
+            if str((doc.get("account") or {}).get("uid") or "") == str(account_id) or str(doc.get("accountId") or "") == str(account_id):
+                return {"doc": doc, "file": os.path.join(directory, name)}
+        except Exception:
+            continue
+    return None
+
+
+def _region(domain: str) -> str:
+    return "global" if ".workbuddy.ai" in str(domain or "") else "cn"
+
+
+def chat_base(doc: dict) -> str:
+    return "https://www.workbuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else CN_CHAT_BASE
+
+
+def _origin(doc: dict) -> str:
+    return "https://www.workbuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else CN_BILLING_BASE

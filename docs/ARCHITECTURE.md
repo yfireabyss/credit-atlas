@@ -30,7 +30,7 @@ OpenAI 客户端 ───┴─ relay 虚拟 Key（platform.json.virtualKeys，
 | 容器 | 技术栈 | 端口 | 职责 |
 |---|---|---|---|
 | `credit-mcp` | Python 3.12 + FastAPI + PyMySQL | 3100 | 管理 API、插件、网关、MCP；`uvicorn app.main:app` |
-| `credit-frontend` | Python 静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `lib/console.js`，反代 `/api`、`/v1`、`/mcp` |
+| `credit-frontend` | Python 静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `frontend/console.html`，反代 `/api`、`/v1`、`/mcp` |
 | `credit-mysql` | MySQL 8.4 | 内部 `3306` | `credit_mcp` 业务库 |
 
 - 入口文件：`backend_py/app/main.py`；API 装配：`backend_py/app/api.py`；
@@ -66,9 +66,9 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 控制台
 
-`lib/console.js` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-frontend`（18080）提供，仓库根 `./lib` 以只读卷挂载进容器，前端按文件 mtime 动态加载，改页面无需重建镜像；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
+`frontend/console.html` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-frontend`（18080，Python 标准库静态服务 `frontend/server.py`）提供并反代 `/api`、`/v1` 到 `credit-mcp:3100`；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。后端全部为 Python（`backend_py/app`），不再使用 Node.js。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
 
-旧版积分看板保留在 `lib/webui.js`（`/?legacy=1`），仅用于兼容查看。
+旧版积分看板已移除；Node.js 后端源码已从仓库移除。
 
 ## 历史兼容
 

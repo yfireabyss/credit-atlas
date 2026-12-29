@@ -10,6 +10,7 @@
 
 ## 守卫与提交
 
-- 提交前必须运行 `bash scripts/guard.sh`（语法、Python 入口一致性、import、OpenAPI、硬编码 IP 与单元测试），不通过不提交。
+- 提交前必须运行 `bash scripts/guard.sh`（Python 语法、入口一致性、相对 import、OpenAPI、硬编码 IP、pytest 单测、前端接口覆盖），纯 Python 实现，不再依赖 Node.js/npm，不通过不提交。
+- 前端为 `frontend/console.html`（浏览器原生 JS）与 `frontend/server.py`（Python 标准库静态服务+反向代理）；插件 UI 模块 `plugins/ui/*.js` 仅在浏览器运行，不构成 Node 后端依赖。
 - 有远程仓库时先 `git pull` 后提交；提交信息用简体中文。
 - 不修改 `docs/openapi.yaml` 时不绕过 OpenAPI 守卫。
