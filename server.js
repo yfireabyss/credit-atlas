@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { Store } from './lib/store.js';
-import { collectAll } from './lib/collectors.js';
+import { collectAll, collectAccountUsage } from './lib/collectors.js';
 import { uiHtml } from './lib/webui.js';
 import { consoleHtml } from './lib/console.js';
 import { PlatformService } from './lib/platform.js';
@@ -159,6 +159,21 @@ const platform = new PlatformService({
     } catch { return []; }
   },
   audit: (event) => auth.audit({ actor: 'platform', kind: 'platform', action: event.action, ok: event.ok, detail: event.detail }),
+  // 新增账号 / 重新授权后：自动拉取该账号积分消耗明细并写入 credits_detail
+  accountUsageImporter: async ({ platform: platformName, accountId, accountName }) => {
+    const startedAt = new Date().toISOString();
+    try {
+      const out = await collectAccountUsage({ platform: platformName, accountId, accountName, days: 120 });
+      if (out.ok && out.rows?.length) {
+        store.writeRows(out.rows, startedAt);
+        auth.audit({ actor: 'system', kind: 'credits', action: 'credits.detail.import', ok: true, detail: `${platformName}:${accountName} rows=${out.rows.length}` });
+      }
+      return out;
+    } catch (e) {
+      auth.audit({ actor: 'system', kind: 'credits', action: 'credits.detail.import', ok: false, detail: String(e).slice(0, 160) });
+      return { ok: false, error: String(e) };
+    }
+  },
 }).start();
 
 // 平台效率系数（由 analyze_efficiency.py 从真实 session 日志 + 账单生成）。
