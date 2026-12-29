@@ -174,8 +174,12 @@ async def checkin_scheduler_loop():
     while True:
         try:
             await automatic_checkin_tick()
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("checkin_scheduler_tick_failed", exc, component="checkins", origin="core")
+            except Exception:
+                pass
         try:
             data = get_platform()
             st = data.get("settings") or {}

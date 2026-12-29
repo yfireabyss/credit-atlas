@@ -41,3 +41,19 @@
 | 15 | 错误来源区分 | `origin` 字段区分 `core / api_relay / upstream / plugin / plugin_load / local_execution`；「刚才的报错」复现为本机 shell 误用 `bash` 运行 `.py`（`local_execution`），非 API 中转故障 |
 | 16 | 管理查询接口 | `GET /api/logs/errors?scope=core|plugin&plugin_id=&limit=` 已实现，与 `API.md` 排障段一致 |
 | 17 | 插件安装规范 | `PLUGIN_SPEC.md` 第 10 节明确「禁止静默 except pass」「报错日志统一目录」「插件必须写日志的位置与方法」 |
+
+### 核心报错机制复核明细（2026-12-30）
+
+| 功能 | 报错机制 | 统一日志 |
+|---|---|---|
+| 网关转发 `_relay_provider` | 单账号失败轮换、401 标失效、429 只冻账号-模型、最终失败抛 `RelayError` 并写 `requests` | `logs/core/errors.log`（`relay_upstream_failed` / `relay_stream_failed` / `request_log_write_failed`） |
+| 续期调度 `_refresh_scheduler_loop` | 窗口外不刷、并发锁、结果写 `refreshState` | `refresh_scheduler_tick_failed` |
+| 签到 `checkins.py` | 单账号结果写 `checkins` 历史，调度异常不中断 | `checkin_scheduler_tick_failed` |
+| 采集 `collectors.py` | 逐批写库、失败跳过 | `credits_detail_write_failed` / `balances_write_failed` |
+| 费率刷新 `_rate_refresh_scheduler_loop` | 异常跳过 | `rate_refresh_scheduler_tick_failed` |
+| 模型巡检 `_model_probe_scheduler_loop` | 异常跳过 | `model_probe_scheduler_tick_failed` |
+| 插件管理 `plugin_manager.py` | 分阶段校验、失败隔离、指纹记录 | `logs/plugins/<id>/load-errors.log` + `errors.log` |
+| HTTP 中间件 | 兜底 500 脱敏 | `http_internal_error`（origin=api_relay） |
+| 音频/协议/设备/登录 | 明确 `RelayError` 或 `_err` 返回 | 由中间件与核心原有 `requests` 记录覆盖 |
+
+说明：少量非关键清理路径（如 `os.replace` 兜底、读取可选缓存）仍保留 `except Exception: pass`，属故意忽略，不影响功能可用性；所有影响业务结果的失败路径均已写统一错误日志。

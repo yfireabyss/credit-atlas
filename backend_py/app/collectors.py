@@ -56,8 +56,12 @@ def _write_rows(rows: list[dict], poll_at: str) -> int:
     for i in range(0, len(params), 500):
         try:
             db.executemany(sql, params[i:i + 500])
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("credits_detail_write_failed", exc, component="collectors", origin="core", rows=len(params[i:i+500]))
+            except Exception:
+                pass
     return len(params)
 
 
@@ -72,8 +76,12 @@ def _write_balances(balances: list[dict], poll_at: str) -> int:
               for b in balances]
     try:
         db.executemany(sql, params)
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from . import error_log as _el
+            _el.error("balances_write_failed", exc, component="collectors", origin="core", rows=len(params))
+        except Exception:
+            pass
     return len(params)
 
 

@@ -675,8 +675,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         yield "data: [DONE]\n\n"
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        try:
+                            from . import error_log as _el
+                            _el.error("relay_stream_failed", exc, component="gateway", origin="upstream",
+                                      path=path, platform=platform_id, model=model, key_id=vkey.get("id"))
+                        except Exception:
+                            pass
                     finally:
                         try:
                             await _agen.aclose()
