@@ -610,7 +610,8 @@ async function handleApi(req, res, url) {
   if (p === '/api/hot-reload/apply' && req.method === 'POST') {
     const id = identify(req, url);
     if (!id || !['admin', 'superadmin'].includes(auth.normalizeRole(id.role))) return sendJson(res, 403, { error: '需要管理员权限' });
-    try { return sendJson(res, 200, await checkAndApply({ dryRun: body.dryRun === true })); }
+    const hb = await readBody(req);
+    try { return sendJson(res, 200, await checkAndApply({ dryRun: hb.dryRun === true })); }
     catch (e) { return sendJson(res, 500, { error: String(e?.message || e) }); }
   }
 
