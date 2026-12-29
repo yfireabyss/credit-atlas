@@ -21,6 +21,27 @@ def _mark_cooldown(acc_id: str, seconds: float) -> None:
     _ACCOUNT_COOLDOWN[str(acc_id)] = time.time() + seconds
 
 
+def _stream_timeout_ms() -> int:
+    """上游读超时（空闲超时）：取平台设置 webUpstreamTimeoutMs，默认 300000（5 分钟），避免长思考被 45 秒掐断。"""
+    try:
+        v = int((get_platform().get("settings") or {}).get("webUpstreamTimeoutMs") or 0)
+        if v > 0:
+            return max(5000, min(900000, v))
+    except Exception:
+        pass
+    return max(30000, int(settings.default_web_timeout_ms or 300000))
+
+
+def _order_accounts(accounts: list[dict]) -> list[dict]:
+    """可用账号排序：未冷却优先 → 健康优先 → 优先级；全部在冷却时仍按冷却最早结束的先试，避免全站 502。"""
+    def key(a):
+        cid = str(a.get("id") or a.get("accountId"))
+        cool_until = _ACCOUNT_COOLDOWN.get(cid, 0)
+        cooling = 1 if cool_until > time.time() else 0
+        return (cooling, cool_until, 0 if a.get("healthy") else 1, a.get("priority") or 100)
+    return sorted(accounts, key=key)
+
+
 class RelayError(Exception):
     def __init__(self, status: int, message: str, code: str = "relay_error"):
         super().__init__(message)
@@ -111,7 +132,7 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
                     finally:
                         await resp.aclose()
                         log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000), owner=vkey.get("owner"))
-                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
+                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
             resp = await client.post(target, headers=headers, json=out_body)
             status = resp.status_code
             text = resp.text
@@ -219,7 +240,8 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
     data = get_platform()
     accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "workbuddy"
                 and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts.sort(key=lambda a: (1 if _cooling(a.get("id") or a.get("accountId")) else 0, 0 if a.get("healthy") else 1, a.get("priority") or 100))
+    accounts = _order_accounts(accounts)
+    timeout_ms = _stream_timeout_ms()
     salt = workbuddy_direct.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
     if not salt:
         raise RelayError(503, "WorkBuddy 设备盐缺失", "wb_salt_missing")
@@ -232,7 +254,7 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
         try:
             if body.get("stream"):
                 # 先拿到第一个真实 chunk 再开始向客户端发送，确保账号失败/限流时能无损切换到下一个账号
-                agen = workbuddy_direct.chat_direct(found["doc"], salt, model_id, body)
+                agen = workbuddy_direct.chat_direct(found["doc"], salt, model_id, body, timeout_ms)
                 first = None
                 try:
                     async for c in agen:
@@ -250,32 +272,40 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
                     saw_finish = False
                     cid = first.get("id") or "chatcmpl"
                     try:
-                        if first.get("choices", [{}])[0].get("finish_reason"):
+                        if (first.get("choices") or [{}])[0].get("finish_reason"):
                             saw_finish = True
                         yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
-                        async for chunk in agen:
+                        it = agen.__aiter__()
+                        while True:
+                            try:
+                                chunk = await asyncio.wait_for(it.__anext__(), timeout=15)
+                            except asyncio.TimeoutError:
+                                yield ": keep-alive\n\n"
+                                continue
+                            except StopAsyncIteration:
+                                break
                             if not chunk:
                                 continue
-                            if chunk.get("choices", [{}])[0].get("finish_reason"):
+                            if (chunk.get("choices") or [{}])[0].get("finish_reason"):
                                 saw_finish = True
                             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                    except asyncio.CancelledError:
+                        raise
                     except Exception:
                         pass
-                    finally:
-                        if not saw_finish:
-                            tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
-                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-                            try:
-                                yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
-                            except Exception:
-                                pass
-                        try:
-                            yield "data: [DONE]\n\n"
-                        except Exception:
-                            pass
-                        log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
-                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
-            result, usage = await workbuddy_direct.chat_complete(found["doc"], salt, model_id, body, int(settings.default_web_timeout_ms))
+                    # 正常结束（含上游中断）后补齐 finish_reason 与 [DONE]，不在 finally 里 yield（避免 GeneratorExit 异常）
+                    if not saw_finish:
+                        tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                        yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    try:
+                        await agen.aclose()
+                    except Exception:
+                        pass
+                    log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
+                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
+            result, usage = await workbuddy_direct.chat_complete(found["doc"], salt, model_id, body, timeout_ms)
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("WorkBuddy 返回空消息")
             log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000),
@@ -293,7 +323,8 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
     data = get_platform()
     accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == "trae"
                 and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts.sort(key=lambda a: (1 if _cooling(a.get("id") or a.get("accountId")) else 0, 0 if a.get("healthy") else 1, a.get("priority") or 100))
+    accounts = _order_accounts(accounts)
+    timeout_ms = _stream_timeout_ms()
     creds = {str(c.get("userId")): c for c in trae_direct.read_credentials(settings.cred_dir)}
     model_id = entry.get("upstreamModel") or model
     last_err = "没有可用的 Trae 账号"
@@ -303,7 +334,7 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
         if not cred:
             continue
         try:
-            res = await trae_direct.chat_direct(cred, model_id, body, int(settings.default_web_timeout_ms))
+            res = await trae_direct.chat_direct(cred, model_id, body, timeout_ms)
             usage = res.get("usage") or {}
             message = {"role": "assistant", "content": res.get("content") or ""}
             if res.get("reasoning"):
@@ -326,7 +357,7 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
                         yield "data: [DONE]\n\n"
                     finally:
                         log_request(vkey.get("id"), "trae", model, 200, int((time.monotonic()-started)*1000), prompt_tokens, completion_tokens, path, owner=vkey.get("owner"))
-                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
+                return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
             result = {"id": cid, "object": "chat.completion", "created": now, "model": model,
                       "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage_out}
             log_request(vkey.get("id"), "trae", model, 200, int((time.monotonic()-started)*1000), prompt_tokens, completion_tokens, path, owner=vkey.get("owner"))
