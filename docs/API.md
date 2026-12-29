@@ -42,7 +42,7 @@
 | `GET /api/credentials` | 凭据列表（脱敏，含平台、账号、到期时间、`refreshable`） |
 | `POST /api/credentials/verify` | 校验候选 token 是否可用（需 write） |
 | `POST /api/credentials/update` | 更新 WorkBuddy / Trae 凭据（需 write） |
-| `POST /api/credentials/refresh` | 触发全部凭据刷新（需 write） |
+| `POST /api/platform/accounts/refresh` | 触发全部凭据续期（核心裁定，可传 `{"force":true}` 强制；需管理员） |
 
 凭据更新/校验请求体示例：
 
@@ -57,10 +57,10 @@
 | `GET /api/platform/accounts` | 账号列表（从本服务凭据目录重载，不进行外部同步） |
 | `POST /api/platform/account-login/start` | 生成授权链接（体 `{platform:"WorkBuddy"|"Trae", region?:"cn"|"global"}`），返回 `loginId`、`authUrl`、`expiresInSec` |
 | `GET /api/platform/account-login/:loginId` | 查询授权会话状态（不含令牌明文） |
-| `POST /api/platform/account-login/:loginId/poll` | 检查并完成授权：WorkBuddy 自动轮询换取令牌；Trae 需传 `{code:"授权页显示的授权码"}`。成功后自动写入账号池并返回 `{state:"done",account}` |
+| `POST /api/platform/account-login/:loginId/poll` | 检查并完成授权：WorkBuddy/Trae/MiniMax 按插件会话轮询；Trae 可传 `{code:"授权码"}`。成功后核心自动落库、探测并签到一次，返回 `{state:"done",account,checkin}` |
 | `POST /api/platform/account-login/:loginId/cancel` | 取消授权会话 |
-| `POST /api/platform/accounts/import` | 手动导入账号（备用方式）：传 platform、account、accessToken（可选 refreshToken、accountId、expiresAtMs、host、domain） |
-| `POST /api/platform/accounts/:id/renew` | 立即续期该账号凭据；无 refreshToken 返回 `409` 与明确原因 |
+| `POST /api/platform/accounts/import` | 手动导入账号（备用方式）：传 platform、account、accessToken（可选 refreshToken、accountId、expiresAtMs、host、domain）；导入成功后核心自动签到一次 |
+| `POST /api/platform/accounts/:id/refresh` | 立即续期该账号凭据（核心调用插件纯协议级令牌交换）；无 refreshToken 返回 `409` 与明确原因 |
 | `DELETE /api/platform/accounts/:id` | 删除账号并移除凭据文件 |
 | `PATCH /api/platform/accounts/:id` | 修改启停、优先级、权重、指定上游、是否允许自动签到 |
 | `POST /api/platform/accounts/:id/checkin` | 单账号签到 |
@@ -68,7 +68,7 @@
 | `POST /api/platform/accounts/:id/device/rotate` | 轮换设备 Session ID |
 | `GET /api/platform/account-rotation` | 查询轮换规则与运行态（「轮换策略」页使用） |
 | `PATCH /api/platform/account-rotation` | 更新轮换规则（strategy、cooldownMs、failureThreshold、enabled） |
-| `PATCH /api/platform/settings` | 其中 `checkinEnabled` / `refreshEnabled` / `checkinIntervalMs` / `refreshIntervalMs` / `checkinOwnerAcknowledged` / `refreshOwnerAcknowledged` 为「账号管理 → 自动管理」使用 |
+| `PATCH /api/platform/settings` | 其中 `checkinEnabled` / `refreshEnabled` / `checkinIntervalMs` / `refreshIntervalMs`（默认 3600000）/ `refreshAheadMs`（默认 43200000 = 12h）/ `checkinOwnerAcknowledged` / `refreshOwnerAcknowledged` 为「账号管理 → 自动管理」使用；**续期窗口由核心裁定，插件不参与判断** |
 | `POST /api/platform/account-rotation/reset` | 重置全部账号冷却与失败计数 |
 | `POST /api/platform/accounts/:id/rotation/reset` | 重置单个账号冷却与失败计数 |
 
@@ -202,7 +202,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - OpenAI Responses：请求体 `reasoning:{effort:"low"}` 或 `reasoning_effort:"low"` 均可，转发上游时统一写成 `reasoning:{effort:...}`（`off` → `none`），保留 `reasoning.summary`。
 - Anthropic Messages：`thinking:{type:"enabled",budget_tokens:N}`（<2048→low、<8192→medium、<16384→high、≥16384→max）或 `thinking:{type:"disabled"}`（→off）；也接受 `reasoning_effort`。
 - 服务端按模型声明校验：请求了不支持的档位返回 `400 invalid_reasoning_effort`（`error.details.supported_efforts` 列出可用档位）；模型不允许关闭思考时，请求 `off` 会被忽略并沿用模型默认档。
-- 能力来源：WorkBuddy `/v3/config` 的 `models[].reasoning` 优先；平台未声明的 Trae 绑定由「刷新实时费率」时同步 DSH 聚合网关 `/v1/models` 的 `reasoning` 补齐（`refreshModelCapabilities`，只读）。自动模式按候选交集声明可用档位。
+- 能力来源：WorkBuddy `/v3/config` 的 `models[].reasoning` 优先；平台未声明的绑定由 `model_sync` 按默认能力补齐，输入默认 `["text","image"]`、输出默认 `["text"]`，并按模态推导 `capabilities`（vision/tools/image_generation/video_generation/text_to_speech/speech_to_text/embedding）。自动模式按候选交集声明可用档位。
 
 ### 4.1b 独立联网搜索（WorkBuddy 搜索接口，不耗模型 token）
 
@@ -213,7 +213,16 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - 账号轮换：按「轮换策略」逐 WorkBuddy 账号尝试，401/429/5xx/会话失焦记为账号失败并换下一个；无可用账号返回 `503 web_search_no_account`，全部失败返回 `503 web_search_failed`，搜索关闭返回 `403 web_search_disabled`，空搜索词返回 `400 invalid_query`。
 - 管理端测试：`POST /api/platform/web-search/test`（体 `{query,limit?,agentic?}`）、`GET /api/platform/web-search/status`。
 
-### 4.2 Anthropic 格式
+#### 排障与错误日志
+
+- 全项目报错日志统一目录：`DATA_DIR/logs/`（容器内 `/app/data/logs`，宿主 `./data/logs`）。
+  - 核心：`logs/core/errors.log`
+  - 插件：`logs/plugins/<plugin_id>/errors.log`、`logs/plugins/<plugin_id>/load-errors.log`
+- JSONL 每行含 `at / scope / origin / component / pluginId / event / message / error / traceback / context`；`origin` 区分 `core`、`api_relay`、`upstream`、`plugin`、`plugin_load`。
+- 管理查询：`GET /api/logs/errors?scope=core|plugin&plugin_id=<id>&limit=100`。
+- 请求级明细另见 MySQL `requests` 表与 `GET /api/platform/gateway/requests`。
+
+## 4.2 Anthropic 格式
 
 - `POST /v1/messages`
 - `POST /v1/messages/count_tokens`

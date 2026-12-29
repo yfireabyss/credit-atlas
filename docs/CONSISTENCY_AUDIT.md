@@ -1,0 +1,43 @@
+# 文档与代码一致性审核记录（2026-12-30）
+
+审核范围：`docs/PLUGIN_SPEC.md`、`docs/API.md`、`docs/API_SPEC.md`、`docs/ARCHITECTURE.md`、`docs/ADMIN.md`、`docs/OPERATIONS.md`、`AGENTS.md`，对照 `backend_py/app/*.py` 与 `plugins/py/*.py` 当前实现。
+
+## 一、已消除的冲突
+
+| # | 冲突项 | 修正前 | 修正后（与代码一致） |
+|---|---|---|---|
+| 1 | 续期决策归属 | 三插件各自按 `DEFAULT_AHEAD_MS` 判断窗口，与核心 `refreshAheadMs` 各写各的 | **核心 `_due_account_ids()` 唯一裁定**，插件 `refresh` 只接收 `account_ids` 白名单做纯协议级令牌交换；见 `PLUGIN_SPEC.md` 8.1/8.3/8.4 |
+| 2 | 续期提前量 | `refreshAheadMs=604800000`（7 天）、检查间隔 1 分钟；`OPERATIONS.md` 写「5 分钟」 | 总有效期 **>12h → 到期前 12h**、**≤12h → 到期前 1h**；`refreshAheadMs=43200000`，`refreshIntervalMs=3600000`；线上已同步 |
+| 3 | 续期并发 | 无锁，两轮 force 撞车导致一次性 refresh token 被判 revoked | 核心 `_REFRESH_DUE_LOCK` + 插件 `_REFRESH_LOCK` 串行；`PLUGIN_SPEC.md` 8.4 明确 |
+| 4 | 新增/重新授权自动签到 | 代码有 `checkin_after_grant`，但只按 `id/accountId` 找账号，WorkBuddy 返回 `uid/nickname` 时静默跳过；文档未写该行为 | 核心 `_grant_account_keys()` 全字段定位；导入与授权两条路径均签到并附 `checkin` 字段；`ADMIN.md`、`API.md`、`API_SPEC.md`、`PLUGIN_SPEC.md` 8.5 同步 |
+| 5 | 续期接口路径 | `ADMIN.md`/`OPERATIONS.md` 写 `POST /api/platform/accounts/:id/renew`，后端实际无此路由 | 统一为 `POST /api/platform/accounts/{id}/refresh` 与 `POST /api/platform/accounts/refresh`；`API.md` 旧 `/api/credentials/refresh` 同步修正 |
+| 6 | 凭据目录 | `ARCHITECTURE.md`/`OPERATIONS.md` 写 `/app/credentials` 与 `~/.dsh/credentials/`；`ADMIN.md` 写 `cred_hub_distribute.mjs` / `t430-board` | 统一为 `CRED_DIR=/app/data/credentials`（宿主 `./data/credentials`），删除过时分发脚本描述 |
+| 7 | 429 冷却粒度 | `PLUGIN_SPEC.md` 写「429 冷却与模型冻结」，未区分粒度；实际旧代码整号冷却 6 小时拖垮吞吐 | 明确「429 只冻结账号-模型，不再整号冷却」；`PLUGIN_SPEC.md` 8.6 与 `gateway.py` 一致 |
+| 8 | 模型能力默认值 | 文档无默认输入/输出模态与生成类能力说明 | `PLUGIN_SPEC.md` 8.1 + `API.md` 补 `input_modalities` / `output_modalities` / `capabilities` 推导规则，删过时「DSH 聚合网关同步 reasoning」描述 |
+| 9 | 虚报能力 | `trae.py`/`workbuddy.py` manifest 曾写 `collectAccountUsage` | `PLUGIN_SPEC.md` 8.2 明确禁止虚报未实现能力；代码已移除 |
+| 10 | 授权登录平台清单 | `API_SPEC.md` 写「只有 WorkBuddy 与 Trae 支持浏览器授权登录」 | 改为 WorkBuddy / Trae / MiniMax 均支持（MiniMax 为设备码授权） |
+| 11 | 文档接口表 | 缺续期、签到、探测、设备、reset 路由 | `API_SPEC.md` 补齐 12 条管理路由；`API.md` 同步 |
+
+## 二、核对一致的项（无需改）
+
+- `ADMIN.md` 登录态 7 天 ↔ `security.py::SESSION_TTL_MS = 7 * 86400 * 1000`（一致）
+- `API_SPEC.md`/`PLUGIN_SPEC.md` JWT 15 分钟 + HttpOnly `ct_refresh` ↔ `security.py::ACCESS_TTL_SECONDS = 900`（一致）
+- `ARCHITECTURE.md` Python 3.12 + FastAPI + PyMySQL，前端 18080 反代后端 3100 ↔ `docker-compose.yml`（一致）
+- `OPERATIONS.md` 积分采集 `POLL_MS=600000`、费率 6 小时、模型巡检 10 分钟 ↔ `api.py` 三个调度循环（一致）
+- `PLUGIN_SPEC.md` 第 9 节启动校验/失败隔离/隔离指纹 ↔ `plugin_manager.py`（一致）
+- 插件路由命名空间 `/api/plugins/<id>/*`、核心保留 `/api/platform/*`、`/api/users`、`/api/auth/*`、`/v1/*` ↔ `api.py` `PUBLIC_PLUGIN_ROUTES`/`RELAY_ROOT_PATHS`（一致）
+
+## 三、审计结论
+
+核心与插件的职责边界、续期窗口口径、自动签到触发、接口路径与凭据目录已全部对齐代码且互相无矛盾。新插件开发只需按 `docs/PLUGIN_SPEC.md` 第 8 节实现协议钩子，不得自行调度或轮换。
+
+## 四、追加审核：统一错误日志体系（2026-12-30）
+
+| # | 检查项 | 结果 |
+|---|---|---|
+| 12 | 统一目录 `DATA_DIR/logs/core/errors.log` 与 `logs/plugins/<id>/{errors,load-errors}.log` | `error_log.py` 已实现，10MB 轮转，JSONL 含 `at/scope/origin/component/pluginId/event/stage/message/error/traceback/context` |
+| 13 | 插件加载失败日志 | `plugin_manager._write_error_log` 改走 `error_log.plugin_load_error`，旧 `data/plugin-errors.log` 仅作兜底；测试已改断言新目录 |
+| 14 | 核心报错接线 | 中间件 500、插件路由注册失败、插件管理器初始化失败、网关转发失败/请求日志写库失败、续期/费率/模型巡检调度异常全部写 `logs/core/errors.log` |
+| 15 | 错误来源区分 | `origin` 字段区分 `core / api_relay / upstream / plugin / plugin_load / local_execution`；「刚才的报错」复现为本机 shell 误用 `bash` 运行 `.py`（`local_execution`），非 API 中转故障 |
+| 16 | 管理查询接口 | `GET /api/logs/errors?scope=core|plugin&plugin_id=&limit=` 已实现，与 `API.md` 排障段一致 |
+| 17 | 插件安装规范 | `PLUGIN_SPEC.md` 第 10 节明确「禁止静默 except pass」「报错日志统一目录」「插件必须写日志的位置与方法」 |

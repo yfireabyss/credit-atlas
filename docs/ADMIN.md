@@ -43,9 +43,10 @@
 账号管理页顶部 KPI 下方是「自动管理」表单：
 
 - **自动签到间隔（分钟）**：本服务按该间隔为「已启用且允许自动签到」的账号执行签到（`checkinIntervalMs`）。
-- **自动续期间隔（分钟）**：按该间隔刷新可续期账号凭据（`refreshIntervalMs`）。
+- **自动续期间隔（分钟）**：核心按该间隔检查是否进入续期窗口（`refreshIntervalMs`，默认 60 分钟）。**窗口规则（核心权威）**：凭据总有效期 >12h 只在到期前 12h 续一次；≤12h 只在到期前 1h 续一次；窗口外不刷新。前端「到期前自动续期（分钟）」对应 `refreshAheadMs`（默认 43200000 = 12h）。
 - **启用自动签到 / 启用自动续期**：两个独立开关，默认开启（`checkinEnabled` / `refreshEnabled`），由本服务统一负责号池账号的每日签到与凭据续期。自动签到每天每个账号成功一次后当天不再重复请求，失败账号按 `checkinIntervalMs` 间隔重试。
 - **唯一写入者确认**：默认已确认（`checkinOwnerAcknowledged` / `refreshOwnerAcknowledged`）；若手动取消确认，再次启用前须重新勾选「确认本服务是这些账号唯一的签到 / 续期写入者」。
+- **新增/重新授权自动签到**：账号导入成功或重新授权成功后，核心自动执行一次签到（`checkin_after_grant`），响应附 `checkin` 字段；签到结果记入签到历史，无需手动点签到。
 - 保存后立即生效；账号级「允许自动签到」在账号行内「编辑」弹窗里设置。
 
 ## 4b. 签到（账号管理页内「签到」区块）
@@ -89,7 +90,7 @@
 - 服务地址：`publicBaseUrl`（生成接入地址、适配器示例用）与允许的跨域来源 `allowedOrigins`。
 - 数据采集与运维：立即采集一次；查看/新建 MCP 客户端 API Key。
 - **签到区块**：账号管理页「签到」区块含「今日获取积分」卡片（按北京时间统计今日成功领取积分，按账号去重不重复累计）、自动签到总开关（默认开启，仅对已允许自动签到的账号执行，可随时关闭）与每账号独立的「自动签到」开关（默认开启，可在账号级开关或账号管理「编辑账号」弹窗中单独关闭）。
-- **凭据续期链路**：t430 的凭据分发脚本（`cred_hub_distribute.mjs`，仓库同名文件）对看板容器目标（`t430-board` → `~/.dsh/credentials`，容器挂载 `/app/credentials`）保留 `refreshToken`，其余从机仍剥离；`lib/credentials.js` 的 WorkBuddy 分支返回 `refreshable: !!d.auth.refreshToken`，因此看板内 Trae/WorkBuddy 账号拿到带 refreshToken 的凭据后「续期」按钮可用并支持自动续期（刷新成功会写回 `/app/credentials`，容器以 root 运行有写权限）。
+- **凭据续期链路**：本服务容器 `CRED_DIR=/app/data/credentials`（挂载宿主 `./data/credentials`）。WorkBuddy vault、Trae `.trae-auth.cn.json`、MiniMax 凭据池由供应商插件原子写回；核心裁定到期窗口与调度，插件只做协议级令牌交换（详见 `docs/PLUGIN_SPEC.md` 第 8 节）。
 - **多用户与积分分发**：系统支持多用户（`admin` 超级管理员 / `user` 普通用户）。管理员在「用户管理」(`#/users`) 创建/禁用/删除用户、切换角色、充值积分；「注册设置」可开放自助注册与设置欢迎积分。每个用户有独立积分余额（与号池积分无关，1 积分 = 1000 tokens，按请求向上取整扣减），创建虚拟密钥时可绑定 `owner`（用户）；带 owner 的密钥调用 `/v1/*` 时先检查用户是否启用且积分 > 0，成功后按 token 扣减用户积分，积分耗尽返回 402。普通用户只能访问 `/api/me`（查看自己的积分与用量），管理接口（`/api/platform/*` 等）仅管理员可访问。相关接口：`GET/POST /api/users`、`PATCH/DELETE /api/users/:name`、`GET/PATCH /api/auth/settings`、`POST /api/register`、`GET /api/me`。
 - **普通用户我的账户**：`user` 角色登录后只看到「我的账户」(`#/me`)：显示剩余积分/累计/已用、我的请求数与 tokens、我的网关密钥（可自建最多 10 把、冻结、恢复、删除；创建时一次性显示明文）、接入说明与最近 20 条请求。管理员在「访问密钥」创建密钥时可填「所属用户」绑定 owner。普通用户访问其它页面会被导航守卫拦回我的账户。
 - **限流冻结看板**：侧栏「限流冻结看板」(`#/freezes`) 列出全部账号-模型冻结记录（原因、恢复时间、每秒刷新的倒计时），每行可「测试」（发一次最小请求实测是否已恢复，成功自动解冻、失败保留原冻结与恢复时间）或「解冻」。接口：`GET /api/platform/account-model-freezes`、`POST /api/platform/account-model-freezes/test`。

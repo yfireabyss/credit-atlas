@@ -444,14 +444,26 @@ class PluginManager:
 
     # ---------- 启动校验 / 失败隔离 / 错误日志 ----------
     def _write_error_log(self, record: dict) -> None:
-        """把插件失败详情追加写入 data/plugin-errors.log（JSONL，方便事后修复）。"""
+        """统一日志目录：logs/plugins/<plugin_id>/load-errors.log 与 errors.log。"""
         try:
-            path = Path(settings.data_dir) / "plugin-errors.log"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+            from . import error_log as _el
+            pid = str(record.get("pluginId") or record.get("id") or "unknown")
+            _el.plugin_load_error(pid, str(record.get("stage") or "unknown"),
+                                  str(record.get("error") or ""),
+                                  component="plugin_manager", origin="plugin_load",
+                                  file=record.get("file") or "",
+                                  fingerprint=record.get("fingerprint") or "",
+                                  traceback=record.get("traceback") or "")
+        except Exception as exc:
+            # 最后兜底：统一目录仍写不进去时，写 DATA_DIR/plugin-errors.log 并输出 stdout
+            try:
+                path = Path(settings.data_dir) / "plugin-errors.log"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+            print(f"[plugin-errors] fallback: {exc}", flush=True)
 
     def _clear_quarantine(self, plugin_id: str) -> None:
         st = self.load_state()

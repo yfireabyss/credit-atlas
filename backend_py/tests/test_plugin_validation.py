@@ -63,9 +63,13 @@ plugin = {"id": "badver", "name": "BadVer", "apiVersion": 9, "description": "d",
     assert res["errorDetails"]["partial"]["stage"] == "on_load"
     assert "boom" in res["errorDetails"]["partial"]["traceback"]
     assert res["errorDetails"]["badver"]["stage"] == "manifest"
-    # 错误日志落盘 JSONL
-    lines = (data / "plugin-errors.log").read_text(encoding="utf-8").strip().splitlines()
-    assert len(lines) == 3 and all(json.loads(x).get("stage") for x in lines)
+    # 错误日志统一落 DATA_DIR/logs/plugins/<id>/load-errors.log（JSONL）
+    all_lines = []
+    for pid in ("syntax_bad", "partial", "badver"):
+        p = data / "logs" / "plugins" / pid / "load-errors.log"
+        assert p.exists()
+        all_lines.extend(p.read_text(encoding="utf-8").strip().splitlines())
+    assert len(all_lines) == 3 and all(json.loads(x).get("stage") for x in all_lines)
     # 隔离表持久化
     st = json.loads((data / "plugin-manager.json").read_text(encoding="utf-8"))
     assert set(st.get("quarantined", {})) == {"syntax_bad", "partial", "badver"}

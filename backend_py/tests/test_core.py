@@ -249,3 +249,30 @@ def test_grant_account_keys_resolves_uid_and_nickname(monkeypatch):
     monkeypatch.setattr(api, "get_platform", lambda: store)
     assert api._grant_account_keys({"uid": "47ab76f1-34a5-4686-9612-fc6f4642945a", "nickname": "186****9231"}, "WorkBuddy") == ["wb-row-1"]
     assert api._grant_account_keys({"userId": "14711909784412", "accountName": "用户019933"}, "Trae") == ["tr-row-1"]
+
+
+def test_error_log_writes_unified_core_and_plugin_dirs(monkeypatch, tmp_path):
+    from app import error_log, config
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    rec = error_log.error("unit_test_error", RuntimeError("boom"), component="unit", origin="core", account="a1")
+    assert rec["scope"] == "core" and rec["origin"] == "core"
+    p = tmp_path / "logs" / "core" / "errors.log"
+    assert p.exists() and "boom" in p.read_text(encoding="utf-8")
+    rec2 = error_log.plugin_load_error("demo", "import", ValueError("bad"), traceback="tb")
+    assert rec2["scope"] == "plugin" and rec2["pluginId"] == "demo"
+    assert (tmp_path / "logs" / "plugins" / "demo" / "load-errors.log").exists()
+    assert len(error_log.read_recent("demo", kind="load-errors")) == 1
+
+
+def test_logs_errors_route_reads_unified_dir(monkeypatch, tmp_path):
+    import asyncio
+    from app import api, error_log, config
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(api, "_require_admin", lambda request: ({"user": "admin"}, None))
+    error_log.error("route_unit_err", RuntimeError("x"), component="unit", origin="core", account="a")
+
+    class _Req:
+        query_params = {"scope": "core", "limit": "10"}
+
+    res = asyncio.run(api.api_logs_errors(_Req()))
+    assert res["ok"] is True and len(res["rows"]) == 1 and res["rows"][0]["event"] == "route_unit_err"

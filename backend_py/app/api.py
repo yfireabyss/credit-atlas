@@ -314,6 +314,13 @@ def _register_plugin_routes(application: FastAPI) -> None:
             msg = f"route {key}: {str(exc)[:180]}"
             PLUGIN_RESULT.setdefault("errors", {})[str(key)] = msg
             try:
+                from . import error_log as _el
+                pid = str(key).split(" ", 1)[-1].strip("/").split("/")[0]
+                _el.error("plugin_route_register_failed", exc, component="api", plugin_id=pid,
+                          origin="plugin_load", route=key)
+            except Exception:
+                pass
+            try:
                 print(f"[plugins] ROUTE FAILED {msg}", flush=True)
             except Exception:
                 pass
@@ -340,7 +347,8 @@ async def lifespan(application: FastAPI):
         except Exception as exc:
             PLUGIN_RESULT["errors"]["plugin_manager"] = str(exc)
             try:
-                print(f"[plugins] manager init failed: {str(exc)[:300]}", flush=True)
+                from . import error_log as _el
+                _el.error("plugin_manager_init_failed", exc, component="api", origin="plugin_load")
             except Exception:
                 pass
     try:
@@ -397,7 +405,9 @@ async def cors_and_error_middleware(request: Request, call_next):
         response = _json({"error": {"message": exc.message, "type": "invalid_request_error", "code": exc.code}}, exc.status)
     except Exception as exc:
         try:
-            print("[relay] internal error:", str(exc)[:400], flush=True)
+            from . import error_log as _el
+            _el.error("http_internal_error", exc, component="api_middleware", origin="api_relay",
+                      method=request.method, path=request.url.path)
         except Exception:
             pass
         response = _json({"error": {"message": "服务暂时不可用，请稍后重试", "type": "server_error", "code": "internal_error"}}, 500)
@@ -3144,8 +3154,12 @@ async def _refresh_scheduler_loop():
             conf = _refresh_settings()
             if conf["enabled"] and conf["ack"]:
                 await refresh_due_accounts(force=False, ahead_ms=conf["aheadMs"])
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("refresh_scheduler_tick_failed", exc, component="refresh", origin="core")
+            except Exception:
+                pass
         try:
             await asyncio.sleep(max(1.0, _refresh_settings()["intervalMs"] / 1000.0))
         except asyncio.CancelledError:
@@ -3173,8 +3187,12 @@ async def _rate_refresh_scheduler_loop():
             enabled, _interval = _rate_refresh_settings()
             if enabled:
                 await _rate_refresh.refresh_platform_rates()
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("rate_refresh_scheduler_tick_failed", exc, component="rate_refresh", origin="core")
+            except Exception:
+                pass
         try:
             _, interval = _rate_refresh_settings()
             await asyncio.sleep(max(1.0, interval / 1000.0))
@@ -3203,8 +3221,12 @@ async def _model_probe_scheduler_loop():
             enabled, _interval = _model_probe_settings()
             if enabled:
                 await _run_model_probe_once()
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("model_probe_scheduler_tick_failed", exc, component="model_probe", origin="core")
+            except Exception:
+                pass
         try:
             _, interval = _model_probe_settings()
             await asyncio.sleep(max(1.0, interval / 1000.0))
@@ -3255,6 +3277,37 @@ async def api_platform_account_refresh(account_id: str, request: Request):
         hit["error"] = "刷新失败"
     hit["accountState"] = next((a for a in (get_platform().get("accounts") or []) if str(a.get("id")) == str(acc.get("id"))), None)
     return hit
+
+
+@app.get("/api/logs/errors")
+@app.get("/v1/api/logs/errors")
+async def api_logs_errors(request: Request):
+    """读取统一错误日志 DATA_DIR/logs/core/errors.log 或 logs/plugins/<id>/errors.log。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from . import error_log as _el
+    q = request.query_params
+    scope = str(q.get("scope") or "core").strip().lower()
+    pid = str(q.get("plugin_id") or "").strip()
+    kind = str(q.get("kind") or "errors").strip()
+    try:
+        limit = max(1, min(2000, int(q.get("limit") or 100)))
+    except Exception:
+        limit = 100
+    if scope == "plugin" or pid:
+        if not pid:
+            root = _el.logs_dir() / "plugins"
+            items = []
+            if root.is_dir():
+                for d in sorted(root.iterdir()):
+                    if d.is_dir():
+                        items.extend(_el.read_recent(d.name, limit=limit, kind=kind))
+            rows = sorted(items, key=lambda r: str(r.get("at") or ""), reverse=True)[:limit]
+        else:
+            rows = _el.read_recent(pid, limit=limit, kind=kind)
+    else:
+        rows = _el.read_recent(None, limit=limit, kind=kind)
+    return {"ok": True, "dir": str(_el.logs_dir()), "scope": scope, "pluginId": pid, "rows": rows}
 
 
 @app.get("/api/credentials")

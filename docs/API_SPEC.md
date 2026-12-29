@@ -63,12 +63,22 @@
 | POST | `/api/platform/providers` | admin | 新增自定义供应商插件（持久化 providers.json） |
 | PATCH/DELETE | `/api/platform/providers/{id}` | admin | 启停 / 删除自定义供应商 |
 | GET | `/api/platform/accounts` | admin | 账号列表（displayName/phone 手机号显示） |
-| POST | `/api/platform/accounts/import` | admin | 手动导入凭据 `{platform, account, accountId, accessToken, refreshToken}` |
+| POST | `/api/platform/accounts/import` | admin | 手动导入凭据 `{platform, account, accountId, accessToken, refreshToken}`；成功后核心自动签到一次 |
 | PATCH/DELETE | `/api/platform/accounts/{id}` | admin | 修改权重/启停/签到开关 / 删除凭据 |
 | POST | `/api/platform/accounts/{id}/reauthorize` | admin | 按插件 `login.start` 生成授权链接/设备码 |
+| POST | `/api/platform/accounts/{id}/checkin` | admin | 手动单账号签到一次 |
+| POST | `/api/platform/accounts/{id}/probe` | admin | 单账号只读探测 |
+| POST | `/api/platform/accounts/probe` | admin | 全部账号只读探测（`{id?}` 可限定） |
+| POST | `/api/platform/accounts/refresh` | admin | 核心裁定续期窗口并调用插件 `refresh` 钩子；`{"force":true}` 强制全量 |
+| POST | `/api/platform/accounts/{id}/refresh` | admin | 单账号立即续期；无 refreshToken 返回 409 |
+| POST | `/api/platform/accounts/{id}/device` | admin | 设置设备身份 `{mode:"derived"\|"custom", machineId?, sessionId?}` |
+| POST | `/api/platform/accounts/{id}/device/rotate` | admin | 轮换设备 Session ID |
+| POST | `/api/platform/account-rotation/reset` | admin | 清空全部账号冷却 |
+| POST | `/api/platform/accounts/{id}/rotation/reset` | admin | 清空单账号冷却 |
 | POST | `/api/platform/account-login/start` | admin | `{platform, region?, callbackUrl?}` → `{ok, loginId, platform, authUrl, userCode?, ui, expiresInSec}` |
-| POST | `/api/platform/account-login/{loginId}/poll` | admin | 轮询授权结果；Trae 可传 `{code}` |
+| POST | `/api/platform/account-login/{loginId}/poll` | admin | 轮询授权结果；Trae 可传 `{code}`；成功后核心落库、探测、自动签到并附 `checkin` 字段 |
 | POST | `/api/platform/account-login/{loginId}/cancel` | admin | 取消授权会话 |
+| POST | `/api/platform/account-login/{loginId}/code` | admin | 提交授权码 |
 | GET | `/api/platform/account-login/{loginId}` | admin | 会话信息 |
 | GET | `/api/platform/trae/callback` | 公开（state 校验） | Trae OAuth 回调页；POST 返回 JSON |
 | GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康 |
@@ -168,7 +178,7 @@ POST /api/platform/account-login/start  {"platform":"Trae"}
 }
 ```
 
-只有 `WorkBuddy` 与 `Trae` 支持浏览器授权登录（其余平台用 `/api/platform/accounts/import` 手动导入 accessToken）。
+`WorkBuddy`、`Trae`、`MiniMax` 均支持浏览器/设备码授权登录（其余平台用 `/api/platform/accounts/import` 手动导入 accessToken）。**续期窗口由核心裁定**（总有效期 >12h→到期前 12h、≤12h→到期前 1h），插件只做协议级令牌交换；详见 `docs/PLUGIN_SPEC.md` 第 8 节。
 `POST /api/platform/accounts/{id}/reauthorize` 为已有账号重新发起同一流程。
 
 错误示例：

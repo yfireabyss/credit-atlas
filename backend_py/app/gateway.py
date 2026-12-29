@@ -302,8 +302,13 @@ def _write_request_log(row: tuple) -> None:
             "INSERT INTO requests (key_id,provider,model,status,latency_ms,input_tokens,output_tokens,path,error,owner,credit,created_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from . import error_log as _el
+            _el.error("request_log_write_failed", exc, component="gateway", origin="core",
+                      key_id=row[0], provider=row[1], model=row[2], status=row[3])
+        except Exception:
+            pass
 
 
 def _log_worker_loop() -> None:
@@ -744,6 +749,14 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     st, pub_msg, pub_code = _public_upstream_error(final_err)
     log_request(vkey.get("id"), platform_id, model, st, int((time.monotonic()-started)*1000),
                 0, 0, path=path, error=final_err, owner=vkey.get("owner"))
+    if st >= 400:
+        try:
+            from . import error_log as _el
+            _el.error("relay_upstream_failed", final_err, component="gateway", origin="upstream",
+                      path=path, platform=platform_id, model=model, status=st,
+                      key_id=vkey.get("id"), accounts=len(accounts))
+        except Exception:
+            pass
     raise RelayError(st, pub_msg, pub_code)
 
 

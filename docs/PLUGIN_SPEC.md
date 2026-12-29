@@ -211,36 +211,94 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 - `GET /api/plugins/{id}` 这种两段路径留给插件自有状态路由（例如 `/api/plugins/workbuddy`），核心管理 CRUD 统一使用 `/detail`、`/config` 等子路径，互不冲突。
 
 
-## 8. 供应商插件钩子契约（provider_hub）
+## 8. 核心与插件的职责边界（强制规范）
 
-核心只保留通用网关、登录会话框架、签到调度、账号探测框架与费率刷新汇总；具体平台的协议能力由供应商插件在 `on_load(ctx)` 中通过 `ctx.register_provider(platform, hooks)`（或 `ctx.provider_hub.register`）注册到 `backend_py/app/provider_hub.py`。插件重载时核心先 `clear()` 再重新注册。
+**一句话原则：核心负责「决策与调度」，插件负责「协议与凭据」。** 任何平台专有逻辑都不进核心；任何跨账号调度、轮换、冷却、定时、权限判定都不进插件。
 
-| 钩子键 | 形态 | 说明 |
+### 8.1 核心提供的能力（全部在 `backend_py/app`）
+
+| 核心模块 | 职责 | 插件不得自行实现 |
+|---|---|---|
+| `gateway.py` | 统一转发引擎 `_relay_provider`：虚拟 Key 鉴权、模型目录路由、账号筛选与排序、会话亲和、账号级/全局并发槽位、超时与流式首块确认、15s keep-alive、失败冷却与账号-模型冻结、401 失效判定、429 限流粒度、请求日志 | 账号轮换、冷却、重试、并发控制、超时调度、流式保活 |
+| `api.py::_refresh_scheduler_loop` / `_due_account_ids` | **续期唯一决策者**：按「总有效期 >12h → 到期前 12h；≤12h → 到期前 1h」裁定待续账号，每分钟检查、`refreshIntervalMs` 调度、并发锁、结果写 `refreshState` | 判断到期窗口、决定何时续期、自己起定时器 |
+| `checkins.py` | 签到调度：每日错峰、自动签到、手动签到、新增/重新授权成功后自动签到一次（`checkin_after_grant`）、签到历史写 `platform.json` | 自己决定何时签到、自己写签到历史 |
+| `account_probe.py` | 账号探测框架与 `apply_probe` 写回 `healthy/status` | 自己改 `platform.json` 的 `healthy/status` |
+| `rate_refresh.py` | 费率汇总与写回 | 自己写 `models.entries[].bindings[].creditMultiplier` |
+| `account_login.py` | 授权会话框架（10 分钟 TTL）；授权成功后由核心调用 `persist_account` → `_probe_saved_account` → `checkin_after_grant` | 自己触发签到或探测 |
+| `protocols.py` | `/v1/messages`（Anthropic↔OpenAI）、`/v1/responses`、`/v1/messages/count_tokens` 协议转换 | 在插件里做跨协议网关转换 |
+| `audio.py` | `/v1/audio/speech`、`/v1/audio/transcriptions` 经 comfyfleet 的 TTS/ASR | 在网关插件里自建音频队列 |
+| `model_sync.py` / `api.py::_model_item` | 模型能力默认值与生成类能力推导（`input_modalities`、`output_modalities`、`capabilities`） | 绕过核心自行改写模型目录 |
+| `api.py::device` 路由 | 设备身份派生/自定义/轮换与 `deviceSalt` | 自己生成或轮换 `device` 字段 |
+
+### 8.2 插件职责边界
+
+插件**只做**这几件事：
+
+1. 协议级单账号 attempt（`prepare_account` / `stream_attempt` / `complete_attempt`）；
+2. 平台专有凭据读写与原子写回；
+3. 平台专有只读查询（探测、费率、余额、用量、负载、搜索）；
+4. 平台专有操作（签到一次、令牌交换一次、授权会话换取令牌、设备相关请求）；
+5. 前缀为 `/api/plugins/<id>/*` 的自有管理/调试路由。
+
+插件**禁止**：
+
+- 禁止在插件里设置定时器、后台循环、或按时间决定是否执行（调度归核心）；
+- 禁止在插件里按账号池轮换或重试其他账号（选号归核心）；
+- 禁止直接修改 `platform.json` 的 `healthy/status` 作为调度依据（探测写回由核心 `apply_probe` 完成；`refreshRevoked` 这类凭据级标记例外，由插件随凭据写回）；
+- 禁止注册 `/api/platform/*`、`/api/users`、`/api/auth/*`、`/v1/*` 等核心保留路由；
+- 禁止以 `collectAccountUsage` 等未实现的能力名虚报 manifest `capabilities`。
+
+### 8.3 供应商插件钩子契约（`provider_hub`）
+
+在 `on_load(ctx)` 中通过 `ctx.register_provider(platform, hooks)`（或 `ctx.provider_hub.register`）注册。插件重载时核心先 `clear()` 再重新注册。
+
+| 钩子键 | 形态 | 职责与边界 |
 |---|---|---|
 | `platform` | string | 账号 `platform` 显示名，如 `WorkBuddy`；核心按小写 key 查找 |
 | `tag` | string | 模型别名后缀，如 `wb`（`/v1/models` 中为 `{modelId}-wb`） |
-| `prepare_account` | `sync (acc) -> handle \| None` | 为单账号准备协议凭据/会话句柄；返回 None 表示该账号不可用（如缺凭据） |
+| `prepare_account` | `sync (acc) -> handle \| None` | 为单账号准备协议凭据/会话句柄；返回 None 表示不可用；不做选号 |
 | `stream_attempt` | `(handle, model_id, body, timeout_ms) -> AsyncIterator[dict]` | 单账号协议级流式 attempt：产出归一化 OpenAI SSE chunk（含 usage/finish_reason/tool_calls） |
 | `complete_attempt` | `async (handle, model_id, body, timeout_ms) -> (result, usage)` | 单账号协议级非流式 attempt |
 | `on_success` | `sync (acc, entry, model_id)` | attempt 成功后的回调（如记录免费配额窗口） |
-| `on_rate_limit` | `sync (acc, entry, model_id, msg)` | 429 时的回调（如记录配额重置窗口）；核心同时做账号冷却与模型冻结 |
-| `relay`（兼容保留） | `async (request, vkey, entry, model, body, path, started)` | 仅兼容旧插件整段接管转发；**新插件不应再提供**，转发引擎由核心持有 |
+| `on_rate_limit` | `sync (acc, entry, model_id, msg)` | 429 时的回调（如记录配额重置窗口）；核心同时做账号-模型冻结与冷却 |
+| `relay`（兼容保留） | `async (request, vkey, entry, model, body, path, started)` | 仅兼容旧插件整段接管；**新插件不应提供**，转发引擎由核心持有 |
 | `login_start` | `async (region_or_account)` | 发起授权登录，返回 `{ok, loginId, authUrl, ...}` |
-| `login_poll` | `async (session)` | 轮询会话；核心 `account_login.poll_login` 在会话 `platform` 不是 Trae 时调用 |
-| `persist_account` | `sync (acc) -> dict` | 授权成功后把账号写入凭据池与 `platform.json` |
-| `save_credential` | `sync (account, account_id, token, body, aid) -> {ok}` | 手动导入 accessToken 时写入供应商凭据文件 |
-| `checkin` | `async (account) -> dict` | 每日签到；核心 `checkins.checkin_account` 按账号 platform 调用 |
-| `probe` | `async (account) -> {ok,status,error}` | 只读账号探测 |
-| `fetch_rates` | `async () -> {ok,rates,reasoning?,error}` | 实时倍率读取；核心 `rate_refresh.refresh_platform_rates` 汇总 |
+| `login_poll` | `async (session)` / `async (login_id)` | 轮询授权会话；核心 `account_login.poll_login` 与 `_plugin_login_poll` 调用，返回 `{state:"done", account}`；成功后由核心落库、探测、签到 |
+| `persist_account` | `sync (acc) -> dict` | 授权成功后把凭据写回供应商凭据池与账号行；**不得**触发签到或调度 |
+| `save_credential` | `sync (account, account_id, token, body, aid) -> {ok}` | 手动导入 accessToken 时写供应商凭据文件；核心负责探测与签到 |
+| `checkin` | `async (account) -> dict` | **对单个账号执行一次签到**，返回 `{ok,status,message}`；调度、错峰、历史记录由核心 `checkins.py` 负责 |
+| `probe` | `async (account) -> {ok,status,error}` | 只读探测单账号凭据是否有效；写回由核心 `apply_probe` 完成 |
+| `refresh` | `async (force=False, ahead_ms=None, account_ids=None) -> list[dict]` | **纯协议级令牌交换**：核心已裁定到期窗口并传入 `account_ids` 白名单（force=True 时 `account_ids=None` 表示全量）；插件只对这些账号交换令牌、原子写回、返回逐账号结果，**不做窗口判断、不做定时、不加跨账号重试**。一次性轮换 token 须在插件内用 `asyncio.Lock` 串行化 |
+| `fetch_rates` | `async () -> {ok,rates,reasoning?,error}` | 只读平台倍率目录；核心 `rate_refresh.refresh_platform_rates` 汇总写回 |
+| `collect_usage` | `async (days) -> {rows,errors}` | 平台用量行；核心 `collectors.run_poll_once` 写 `credits_detail`。**先写 balances 再调 usage**，插件可读取刚落库的余额快照做差分 |
+| `collect_balances` | `async () -> {balances,expireLots,grantedLots,errors}` | 平台余额与额度包；核心负责写库 |
+| `count_tokens` | `(body, entry) -> {input_tokens}`（可选） | 官方 token 计数；核心 `/v1/messages/count_tokens` 优先调用，缺失时本地估算 |
 | `search` | `async (query, max_results, agentic) -> {ok,...}` | 联网搜索（`/search`、`/web_search` 与 `/api/platform/web-search/test`） |
-| `search_status` | `sync () -> {accounts, ready}` | 联网搜索可用账号统计（核心合并为 `workbuddyAccounts/workbuddyReady` 等前端兼容字段） |
-| `free_quota_tick` | `async () -> {checked, activated}` | 免费模型配额窗口重激活；前端 `POST /api/platform/free-quota/tick` 触发 |
-| `tick` | `async () -> dict` | 通用后台调度（核心 `provider_hub.tick_loop` 约每 60 秒调用，供定时任务使用） |
-| `direct_test` | `async (body) -> dict` | 供应商直连测试；WorkBuddy 插件同时注册 `POST /api/platform/workbuddy/direct/test` |
+| `search_status` | `sync () -> {accounts, ready}` | 可用账号统计 |
+| `free_quota_tick` | `async () -> {checked, activated}` | 免费模型配额窗口重激活；由核心调用 |
+| `tick` | `async () -> dict` | 通用后台回调（核心 `provider_hub.tick_loop` 约每 60 秒调用）；仅用于无状态维护，不做账号轮换 |
+| `direct_test` | `async (body) -> dict` | 供应商直连测试 |
 
-### 转发引擎与高并发（核心持有）
+### 8.4 续期机制（核心权威实现）
 
-- 通用转发引擎位于核心 `backend_py/app/gateway.py::_relay_provider`（及 Trae/deepseek-web 内置 relay）：账号排序/冷却轮换、429 冷却与模型冻结、首块确认后再向客户端发送（账号失败可无损切换）、15 秒 keep-alive、`[DONE]` 兜底、请求日志、用量记录均由核心完成。供应商插件只提供协议级单账号 attempt（`prepare_account`/`stream_attempt`/`complete_attempt`）。
+1. 核心 `settings.refreshEnabled` + `refreshOwnerAcknowledged` 控制开关，`refreshIntervalMs` 控制检查间隔（线上 3600000，即 1 小时）。
+2. 核心 `_due_account_ids(data, force)` 按账号 `expiresAtMs` 与凭据总有效期（`obtainedAtMs`/`lifetimeMs`，缺失时按 >12h）裁定：
+   - 总有效期 **> 12 小时** → 到期前 **12 小时** 才续；
+   - 总有效期 **≤ 12 小时** → 到期前 **1 小时** 才续；
+   - 不在窗口内一律不碰，避免频繁刷新导致一次性 refresh token 被平台判 revoked。
+3. 核心持 `_REFRESH_DUE_LOCK` 串行化每轮续期，避免两个 `force` 请求重叠；对每个提供了 `refresh` 钩子的平台，只传核心选出的 `account_ids` 白名单。
+4. 插件按白名单做令牌交换并原子写回，返回逐账号结果；核心汇总写 `refreshState`。
+5. 手动路由：`POST /api/platform/accounts/refresh`（`{"force":true}` 全量）与 `POST /api/platform/accounts/{id}/refresh`（单账号，无 refreshToken 返回 409）。
+
+### 8.5 自动签到机制（核心权威实现）
+
+1. 新增账号导入 `POST /api/platform/accounts/import` 成功后，核心立即 `checkin_after_grant(aid, platform)`。
+2. 授权登录 `POST /api/platform/account-login/{login_id}/poll` 返回 `state="done"` 后，核心依次 `persist_account` → `_probe_saved_account` → `checkin_after_grant()`；按 `uid/userId/nickname/accountName/account/accountId/id` 全字段定位落库账号行，响应附 `checkin` 字段。
+3. 后台 `checkins.checkin_scheduler_loop` 按 `checkinIntervalMs` 逐一错峰签到，每天每个账号成功一次后不重复。
+
+### 8.6 转发引擎与高并发（核心持有）
+
+- 通用转发引擎位于核心 `backend_py/app/gateway.py::_relay_provider`：账号排序/冷却轮换、会话亲和、429 只冻结「账号-模型」不再整号冷却、401 失效判定、首块确认后再向客户端发送（账号失败可无损切换）、15 秒 keep-alive、`[DONE]` 兜底、请求日志均由核心完成。供应商插件只提供协议级单账号 attempt（`prepare_account`/`stream_attempt`/`complete_attempt`）。
 - 并发限制：`platform.json` 的 `settings.accountMaxConcurrency`（每账号同时在途默认 8）与 `settings.relayMaxConcurrency`（进程全局默认 128），也可用环境变量 `RELAY_ACCOUNT_MAX_CONCURRENCY` / `RELAY_GLOBAL_MAX_CONCURRENCY` 配置；超限请求在等待上限内排队，超时按线上游错误处理。
 - 请求日志 `gateway.log_request` 通过有界队列 + 独立线程写 MySQL，不阻塞事件循环；流式生成器 `finally` 保证释放上游连接与并发槽位。
 - WorkBuddy 直连使用按事件循环复用的共享 `httpx.AsyncClient` 连接池（`max_connections=256`、`max_keepalive_connections=64`）。
@@ -248,8 +306,9 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 约定：
 
 - 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
-- 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/workbuddy_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
-- WorkBuddy 的完整实现位于 `plugins/py/workbuddy_impl/`（direct / relay / login / checkin / probe / rates / search / free_quota / credential / direct_test），核心 `backend_py/app` 不再包含 WorkBuddy 平台协议代码。
+- 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/*_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
+- 供应商实现位于 `plugins/py/workbuddy.py` + `workbuddy_impl/`、`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`；核心 `backend_py/app` 不再包含平台协议代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
+
 
 ## 9. 启动校验、失败隔离与错误日志
 
@@ -273,3 +332,33 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 - 前端「插件管理」页新增「启动失败 / 已隔离插件」区域，展示阶段、错误信息与堆栈详情。
 
 Trae / MiniMax / DeepSeek web 供应商实现同样全部插件化：`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`（均注册 `prepare_account/stream_attempt/complete_attempt` 进入核心 `_relay_provider` 通用转发引擎），核心不再包含任何平台的协议调用代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
+
+## 10. 报错与日志保存位置（强制规范）
+
+**统一目录：`DATA_DIR/logs/`（容器内 `/app/data/logs`，宿主 `./data/logs`，已随 `./data:/app/data` 固化挂载）。** 全项目所有报错日志统一落此目录，按核心 / 插件分目录保存；禁止插件往 `data/` 根目录或自定义目录散落写错误文件。
+
+```
+DATA_DIR/logs/
+├── core/
+│   └── errors.log               # 核心所有模块错误（JSONL，10MB 自动轮转为 errors.log.1）
+└── plugins/
+    ├── <plugin_id>/
+    │   ├── errors.log           # 该插件运行期错误（JSONL）
+    │   └── load-errors.log      # 该插件安装/启动校验失败（JSONL）
+    └── ...
+```
+
+写入入口：`backend_py/app/error_log.py`
+
+- 核心：`error_log.error(event, exc, component="...", origin="core|api_relay|upstream|local_execution", **context)`
+- 插件加载失败：`error_log.plugin_load_error(plugin_id, stage, exc, ...)`
+- 每条 JSONL 含：`at`、`scope`（core/plugin）、`origin`（错误来源）、`component`、`pluginId`、`event`、`message`、`error`、`traceback`、`context`（时间/平台/账号/路由等上下文）。
+- `origin` 取值用于快速定位「谁出的错」：
+  - `core`：核心自身逻辑/调度异常
+  - `api_relay`：API 网关层内部错误（如中间件兜底 500）
+  - `upstream`：上游平台返回错误（401/402/429/5xx 等）
+  - `plugin` / `plugin_load`：插件执行或安装加载失败
+  - `local_execution`：本机执行端（如误用 shell、脚本调用错误）——不写服务日志，由执行侧直接报错
+- 核心已接线的报错点：HTTP 中间件兜底、插件路由注册失败、插件管理器初始化失败、插件加载各阶段失败、网关转发失败与请求日志写库失败、续期/费率刷新/模型巡检调度异常。
+- 新增插件或核心功能时，**任何 `except Exception` 不得静默 `pass`**：必须至少调用 `error_log.error(...)` 或明确记录到对应的 `errors.log`，并在 `context` 中附带平台、账号、模型、路由等可定位信息。
+- 查询方式：`GET /api/logs/errors?scope=core|plugin&plugin_id=<id>&limit=100`（核心管理接口，读上述统一目录）。
