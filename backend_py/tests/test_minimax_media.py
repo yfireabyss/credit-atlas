@@ -519,3 +519,16 @@ def test_dispatch_routes_new_actions(monkeypatch):
     _install(monkeypatch, m, {"lyrics": "l"})
     assert asyncio.run(m.dispatch("lyrics-generate", "sk", {"mode": "write_full_song"}))["ok"]
     assert asyncio.run(m.dispatch("nope", "sk", {}))["ok"] is False
+
+
+def test_models_list_openai_and_anthropic(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"object": "list", "data": [{"id": "MiniMax-M4"}]})
+    out = asyncio.run(m.models_list("sk"))
+    assert out["ok"] and out["models"][0]["id"] == "MiniMax-M4"
+    assert cap["url"].endswith("/v1/models")
+    cap2 = _install(monkeypatch, m, {"data": [{"id": "MiniMax-M4"}]})
+    out2 = asyncio.run(m.models_list("sk", style="anthropic", limit=5))
+    assert out2["ok"] and cap2["url"].endswith("/anthropic/v1/models")
+    assert cap2["params"] == {"limit": 5}
+    assert asyncio.run(m.dispatch("models-list", "sk", {}))["ok"]

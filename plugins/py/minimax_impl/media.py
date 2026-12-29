@@ -782,6 +782,32 @@ async def admin_billing_costs(admin_key: str, params: dict, site: str = "cn") ->
     return {"ok": True, "status": code, "raw": data}
 
 
+# ---------------------------------------------------------------------------
+# 官方模型列表（OpenAI / Anthropic 两套兼容端点）
+#   GET /v1/models                    （OpenAI 兼容，Bearer）
+#   GET /anthropic/v1/models          （Anthropic 兼容）
+# ---------------------------------------------------------------------------
+async def models_list(token: str, *, style: str = "openai", limit: int | None = None,
+                      after_id: str = "", before_id: str = "", site: str = "cn") -> dict:
+    """官方模型列表。style=openai 走 /v1/models，style=anthropic 走 /anthropic/v1/models。"""
+    st = str(style or "openai").lower()
+    params: dict[str, Any] = {}
+    if limit:
+        params["limit"] = int(limit)
+    if after_id:
+        params["after_id"] = str(after_id)
+    if before_id:
+        params["before_id"] = str(before_id)
+    path = "/anthropic/v1/models" if st == "anthropic" else "/v1/models"
+    code, data, _ = await _request(token, "GET", path, site=site, params=params or None, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    items = data.get("data") if isinstance(data, dict) else None
+    return {"ok": True, "status": code, "models": items if isinstance(items, list) else [],
+            "raw": data}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -857,4 +883,9 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
         return await responses_create(token, b, site)
     if act == "responses-input-tokens":
         return await responses_input_tokens(token, b, site)
+    if act == "models-list":
+        return await models_list(token, style=str(b.get("style") or "openai"),
+                                 limit=int(b.get("limit") or 0) or None,
+                                 after_id=str(b.get("after_id") or ""),
+                                 before_id=str(b.get("before_id") or ""), site=site)
     return {"ok": False, "error": f"未知 action: {action}"}
