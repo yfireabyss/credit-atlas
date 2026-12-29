@@ -724,7 +724,7 @@ async function handleApi(req, res, url) {
     if (pathName.startsWith('/api/credentials')) return 'credentials';
     if (pathName.startsWith('/api/audit')) return 'audit';
     if (pathName.startsWith('/api/settings')) return 'settings';
-    if (pathName.startsWith('/v1/')) return 'relay';
+    if (pathName.startsWith('/v1/') || ['/models','/chat/completions','/responses','/messages','/search','/web_search'].includes(pathName)) return 'relay';
     return 'data';
   };
   const rbacAction = req.method === 'GET' ? 'read' : 'write';
@@ -1586,9 +1586,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
+    // OpenAI 兼容路径：/v1/* 为标准，同时允许不带 /v1 的根路径别名（Base URL 直接填 http://host:18080 即可）
     if (url.pathname.startsWith('/v1/')) return await platform.handleRelay(req, res, null, url.pathname + url.search);
-    // 兼容部分客户端只填 Base URL 后直接请求 /models 的情况（标准 OpenAI 路径是 /v1/models）
-    if (url.pathname === '/models' || url.pathname === '/chat/completions' || url.pathname === '/search') {
+    const rootRelayPaths = ['/models', '/chat/completions', '/responses', '/messages', '/messages/count_tokens', '/search', '/web_search', '/audio/speech', '/audio/transcriptions'];
+    if (rootRelayPaths.includes(url.pathname)) {
       return await platform.handleRelay(req, res, null, '/v1' + url.pathname + url.search);
     }
     const uiModule = url.pathname.match(/^\/api\/ui\/plugins\/([a-zA-Z0-9_-]+)\/module$/);

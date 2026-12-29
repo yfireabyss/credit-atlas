@@ -31,7 +31,7 @@ const PORT = Number(process.env.PORT || 8080);
 const API_TARGET = (process.env.API_TARGET || 'http://credit-mcp:3100').replace(/\/+$/, '');
 const targetUrl = new URL(API_TARGET);
 
-const PROXY_PREFIXES = ['/api', '/v1', '/mcp', '/models', '/chat/completions', '/search'];
+const PROXY_PREFIXES = ['/api', '/v1', '/mcp', '/models', '/chat/completions', '/responses', '/messages', '/search', '/web_search', '/audio/speech', '/audio/transcriptions'];
 
 function shouldProxy(pathname) {
   return PROXY_PREFIXES.some(p => pathname === p || pathname.startsWith(p + '/'));
