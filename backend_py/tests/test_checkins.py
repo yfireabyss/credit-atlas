@@ -37,3 +37,15 @@ def test_automatic_tick_signs_one_account_per_tick(monkeypatch):
     r2 = asyncio.run(ck.automatic_checkin_tick())
     assert len(r2["results"]) == 1
     assert called == [first, "a2" if first == "a1" else "a1"]
+
+
+def test_parse_reset_ms_alignment(monkeypatch):
+    from app import gateway
+    import time
+    ts = gateway._parse_reset_ms("使用量已超出频率限制，将在 2026-12-30 14:13:53 UTC+8 重置")
+    # 若该时间已过去则返回 None；未过期时应返回 0 < x <= 6h
+    if ts is not None:
+        assert 0 < ts <= 6 * 3600
+    assert gateway._parse_reset_ms("没有时间") is None
+    assert gateway._cooldown_for("HTTP 429 频率限制", 300, 60) > 0
+    assert gateway._cooldown_for("HTTP 500", 300, 60) == 60

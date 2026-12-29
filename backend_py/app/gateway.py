@@ -11,14 +11,80 @@ from .platform_state import find_virtual_key, get_platform
 from . import workbuddy_direct, trae_direct
 
 _ACCOUNT_COOLDOWN: dict[str, float] = {}
+_ACCOUNT_COOLDOWN_UNTIL_FILE = None
+
+
+def _cool_file():
+    import os
+    return os.path.join(settings.data_dir, "account-cooldown.json")
+
+
+def _load_cool(_=None):
+    # 冷却状态持久化，容器重启后不会立刻再打到刚被限流的账号
+    if _ACCOUNT_COOLDOWN:
+        return
+    try:
+        raw = json.load(open(_cool_file(), encoding="utf-8"))
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, (int, float)) and v > time.time():
+                    _ACCOUNT_COOLDOWN[str(k)] = float(v)
+    except Exception:
+        pass
+
+
+def _save_cool():
+    try:
+        import os
+        now = time.time()
+        data = {k: v for k, v in _ACCOUNT_COOLDOWN.items() if v > now}
+        _ACCOUNT_COOLDOWN.clear()
+        _ACCOUNT_COOLDOWN.update(data)
+        os.makedirs(settings.data_dir, exist_ok=True)
+        json.dump(data, open(_cool_file(), "w", encoding="utf-8"))
+    except Exception:
+        pass
 
 
 def _cooling(acc_id: str) -> bool:
+    _load_cool()
     return _ACCOUNT_COOLDOWN.get(str(acc_id), 0) > time.time()
 
 
 def _mark_cooldown(acc_id: str, seconds: float) -> None:
+    _load_cool()
     _ACCOUNT_COOLDOWN[str(acc_id)] = time.time() + seconds
+    _save_cool()
+
+
+def _parse_reset_ms(message: str) -> float | None:
+    """从上游 429 文案解析“重置于 2026-12-30 14:13:53 UTC+8”，对齐冷却时间。"""
+    import re, datetime
+    m = re.search(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?", str(message or ""))
+    if not m:
+        return None
+    try:
+        y, mo, d, h, mi = (int(x) for x in m.groups()[:5])
+        sec = int(m.group(6) or 0)
+        # 上游显示 UTC+8
+        dt = datetime.datetime(y, mo, d, h, mi, sec, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+        delta = dt.timestamp() - time.time()
+        if 0 < delta < 7 * 86400:
+            return min(delta + 30, 6 * 3600)
+    except Exception:
+        return None
+    return None
+
+
+def _cooldown_for(msg: str, default_429: float, default_other: float) -> float:
+    if "429" in msg or "频率" in msg or "限流" in msg:
+        parsed = _parse_reset_ms(msg)
+        if parsed:
+            return parsed
+        return default_429
+    if "401" in msg or "403" in msg or "invalid" in msg:
+        return default_429
+    return default_other
 
 
 def _stream_timeout_ms() -> int:
@@ -314,7 +380,7 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
         except Exception as e:
             msg = str(e)
             last_err = msg[:300]
-            _mark_cooldown(acc.get("id") or acc.get("accountId"), 300 if ("429" in msg or "401" in msg or "403" in msg) else 60)
+            _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 300, 60))
             continue
     raise RelayError(502, f"WorkBuddy 直连失败：{last_err}", "upstream_error")
 
@@ -365,6 +431,6 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
         except Exception as e:
             msg = str(e)
             last_err = msg[:300]
-            _mark_cooldown(acc.get("id") or acc.get("accountId"), 120 if ("429" in msg or "401" in msg or "403" in msg) else 30)
+            _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 120, 30))
             continue
     raise RelayError(502, f"Trae 直连失败：{last_err}", "upstream_error")
