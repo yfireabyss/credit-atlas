@@ -37,3 +37,11 @@ def test_chat_direct_unwraps_run_mcp(monkeypatch):
     assert tc["function"]["name"] == "get_weather"
     assert json.loads(tc["function"]["arguments"]) == {"city": "北京"}
     assert res["finishReason"] == "tool_calls"
+
+
+def test_build_body_keeps_all_client_tools():
+    direct = _load_direct()
+    tools = [{"type": "function", "function": {"name": f"tool_{i}", "description": "d", "parameters": {"type": "object", "properties": {}}}} for i in range(24)]
+    body = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "tools": tools}, "m", {"userId": "u"}, "dev")
+    names = [n for n in body["available_tool_list"] if n]
+    assert len(names) == 24 and "client_tool_23" in names

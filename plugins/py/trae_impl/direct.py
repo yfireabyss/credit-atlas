@@ -185,7 +185,7 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         "extra": {"auth_token": credential.get("accessToken"), "user_scope": "marscode"}, "query": query,
         "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": prompt}], "query": query},
         "history_id_list": [], "missing_history": None,
-        "available_tool_list": (tool_info["available"] + [""] * 16)[:16],
+        "available_tool_list": tool_info["available"] + [""] * max(0, 16 - len(tool_info["available"])),
         "mcp_tool_list": tool_info["servers"], "mcp_tool_name": tool_info["names"],
         "render_context": {"variables": json.dumps(variables, ensure_ascii=False), "references": {}},
         "request_seq": 1, "queue_id": None, "custom_agent_list": [], "custom_subagent_info": {},
