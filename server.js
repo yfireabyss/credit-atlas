@@ -26,6 +26,7 @@ import { signJwt, verifyJwt, totpGenerate, totpVerify, totpUri, base32Encode, we
 import { Db } from './lib/db.js';
 import { TaskPluginRuntime } from './lib/task-plugin.js';
 import { getLocale, saveLocale, locales } from './lib/i18n.js';
+import { createBillingHooks } from './lib/billing-hooks.js';
 
 // ---------- 计费 session → 主机·会话名 映射 ----------
 // 采集层拿不到「是哪个主机/会话在消费」，这份映射由各主机的 DSH 会话日志
@@ -155,67 +156,12 @@ const platform = new PlatformService({
   refreshAllCredentials,
   checkinHandler: account => (getProvider(account.platform)?.checkin || checkinAccount)(account),
   // 轮换策略「按积分包到期时间优先 / 按余额优先」需要积分与到期数据：从账本库最新余额 + 30 天内到期积分包计算
-  // 多用户积分：网关虚拟密钥带 owner 时，按用户积分余额检查与扣减（1 积分 = 1000 tokens，向上取整）
-  userHooks: {
-    check(owner) {
-      const u = auth.getUser(owner);
-      if (!u || u.disabled) return { ok: false, error: '用户不存在或已被禁用' };
-      if (!['admin', 'superadmin'].includes(u.role) && (Number(u.credits) || 0) <= 0) return { ok: false, error: '用户积分不足，请联系管理员充值' };
-      return { ok: true, credits: Number(u.credits) || 0 };
-    },
-    charge(owner, cost, info) {
-      try {
-        const r = auth.chargeUserCredits(owner, cost);
-        auth.audit({ actor: owner, kind: 'credits', action: 'relay.charge', ok: r.ok, detail: `cost=${cost} tokens=${info?.tokens || 0} balance=${r.credits ?? ''}` });
-        return r;
-      } catch (e) { return { ok: false, error: String(e?.message || e) }; }
-    },
-    preConsume(owner, info = {}) {
-      try {
-        const u = auth.getUser(owner);
-        const bal = Number(u?.credits) || 0;
-        const role = auth.normalizeRole(u?.role);
-        const privileged = role === 'admin' || role === 'superadmin';
-        if (bal <= 0 && !privileged) return { ok: false, error: '用户积分不足，请联系管理员充值' };
-        const hold = bal > 0 ? Math.round(Math.min(bal, Math.max(0.01, Number(info.estimate) || 0.01)) * 10000) / 10000 : 0;
-        if (hold > 0) {
-          const holdRes = auth.chargeUserCredits(owner, hold);
-          if (!holdRes.ok) return { ok: false, error: holdRes.error || '预扣费失败' };
-        }
-        const id = crypto.randomUUID();
-        platform.db.prepare(`INSERT INTO billing_reservations (id, key_id, owner, model, provider, reserved, settled, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, 0, 'held', ?)`).run(id, info.keyId || '', owner, info.model || '', '', hold, Date.now());
-        return { ok: true, reservationId: id, reserved: hold };
-      } catch (e) { return { ok: false, error: '预扣费失败' }; }
-    },
-    settle(owner, cost, info = {}) {
-      try {
-        const id = info.reservationId;
-        if (!id) return { ok: true };
-        const rec = platform.db.prepare('SELECT reserved, status FROM billing_reservations WHERE id = ?').get(id);
-        if (!rec || rec.status !== 'held') return { ok: true };
-        const actual = Number.isFinite(Number(cost)) && Number(cost) >= 0 && Number(cost) <= 1e9 ? Math.round(Number(cost) * 10000) / 10000 : 0;
-        const delta = Math.round((actual - (Number(rec.reserved) || 0)) * 10000) / 10000;
-        if (delta > 0) auth.chargeUserCredits(owner, delta);
-        else if (delta < 0) auth.refundUserCredits(owner, -delta);
-        platform.db.prepare(`UPDATE billing_reservations SET settled = ?, status = 'settled', settled_at = ? WHERE id = ?`).run(actual, Date.now(), id);
-        auth.audit({ actor: owner, kind: 'credits', action: 'billing.settle', ok: true, detail: `reserved=${rec.reserved} settled=${actual} delta=${delta}` });
-        return { ok: true, delta };
-      } catch { return { ok: true }; }
-    },
-    refund(owner, info = {}) {
-      try {
-        const id = info.reservationId;
-        if (!id) return { ok: true };
-        const rec = platform.db.prepare('SELECT reserved, status FROM billing_reservations WHERE id = ?').get(id);
-        if (!rec || rec.status !== 'held') return { ok: true };
-        auth.refundUserCredits(owner, Number(rec.reserved) || 0);
-        platform.db.prepare(`UPDATE billing_reservations SET status = 'refunded', settled_at = ? WHERE id = ?`).run(Date.now(), id);
-        auth.audit({ actor: owner, kind: 'credits', action: 'billing.refund', ok: true, detail: `reserved=${rec.reserved}` });
-        return { ok: true };
-      } catch { return { ok: true }; }
-    },
-  },
+  // 多用户积分：预扣费 hold → 结算多退少补 → 失败退款（见 lib/billing-hooks.js）
+  userHooks: createBillingHooks({
+    auth,
+    db: { prepare: (...args) => platform.db.prepare(...args) },
+    audit: (event) => auth.audit(event),
+  }),
   balanceLookup: () => {
     try {
       // 以「仍有剩余额度的到期积分包」为准（store.expiring 已按 expire_lots 聚合 amount>0 的包并按到期时间升序）
@@ -396,7 +342,7 @@ async function issueLogin(req, res, user, method = 'password', remember = false)
   const uinfo = auth.getUserPublic(user);
   const ttlMs = remember ? 15 * 86400000 : 7 * 86400000;
   const sid = crypto.randomUUID();
-  platform.db.prepare(`INSERT INTO auth_sessions (sid, user, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
+  platform.db.prepare(`INSERT INTO auth_sessions (sid, username, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(sid, user, clientIp(req), String(req.headers['user-agent'] || '').slice(0, 300), method, Date.now(), Date.now(), Date.now() + ttlMs);
   const accessToken = signJwt({ sub: user, role: uinfo?.role || 'user', sid, av: auth.getUser(user)?.auth_version || 0 }, 900);
   const refreshRaw = crypto.randomBytes(32).toString('hex');
@@ -407,6 +353,18 @@ async function issueLogin(req, res, user, method = 'password', remember = false)
   auth.recordLogin(user);
   return sendJson(res, 200, { token: accessToken, access_token: accessToken, token_type: 'Bearer', access_expires_at: Math.floor(Date.now() / 1000) + 900,
     user: uinfo, role: uinfo?.role || 'user', session: { sid, current: true, login_method: method, ip: clientIp(req), expires_at: Date.now() + ttlMs }, expiresAt: Date.now() + 900 * 1000 });
+}
+
+function upsertMfa(owner, fields) {
+  const row = platform.db.prepare('SELECT * FROM auth_mfa WHERE username = ?').get(owner);
+  if (row) {
+    const keys = Object.keys(fields);
+    if (!keys.length) return;
+    platform.db.prepare(`UPDATE auth_mfa SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE username = ?`).run(...keys.map(k => fields[k]), owner);
+  } else {
+    const keys = ['username', ...Object.keys(fields)];
+    platform.db.prepare(`INSERT INTO auth_mfa (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(owner, ...Object.keys(fields).map(k => fields[k]));
+  }
 }
 
 // ---------- REST API：管理、查询与鉴权入口 ----------
@@ -437,7 +395,7 @@ async function handleApi(req, res, url) {
     if (!ok) return sendJson(res, 401, { error: '用户名或密码错误' });
     // TOTP 二次验证：已启用 TOTP 的账号必须提交有效 6 位码
     let mfa = null;
-    try { mfa = platform.db.prepare('SELECT totp_secret, totp_enabled FROM auth_mfa WHERE user = ?').get(user); } catch { mfa = null; }
+    try { mfa = platform.db.prepare('SELECT totp_secret, totp_enabled FROM auth_mfa WHERE username = ?').get(user); } catch { mfa = null; }
     if (mfa?.totp_enabled) {
       if (!totpVerify(mfa.totp_secret, body.totp)) {
         return sendJson(res, 401, { error: '请输入有效的 TOTP 验证码', totpRequired: true });
@@ -458,7 +416,7 @@ async function handleApi(req, res, url) {
     const u = auth.getUser(rec.user);
     if (!u || u.disabled || u.allowWebLogin === false) return sendJson(res, 401, { error: '账号不可用' });
     const sid = crypto.randomUUID();
-    platform.db.prepare(`INSERT INTO auth_sessions (sid, user, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
+    platform.db.prepare(`INSERT INTO auth_sessions (sid, username, ip, user_agent, login_method, created_at, last_active_at, expires_at, revoked)
       VALUES (?, ?, ?, ?, 'refresh', ?, ?, ?, 0)`).run(sid, rec.user, clientIp(req), String(req.headers['user-agent'] || '').slice(0, 300), Date.now(), Date.now(), Date.now() + 7 * 86400000);
     await cache.del('refresh:' + h);
     const nr = crypto.randomBytes(32).toString('hex');
@@ -485,7 +443,7 @@ async function handleApi(req, res, url) {
     const ch = webauthnGenerateChallenge();
     await cache.set('webauthn-login:' + uname, ch, 300000);
     let creds = [];
-    try { const m = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE user = ?').get(uname); creds = m?.passkeys ? JSON.parse(m.passkeys).map(x => x.credentialId) : []; } catch { /* ignore */ }
+    try { const m = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE username = ?').get(uname); creds = m?.passkeys ? JSON.parse(m.passkeys).map(x => x.credentialId) : []; } catch { /* ignore */ }
     return sendJson(res, 200, { challenge: ch, allowCredentials: creds });
   }
   if (p === '/api/auth/passkey/login/verify' && req.method === 'POST') {
@@ -494,7 +452,7 @@ async function handleApi(req, res, url) {
     const ch = await cache.get('webauthn-login:' + uname);
     const u = auth.getUser(uname);
     if (!ch || !u || u.disabled || u.allowWebLogin === false) return sendJson(res, 401, { error: 'Passkey 验证失败' });
-    let rec = null; try { rec = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE user = ?').get(uname); } catch { /* ignore */ }
+    let rec = null; try { rec = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE username = ?').get(uname); } catch { /* ignore */ }
     const list = rec?.passkeys ? JSON.parse(rec.passkeys) : [];
     const pk = list.find(x => x.credentialId === String(b.credentialId || ''));
     if (!pk || !webauthnVerifyAssertion({ challenge: ch, clientDataJSON: b.clientDataJSON, authenticatorData: b.authenticatorData, signature: b.signature, publicKeyJwk: pk.publicKeyJwk, storedCounter: pk.counter || 0 })) {
@@ -522,7 +480,7 @@ async function handleApi(req, res, url) {
       const tok = await resp.json().catch(() => ({}));
       if (!resp.ok) return sendJson(res, 400, { error: 'OAuth token 交换失败' });
       const subject = String(tok.sub || tok.id_token || tok.email || '');
-      platform.db.prepare(`INSERT INTO auth_mfa (user, oauth_subject, oauth_provider) VALUES (?, ?, ?) ON CONFLICT(user) DO UPDATE SET oauth_subject=excluded.oauth_subject, oauth_provider=excluded.oauth_provider`).run(rec.user, subject.slice(0, 200), String(rec.provider || 'oidc').slice(0, 40));
+      upsertMfa(rec.user, { oauth_subject: subject.slice(0, 200), oauth_provider: String(rec.provider || 'oidc').slice(0, 40) });
       return sendJson(res, 200, { ok: true, linked: true, user: rec.user });
     } catch (e) { return sendJson(res, 500, { error: 'OAuth 回调处理失败' }); }
   }
@@ -531,7 +489,7 @@ async function handleApi(req, res, url) {
     const id = identify(req, url);
     if (!id) return sendJson(res, 401, { error: '未授权' });
     return sendJson(res, 200, { cacheMode: cache.mode(), rbacRules: rbac.rules(), dbDriver: altDb ? altDb.driver : 'sqlite',
-      taskPlugins: taskPlugins.list(), locales: locales(), sessions: platform.db.prepare('SELECT sid, user, ip, login_method, created_at, last_active_at, expires_at, revoked FROM auth_sessions ORDER BY created_at DESC LIMIT 30').all(),
+      taskPlugins: taskPlugins.list(), locales: locales(), sessions: platform.db.prepare('SELECT sid, username, ip, login_method, created_at, last_active_at, expires_at, revoked FROM auth_sessions ORDER BY created_at DESC LIMIT 30').all(),
       reservations: platform.db.prepare('SELECT * FROM billing_reservations ORDER BY created_at DESC LIMIT 30').all() });
   }
   if (p.startsWith('/api/security/') && req.method === 'POST') {
@@ -541,13 +499,13 @@ async function handleApi(req, res, url) {
     const owner = id.kind === 'session' ? id.actor : (id.owner || id.actor.split(':')[0]);
     if (p === '/api/security/totp/setup') {
       const secret = base32Encode(crypto.randomBytes(20));
-      platform.db.prepare(`INSERT INTO auth_mfa (user, totp_secret) VALUES (?, ?) ON CONFLICT(user) DO UPDATE SET totp_secret=excluded.totp_secret`).run(owner, secret);
+      upsertMfa(owner, { totp_secret: secret, totp_enabled: 0 });
       return sendJson(res, 200, { secret, uri: totpUri(owner, secret), code: totpGenerate(secret) });
     }
     if (p === '/api/security/totp/enable') {
-      const rec = platform.db.prepare('SELECT totp_secret FROM auth_mfa WHERE user = ?').get(owner);
+      const rec = platform.db.prepare('SELECT totp_secret FROM auth_mfa WHERE username = ?').get(owner);
       if (!rec || !totpVerify(rec.totp_secret, b.code)) return sendJson(res, 400, { error: 'TOTP 验证码错误' });
-      platform.db.prepare('UPDATE auth_mfa SET totp_enabled = 1 WHERE user = ?').run(owner);
+      platform.db.prepare('UPDATE auth_mfa SET totp_enabled = 1 WHERE username = ?').run(owner);
       return sendJson(res, 200, { ok: true });
     }
     if (p === '/api/security/passkey/challenge') {
@@ -559,10 +517,10 @@ async function handleApi(req, res, url) {
       const ch = await cache.get('webauthn:' + owner);
       const cred = webauthnVerifyRegistration({ challenge: ch, clientDataJSON: b.clientDataJSON, attestationObject: b.attestationObject, credentialId: b.credentialId });
       if (!cred) return sendJson(res, 400, { error: 'Passkey 注册验证失败' });
-      const rec = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE user = ?').get(owner);
+      const rec = platform.db.prepare('SELECT passkeys FROM auth_mfa WHERE username = ?').get(owner);
       const list = rec?.passkeys ? JSON.parse(rec.passkeys) : [];
       list.push(cred);
-      platform.db.prepare(`INSERT INTO auth_mfa (user, passkeys) VALUES (?, ?) ON CONFLICT(user) DO UPDATE SET passkeys=excluded.passkeys`).run(owner, JSON.stringify(list));
+      upsertMfa(owner, { passkeys: JSON.stringify(list) });
       return sendJson(res, 200, { ok: true, credentialId: cred.credentialId });
     }
     if (p === '/api/security/oauth/start') {
