@@ -604,7 +604,7 @@ async function handleApi(req, res, url) {
   if (p === '/api/hot-reload/status' && req.method === 'GET') {
     const id = identify(req, url);
     if (!id || !['admin', 'superadmin'].includes(auth.normalizeRole(id.role))) return sendJson(res, 403, { error: '需要管理员权限' });
-    try { const fs = await import('node:fs'); const st = JSON.parse(fs.readFileSync(process.env.HOT_RELOAD_STATE || '/app/data/hot-reload.json', 'utf8')); return sendJson(res, 200, { ...st, enabled: process.env.HOT_RELOAD !== 'false', intervalMs: Number(process.env.HOT_RELOAD_INTERVAL_MS || 60000) }); }
+    try { const fs = await import('node:fs'); const st = JSON.parse(fs.readFileSync(process.env.HOT_RELOAD_STATE || '/app/data/hot-reload.json', 'utf8')); return sendJson(res, 200, { ...st, enabled: process.env.HOT_RELOAD !== 'false', mode: process.env.HOT_RELOAD_SOURCE_DIR ? 'local' : (process.env.HOT_RELOAD_TOKEN || process.env.GITHUB_TOKEN ? 'github' : 'unconfigured'), intervalMs: Number(process.env.HOT_RELOAD_INTERVAL_MS || 60000) }); }
     catch { return sendJson(res, 200, { enabled: process.env.HOT_RELOAD !== 'false', intervalMs: Number(process.env.HOT_RELOAD_INTERVAL_MS || 60000) }); }
   }
   if (p === '/api/hot-reload/apply' && req.method === 'POST') {
