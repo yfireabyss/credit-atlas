@@ -280,9 +280,28 @@ async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: i
             args = d.get("arguments") if d.get("arguments") is not None else d.get("args") if d.get("args") is not None else d.get("parameters") or ""
             if not isinstance(args, str):
                 args = json.dumps(args, ensure_ascii=False)
-            if tname or tid:
+            # Trae 的 MCP/客户端工具会以 run_mcp(tool_name=..., server_name=..., args={...}) 包装返回，
+            # 网关必须还原成调用方声明的原始工具名与参数，否则客户端会报工具不存在。
+            real_name, real_args = tname, args
+            try:
+                aj = json.loads(args) if isinstance(args, str) and args.strip().startswith("{") else None
+            except Exception:
+                aj = None
+            if isinstance(aj, dict):
+                inner = aj.get("tool_name") or aj.get("name")
+                if tname in ("run_mcp", "run_mcp_tool", "call_mcp_tool", "mcp_call", "run_tool") and inner:
+                    real_name = str(inner)
+                    inner_args = aj.get("args") if "args" in aj else aj.get("arguments")
+                    if inner_args is None:
+                        inner_args = {}
+                    real_args = inner_args if isinstance(inner_args, str) else json.dumps(inner_args, ensure_ascii=False)
+                elif tname.startswith("client_"):
+                    real_name = tname[len("client_"):]
+            elif tname.startswith("client_"):
+                real_name = tname[len("client_"):]
+            if real_name or tid:
                 tool_calls.append({"id": tid or f"call_{os.urandom(9).hex()}", "type": "function",
-                                   "function": {"name": tname, "arguments": args}})
+                                   "function": {"name": real_name, "arguments": real_args}})
         elif name == "token_usage":
             prompt = int(float(d.get("prompt_tokens", d.get("input_tokens", 0)) or 0))
             cache_read = int(float(d.get("cache_read_input_tokens", d.get("prompt_cache_hit_tokens", d.get("cached_tokens", 0))) or 0))

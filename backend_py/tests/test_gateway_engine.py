@@ -97,3 +97,16 @@ def test_relay_provider_stream_prefetch_failure_falls_back(monkeypatch):
         await g1.acquire(); await s1.acquire()  # 若上一轮泄漏容量，此处会超时
         s1.release(); g1.release()
     asyncio.run(asyncio.wait_for(acquire_again(), timeout=1.0))
+
+
+def test_normalize_stream_chunk_adds_tool_call_index():
+    chunk = {"id": "c1", "choices": [{"index": 0, "delta": {"tool_calls": [
+        {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}},
+        {"id": "call_2", "type": "function", "function": {"name": "other", "arguments": "{}"}},
+    ]}, "finish_reason": None}]}
+    out = gateway._normalize_stream_chunk(chunk)
+    tcs = out["choices"][0]["delta"]["tool_calls"]
+    assert [t["index"] for t in tcs] == [0, 1]
+    # 已有 index 不覆盖
+    chunk2 = {"choices": [{"delta": {"tool_calls": [{"index": 3, "id": "x"}]}}]}
+    assert gateway._normalize_stream_chunk(chunk2)["choices"][0]["delta"]["tool_calls"][0]["index"] == 3

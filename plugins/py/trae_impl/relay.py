@@ -52,7 +52,7 @@ def stream_attempt(handle: dict, model_id: str, body: dict, timeout_ms: int):
         if msg.get("reasoning_content"):
             delta["reasoning_content"] = msg["reasoning_content"]
         if msg.get("tool_calls"):
-            delta["tool_calls"] = msg["tool_calls"]
+            delta["tool_calls"] = [{**tc, "index": i} for i, tc in enumerate(msg["tool_calls"])]
         yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": model_id,
                "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
         yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": model_id,

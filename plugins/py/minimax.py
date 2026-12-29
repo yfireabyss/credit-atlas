@@ -161,23 +161,80 @@ def _system_of(body: dict) -> list[dict]:
     return parts
 
 
-def _messages_of(body: dict) -> list[dict]:
+def _content_blocks(content: Any) -> list[dict]:
+    """OpenAI content（字符串/分块数组）→ Anthropic content blocks。"""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    if not isinstance(content, list):
+        return []
     out: list[dict] = []
+    for b in content:
+        if not isinstance(b, dict):
+            continue
+        btype = str(b.get("type") or "")
+        if btype == "image_url":
+            url = ((b.get("image_url") or {}).get("url") if isinstance(b.get("image_url"), dict) else b.get("image_url")) or ""
+            if isinstance(url, str) and url.startswith("data:") and ";base64," in url:
+                meta, data = url[5:].split(";base64,", 1)
+                out.append({"type": "image", "source": {"type": "base64", "media_type": meta or "image/png", "data": data}})
+            elif isinstance(url, str) and url:
+                out.append({"type": "image", "source": {"type": "url", "url": url}})
+        elif btype in ("text", "image"):
+            out.append(b)
+        elif b.get("text"):
+            out.append({"type": "text", "text": str(b["text"])})
+    return out
+
+
+def _messages_of(body: dict) -> list[dict]:
+    """OpenAI messages → Anthropic messages：保留 assistant tool_use 与 tool_result 结果回传。"""
+    out: list[dict] = []
+
+    def push(role: str, blocks: list[dict]) -> None:
+        if not blocks:
+            return
+        if out and out[-1].get("role") == role:
+            out[-1]["content"] = list(out[-1].get("content") or []) + blocks
+        else:
+            out.append({"role": role, "content": blocks})
+
     for m in body.get("messages") or []:
         if not isinstance(m, dict):
             continue
         role = str(m.get("role") or "").lower()
-        if role in ("system", "developer") or role not in ("user", "assistant"):
+        if role in ("system", "developer"):
             continue
         content = m.get("content")
-        if isinstance(content, str):
-            blocks = [{"type": "text", "text": content}] if content else []
-        elif isinstance(content, list):
-            blocks = [b for b in content if isinstance(b, dict)]
+        if role == "assistant":
+            blocks = _content_blocks(content)
+            for call in m.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(fn.get("name") or call.get("name") or "").strip()
+                if not name:
+                    continue
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        inp = json.loads(raw_args) if raw_args.strip() else {}
+                    except Exception:
+                        inp = {"_raw_arguments": raw_args}
+                elif isinstance(raw_args, dict):
+                    inp = raw_args
+                else:
+                    inp = {}
+                if not isinstance(inp, dict):
+                    inp = {"value": inp}
+                blocks.append({"type": "tool_use", "id": str(call.get("id") or ("call_" + os.urandom(6).hex())),
+                               "name": name, "input": inp})
+            push("assistant", blocks)
+        elif role in ("tool", "function"):
+            tid = str(m.get("tool_call_id") or m.get("call_id") or m.get("id") or "")
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False) if content is not None else ""
+            push("user", [{"type": "tool_result", "tool_use_id": tid, "content": text}])
         else:
-            blocks = []
-        if blocks:
-            out.append({"role": role, "content": blocks})
+            push("user", _content_blocks(content))
     return out
 
 
@@ -588,7 +645,7 @@ def on_load(ctx):
             if msg.get("reasoning_content"):
                 delta["reasoning_content"] = msg["reasoning_content"]
             if msg.get("tool_calls"):
-                delta["tool_calls"] = msg["tool_calls"]
+                delta["tool_calls"] = [{**tc, "index": i} for i, tc in enumerate(msg["tool_calls"])]
             yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": obj["model"],
                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
             yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": obj["model"],

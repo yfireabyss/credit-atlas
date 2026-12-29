@@ -374,6 +374,26 @@ def _get_slots(acc_id: str) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
     return slot, _GLOBAL_SLOT
 
 
+def _normalize_stream_chunk(chunk: Any) -> Any:
+    """流式 chunk 归一：OpenAI SSE 要求 delta.tool_calls 每项带 index，插件漏写时按顺序补齐。"""
+    if not isinstance(chunk, dict):
+        return chunk
+    choices = chunk.get("choices")
+    if isinstance(choices, list):
+        for ch in choices:
+            if not isinstance(ch, dict):
+                continue
+            delta = ch.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            tcs = delta.get("tool_calls")
+            if isinstance(tcs, list):
+                for i, tc in enumerate(tcs):
+                    if isinstance(tc, dict) and tc.get("index") is None:
+                        tc["index"] = i
+    return chunk
+
+
 async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float, hook: dict) -> Any:
     """通用转发引擎：供应商插件只提供协议级单账号 attempt 钩子，核心负责并发/轮换/流式/冷却/日志。"""
     platform_id = str(entry.get("platform") or "").lower()
@@ -440,6 +460,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     try:
                         if (_first.get("choices") or [{}])[0].get("finish_reason"):
                             saw_finish = True
+                        _first = _normalize_stream_chunk(_first)
                         yield f"data: {json.dumps(_first, ensure_ascii=False)}\n\n"
                         it = _agen.__aiter__()
                         while True:
@@ -454,6 +475,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                                 continue
                             if (chunk.get("choices") or [{}])[0].get("finish_reason"):
                                 saw_finish = True
+                            chunk = _normalize_stream_chunk(chunk)
                             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
                         if not saw_finish:
                             tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
