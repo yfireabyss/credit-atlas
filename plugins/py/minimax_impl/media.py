@@ -808,6 +808,20 @@ async def models_list(token: str, *, style: str = "openai", limit: int | None = 
             "raw": data}
 
 
+async def model_get(token: str, model_id: str, *, style: str = "openai", site: str = "cn") -> dict:
+    """GET /v1/models/{model_id}（或 /anthropic/v1/models/{model_id}）—— 单个模型信息。"""
+    mid = str(model_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "缺少 model_id"}
+    st = str(style or "openai").lower()
+    base = "/anthropic/v1/models" if st == "anthropic" else "/v1/models"
+    code, data, _ = await _request(token, "GET", f"{base}/{mid}", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -883,6 +897,9 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
         return await responses_create(token, b, site)
     if act == "responses-input-tokens":
         return await responses_input_tokens(token, b, site)
+    if act == "model-get":
+        return await model_get(token, str(b.get("modelId") or b.get("model_id") or ""),
+                               style=str(b.get("style") or "openai"), site=site)
     if act == "models-list":
         return await models_list(token, style=str(b.get("style") or "openai"),
                                  limit=int(b.get("limit") or 0) or None,

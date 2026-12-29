@@ -532,3 +532,11 @@ def test_models_list_openai_and_anthropic(monkeypatch):
     assert out2["ok"] and cap2["url"].endswith("/anthropic/v1/models")
     assert cap2["params"] == {"limit": 5}
     assert asyncio.run(m.dispatch("models-list", "sk", {}))["ok"]
+
+
+def test_model_get(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"id": "MiniMax-M4"})
+    out = asyncio.run(m.model_get("sk", "MiniMax-M4"))
+    assert out["ok"] and cap["url"].endswith("/v1/models/MiniMax-M4")
+    assert asyncio.run(m.model_get("sk", ""))["ok"] is False
