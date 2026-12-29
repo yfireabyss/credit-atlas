@@ -272,4 +272,4 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 - 路由冲突（两个插件注册同一 `METHOD /path`）会把后加载插件判为失败并隔离；provider 钩子冲突同理。
 - 前端「插件管理」页新增「启动失败 / 已隔离插件」区域，展示阶段、错误信息与堆栈详情。
 
-Trae 供应商实现同样已迁入 `plugins/py/trae.py` + `plugins/py/trae_impl/`（direct/login/checkin/probe/rates/relay），核心不再包含 Trae 平台协议代码。
+Trae / MiniMax / DeepSeek web 供应商实现同样全部插件化：`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`（均注册 `prepare_account/stream_attempt/complete_attempt` 进入核心 `_relay_provider` 通用转发引擎），核心不再包含任何平台的协议调用代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
