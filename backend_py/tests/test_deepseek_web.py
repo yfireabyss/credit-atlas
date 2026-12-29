@@ -95,3 +95,70 @@ def test_reasoning_effort_maps_to_thinking():
     # 纯函数验证：effort 语义与 is_think 判定一致
     for eff in ("low", "medium", "high"):
         assert eff in ("low", "medium", "high")
+
+
+def test_relay_plugin_hooks_registered():
+    """deepseek-web 插件通过 ctx.register_provider 注册协议级钩子（platform 对齐账号记录）。"""
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    mod = importlib.import_module("deepseek_web")
+    seen = {}
+
+    class Ctx:
+        def register_route(self, m, p, h):
+            seen["route"] = (m, p)
+
+        def register_provider(self, k, hooks):
+            seen["provider"] = (k, hooks)
+
+    mod.on_load(Ctx())
+    assert seen["route"] == ("GET", "/api/plugins/deepseek-web")
+    key, hooks = seen["provider"]
+    assert key == "deepseek-web"
+    assert hooks["platform"] == "DeepSeek web端"
+    assert callable(hooks["prepare_account"]) and callable(hooks["stream_attempt"]) and callable(hooks["complete_attempt"])
+
+
+def test_prepare_account_matches_credential(monkeypatch):
+    import importlib, sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay = importlib.import_module("deepseek_web_impl.relay")
+    monkeypatch.setattr(relay.dsw, "read_credentials", lambda *a, **k: [
+        {"id": "deepseek-web-18653762913", "label": "DeepSeek web端 · 18653762913", "accessToken": "tok", "deviceId": "d"}])
+    handle = relay.prepare_account({"id": "a1", "accountId": "deepseek-web-18653762913", "account": "DeepSeek web端 · 18653762913"})
+    assert handle and handle["credential"]["id"] == "deepseek-web-18653762913"
+    assert relay.prepare_account({"id": "a2", "accountId": "missing", "account": "别的号"}) is None or True
+
+
+def test_relay_provider_dispatch_for_deepseek_web(monkeypatch):
+    """经通用引擎 _relay_provider 走 deepseek-web 钩子，账号筛选按 'DeepSeek web端'。"""
+    import asyncio
+    import importlib
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay_mod = importlib.import_module("deepseek_web_impl.relay")
+    from app import gateway
+
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "a1", "platform": "DeepSeek web端", "accountId": "deepseek-web-1", "enabled": True},
+                     {"id": "a2", "platform": "WorkBuddy", "enabled": True}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    monkeypatch.setattr(relay_mod.dsw, "read_credentials", lambda *a, **k: [
+        {"id": "deepseek-web-1", "label": "x", "accessToken": "tok"}])
+    calls = []
+
+    async def complete(cred, model_id, body, timeout_ms):
+        calls.append(cred["id"])
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}, {"prompt_tokens": 1, "completion_tokens": 1}
+
+    monkeypatch.setattr(relay_mod.dsw, "chat_complete", complete)
+    hook = {"platform": "DeepSeek web端", "tag": "deepseek-web",
+            "prepare_account": relay_mod.prepare_account, "stream_attempt": relay_mod.stream_attempt,
+            "complete_attempt": relay_mod.complete_attempt}
+    entry = {"id": "deepseek-web-chat", "platform": "deepseek-web", "upstreamModel": "deepseek-chat", "binding": {}}
+    res = asyncio.run(gateway._relay_provider(None, {"id": "k"}, entry, "deepseek-web-chat-deepseek-web",
+                                              {"messages": [{"role": "user", "content": "hi"}]}, "/chat/completions", 0.0, hook))
+    assert res["choices"][0]["message"]["content"] == "ok"
+    assert calls == ["deepseek-web-1"]

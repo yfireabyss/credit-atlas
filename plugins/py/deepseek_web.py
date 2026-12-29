@@ -2,9 +2,16 @@
 
 - 供应商声明（capabilities 含 provider）：出现在 /api/platform/providers 的平台下拉里；
 - 状态路由 GET /api/plugins/deepseek-web：插件清单测试要求；
-- 凭据：backend_py/app/deepseek_web_direct.py 读写 data/credentials/deepseek-web.json；
-- 网关直连由 backend_py/app/gateway.py 的 _relay_deepseek_web 承担（按平台名 deepseek-web）。
+- 凭据：data/credentials/deepseek-web.json（读写由 backend_py/app/deepseek_web_direct.py 提供）；
+- 转发：向核心 provider_hub 注册 prepare_account / stream_attempt / complete_attempt 钩子，
+  由 gateway._relay_provider 通用引擎负责账号轮换、并发槽位、冷却与日志。
 """
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 
 def _get(ctx, key, default=None):
@@ -16,14 +23,11 @@ def _get(ctx, key, default=None):
 def on_load(ctx):
     register_route = _get(ctx, "register_route")
 
+    from deepseek_web_impl import relay as relay_mod
+
     def handler(request):
-        creds = []
         try:
-            try:
-                from app import deepseek_web_direct as dsw          # 容器内：/app/app
-            except ImportError:
-                from backend_py.app import deepseek_web_direct as dsw  # 本机仓库布局
-            creds = dsw.read_credentials()
+            creds = relay_mod.dsw.read_credentials()
         except Exception:
             creds = []
         return {
@@ -36,6 +40,24 @@ def on_load(ctx):
 
     if callable(register_route):
         register_route("GET", "/api/plugins/deepseek-web", handler)
+
+    try:
+        hooks = {
+            # 账号记录里的 platform 字段是「DeepSeek web端」，核心按它筛选账号
+            "platform": "DeepSeek web端",
+            "tag": "deepseek-web",
+            "prepare_account": relay_mod.prepare_account,
+            "stream_attempt": relay_mod.stream_attempt,
+            "complete_attempt": relay_mod.complete_attempt,
+        }
+        reg = _get(ctx, "register_provider")
+        hub = _get(ctx, "provider_hub")
+        if callable(reg):
+            reg("deepseek-web", hooks)
+        elif hub is not None and hasattr(hub, "register"):
+            hub.register("deepseek-web", hooks)
+    except Exception:
+        pass
     return handler
 
 

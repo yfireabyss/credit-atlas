@@ -234,8 +234,6 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
             return await _relay_provider(request, vkey, entry, model, body, path, started, provider)
         if provider and provider.get("relay") and body.get("messages") is not None:
             return await provider["relay"](request, vkey, entry, model, body, path, started)
-        if platform == "deepseek-web" and body.get("messages") is not None:
-            return await _relay_deepseek_web(request, vkey, entry, model, body, path, started)
         upstream = entry.get("upstream") or {}
         base_url = upstream.get("baseUrl") or "http://127.0.0.1:3100/v1"
         api_key = upstream.get("apiKey") or ""
@@ -609,125 +607,6 @@ def _load_catalog() -> dict:
             out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup,
                                    "binding": b, "alias": True, "tag": tag}
     return out
-
-
-async def _relay_deepseek_web(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
-    """DeepSeek web 端直连（2026 协议）：账号池轮换 → 建会话 → PoW → SSE。"""
-    from . import deepseek_web_direct as dsw
-
-    def _is_dsw(platform: str) -> bool:
-        p = str(platform or "").strip().lower()
-        return p in ("deepseek-web", "deepseek web端", "deepseek_web", "deepseekweb")
-
-    data = get_platform()
-    accounts = [a for a in data.get("accounts", []) if _is_dsw(a.get("platform"))
-                and a.get("enabled", True) and a.get("status") != "disabled"]
-    accounts = _order_accounts(accounts)
-    timeout_ms = _stream_timeout_ms()
-    model_id = entry.get("upstreamModel") or entry.get("id") or model
-    creds = {c["id"]: c for c in dsw.read_credentials(settings.cred_dir)}
-    labels = {c["label"]: c for c in dsw.read_credentials(settings.cred_dir)}
-    last_err = "没有可用的 DeepSeek web端 账号"
-    streaming = bool(body.get("stream"))
-    for acc in accounts:
-        cred = creds.get(str(acc.get("accountId") or acc.get("id") or "")) \
-            or labels.get(str(acc.get("account") or "")) \
-            or labels.get(str(acc.get("account") or "").replace("DeepSeek web端 · ", "")) \
-            or (list(creds.values())[0] if len(creds) == 1 else None)
-        if not cred:
-            continue
-        try:
-            # 带 tools 的流式请求：网页端工具调用是提示词工程 + 整段解析，无法边流边解析 → 先非流式聚合，再转 SSE 输出
-            if streaming and isinstance(body.get("tools"), list) and body.get("tools"):
-                result, usage = await dsw.chat_complete(cred, model_id, body, timeout_ms)
-                msg = (result.get("choices") or [{}])[0].get("message") or {}
-                cid = result.get("id") or "chatcmpl"
-                now = int(time.time())
-
-                async def sse_gen():
-                    yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
-                    if msg.get("reasoning_content"):
-                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'reasoning_content': msg['reasoning_content']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
-                    if msg.get("content"):
-                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'content': msg['content']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
-                    if msg.get("tool_calls"):
-                        for i, tc in enumerate(msg["tool_calls"]):
-                            tc.setdefault("index", i)
-                        yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {'tool_calls': msg['tool_calls']}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n"
-                    finish = (result.get("choices") or [{}])[0].get("finish_reason") or ("tool_calls" if msg.get("tool_calls") else "stop")
-                    yield f"data: {json.dumps({'id': cid, 'object': 'chat.completion.chunk', 'created': now, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}], 'usage': result.get('usage')}, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    log_request(vkey.get("id"), "deepseek-web", model, 200, int((time.monotonic()-started)*1000),
-                                usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path,
-                                owner=vkey.get("owner"))
-                return StreamingResponse(sse_gen(), media_type="text/event-stream",
-                                         headers={"cache-control": "no-cache, no-transform",
-                                                  "connection": "keep-alive", "x-accel-buffering": "no"})
-            if streaming:
-                agen = dsw.chat_direct(cred, model_id, body, timeout_ms)
-                first = None
-                try:
-                    async for c in agen:
-                        if c:
-                            first = c
-                            break
-                    if first is None:
-                        raise RuntimeError("DeepSeek web端 流为空")
-                except Exception:
-                    try:
-                        await agen.aclose()
-                    except Exception:
-                        pass
-                    raise
-                async def gen():
-                    saw_finish = False
-                    cid = first.get("id") or "chatcmpl"
-                    try:
-                        if (first.get("choices") or [{}])[0].get("finish_reason"):
-                            saw_finish = True
-                        yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
-                        async for chunk in agen:
-                            if not chunk:
-                                continue
-                            if (chunk.get("choices") or [{}])[0].get("finish_reason"):
-                                saw_finish = True
-                            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                    except Exception:
-                        pass
-                    if not saw_finish:
-                        tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()),
-                                "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-                        yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    try:
-                        await agen.aclose()
-                    except Exception:
-                        pass
-                    log_request(vkey.get("id"), "deepseek-web", model, 200, int((time.monotonic()-started)*1000),
-                                owner=vkey.get("owner"), path=path)
-                return StreamingResponse(gen(), media_type="text/event-stream",
-                                         headers={"cache-control": "no-cache, no-transform",
-                                                  "connection": "keep-alive", "x-accel-buffering": "no"})
-            result, usage = await dsw.chat_complete(cred, model_id, body, timeout_ms)
-            log_request(vkey.get("id"), "deepseek-web", model, 200, int((time.monotonic()-started)*1000),
-                        usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path,
-                        owner=vkey.get("owner"))
-            return result
-        except Exception as e:
-            msg = str(e)
-            last_err = msg[:300]
-            kind = getattr(e, "kind", "other")
-            # 鉴权失效 / 风控：冷却该账号，继续下一个
-            _mark_cooldown(acc.get("id") or acc.get("accountId"),
-                           _cooldown_for(msg, 300 if kind == "auth" else 600, 60))
-            try:
-                _freeze_account_model(acc, model_id, "auth_failed" if kind == "auth" else ("rate_limit" if kind == "risk" else "unavailable"),
-                                      msg, _parse_reset_simple(msg))
-            except Exception:
-                pass
-            continue
-    log_request(vkey.get("id"), "deepseek-web", model, 502, int((time.monotonic()-started)*1000), path, error=last_err, owner=vkey.get("owner"))
-    raise RelayError(*_public_upstream_error(last_err))
 
 
 def _parse_reset_simple(msg: str) -> int | None:
