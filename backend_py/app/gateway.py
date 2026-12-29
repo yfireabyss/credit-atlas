@@ -143,6 +143,10 @@ def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
         return 403, "该模型当前账号套餐不可用，请更换模型后重试", "model_plan_required"
     if gate in (4023, 4001):
         return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
+    lower = msg.lower()
+    if ("402" in msg or "insufficient_balance" in lower or "insufficient balance" in lower
+            or "1008" in msg or "额度不足" in msg or "余额不足" in msg):
+        return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
     if "429" in msg or "频率" in msg or "限流" in msg:
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
     if "401" in msg or "403" in msg or "invalid" in msg:

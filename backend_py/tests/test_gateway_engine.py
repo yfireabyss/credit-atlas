@@ -222,3 +222,8 @@ def test_load_catalog_respects_binding_enabled(monkeypatch):
     assert "m1" in cat and cat["m1"]["platform"] == "workbuddy"
     assert "m1-trae" not in cat
     assert "m2" not in cat and "m2-trae" not in cat
+
+
+def test_public_error_maps_minimax_insufficient_balance():
+    st, msg, code = gateway._public_upstream_error('MiniMax HTTP 402 · {"type":"insufficient_balance_error"}')
+    assert st == 402 and code == "insufficient_balance" and "额度不足" in msg
