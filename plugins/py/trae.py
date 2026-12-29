@@ -46,7 +46,8 @@ def _admin_guard(auth, request):
 def on_load(ctx):
     import importlib
     from trae_impl import (relay as relay_mod, login as login_mod, checkin as checkin_mod,
-                           probe as probe_mod, rates as rates_mod, collect as collect_mod)
+                           probe as probe_mod, rates as rates_mod, collect as collect_mod,
+                           refresh as refresh_mod)
     # 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，直接 import 会拿到旧代码；
     # 这里按依赖顺序强制 reload（同 minimax.py 的做法），保证热重载真的作用到 trae_impl/*。
     import trae_impl.direct as _direct
@@ -57,6 +58,7 @@ def on_load(ctx):
     probe_mod = importlib.reload(probe_mod)
     rates_mod = importlib.reload(rates_mod)
     collect_mod = importlib.reload(collect_mod)
+    refresh_mod = importlib.reload(refresh_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     try:
@@ -124,6 +126,7 @@ def on_load(ctx):
         "save_credential": login_mod.save_credential,
         "checkin": checkin_mod.checkin_trae,
         "probe": probe_mod.probe_trae,
+        "refresh": refresh_mod.refresh_trae,
         "fetch_rates": rates_mod.fetch_trae_rates,
         "collect_usage": collect_mod.collect_usage,
         "collect_balances": collect_mod.collect_balances,

@@ -47,10 +47,13 @@ def _admin_guard(auth, request):
 
 
 def on_load(ctx):
+    import importlib
     from workbuddy_impl import (relay as relay_mod, login as login_mod, credential as credential_mod,
                                 checkin as checkin_mod, probe as probe_mod, rates as rates_mod,
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
-                                direct_test)
+                                refresh as refresh_mod, direct_test)
+    # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期模块（同 trae/minimax 做法）
+    refresh_mod = importlib.reload(refresh_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     ps = None
@@ -165,6 +168,7 @@ def on_load(ctx):
         "save_credential": credential_mod.save_manual_credential,
         "checkin": checkin_mod.checkin_workbuddy,
         "probe": probe_mod.probe_workbuddy,
+        "refresh": refresh_mod.refresh_workbuddy,
         "fetch_rates": rates_mod.fetch_workbuddy_rates,
         "collect_usage": collect_mod.collect_usage,
         "collect_balances": collect_mod.collect_balances,

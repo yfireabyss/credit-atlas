@@ -67,3 +67,80 @@ def test_refresh_settings_defaults_enabled():
     s = api._refresh_settings()
     assert s["enabled"] is True and s["aheadMs"] == 604800000
     assert s["intervalMs"] >= 1000
+
+
+def test_trae_refresh_marks_revoked_and_syncs(monkeypatch, tmp_path):
+    import asyncio, json
+    import importlib
+    from app import api, provider_hub
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+
+    from trae_impl import refresh as trae_refresh
+
+    cred_file = tmp_path / ".trae-auth.cn.json"
+    cred_file.write_text(json.dumps({"credentials": [
+        {"accessToken": "old", "refreshToken": "rt-old", "userId": "u1", "accountName": "用户A",
+         "host": "https://api.trae.cn", "expiresAtMs": 1},
+    ]}, ensure_ascii=False), encoding="utf-8")
+
+    class _S:
+        cred_dir = str(tmp_path)
+
+    monkeypatch.setattr(trae_refresh.core("config"), "settings", _S())
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"Result": {"Token": "new-tok", "RefreshToken": "rt-new", "TokenExpireAt": 9999999999999}}
+
+    class _Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, *a, **k): return _Resp()
+
+    monkeypatch.setattr(trae_refresh.httpx, "AsyncClient", lambda *a, **k: _Client())
+    monkeypatch.setattr(trae_refresh, "_sync_platform_accounts", lambda *a, **k: None)
+    rows = asyncio.run(trae_refresh.refresh_trae(force=True))
+    assert rows and rows[0]["ok"] is True and rows[0]["rotated"] is True
+    saved = json.loads(cred_file.read_text(encoding="utf-8"))
+    assert saved["credentials"][0]["accessToken"] == "new-tok"
+    assert saved["credentials"][0]["refreshToken"] == "rt-new"
+
+
+def test_workbuddy_refresh_success(monkeypatch, tmp_path):
+    import asyncio, json
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    from workbuddy_impl import refresh as wb_refresh
+
+    d = tmp_path / "workbuddy-vault" / "cn"
+    d.mkdir(parents=True)
+    f = d / "u1.json"
+    f.write_text(json.dumps({"accountId": "u1", "account": {"uid": "u1", "nickname": "测试号"},
+                             "auth": {"accessToken": "old", "refreshToken": "rt", "expiresAt": 1,
+                                      "domain": "www.codebuddy.cn"}}, ensure_ascii=False), encoding="utf-8")
+
+    class _S:
+        cred_dir = str(tmp_path)
+
+    monkeypatch.setattr(wb_refresh.core("config"), "settings", _S())
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"code": 0, "data": {"accessToken": "new", "refreshToken": "rt2", "expiresIn": 3600}}
+
+    class _Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, *a, **k): return _Resp()
+
+    monkeypatch.setattr(wb_refresh.httpx, "AsyncClient", lambda *a, **k: _Client())
+    monkeypatch.setattr(wb_refresh, "_sync_platform_accounts", lambda *a, **k: None)
+    rows = asyncio.run(wb_refresh.refresh_workbuddy(force=True))
+    assert rows and rows[0]["ok"] is True
+    saved = json.loads(f.read_text(encoding="utf-8"))
+    assert saved["auth"]["accessToken"] == "new" and saved["auth"]["refreshToken"] == "rt2"

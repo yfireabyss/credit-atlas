@@ -1,0 +1,145 @@
+"""Trae 凭据续期（refresh_token 轮换：刷新成功后新值必须立刻写回）。
+
+端点：``POST {host}/cloudide/api/v3/trae/oauth/ExchangeToken``
+请求体：{ClientID, ClientSecret: '-', RefreshToken, UserID}
+成功返回：Result.Token / Result.RefreshToken / Result.TokenExpireAt（毫秒）
+失败判定：401/403 或文案含 invalid_grant / revoked / expired → 标记 refreshRevoked。
+
+⚠️ 同一账号可能有多条凭据，按 accountName 去重只刷新一次，再回填全部同账号条目。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import httpx
+
+from ._core import core
+
+TRAE_CLIENT_ID = "ono9krqynydwx5"
+EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
+DEFAULT_AHEAD_MS = 30 * 60 * 1000
+
+
+def _cred_file() -> str:
+    settings = core("config").settings
+    return os.path.join(settings.cred_dir, ".trae-auth.cn.json")
+
+
+def _atomic_write(path: str, doc: dict) -> None:
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _is_revoked(status: int, message: str) -> bool:
+    msg = str(message or "").lower()
+    return status in (401, 403) or any(k in msg for k in ("invalid_grant", "revoked", "expired"))
+
+
+async def refresh_trae(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+    path = _cred_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            pool = json.load(f)
+    except Exception:
+        return []
+    creds = [c for c in (pool.get("credentials") or []) if isinstance(c, dict)]
+    now = int(time.time() * 1000)
+    ahead = int(ahead_ms if ahead_ms is not None else DEFAULT_AHEAD_MS)
+    results: list[dict] = []
+    dirty = False
+
+    # 按账号归并，只刷新一次
+    picked: dict[str, dict] = {}
+    for c in creds:
+        if not c.get("refreshToken"):
+            continue
+        exp = int(c.get("expiresAtMs") or 0)
+        if not force and exp and exp - now > ahead:
+            continue
+        if c.get("refreshRevoked") is True and not force:
+            continue
+        name = str(c.get("accountName") or c.get("userId") or "")
+        if name and name not in picked:
+            picked[name] = c
+
+    for name, c in picked.items():
+        host = str(c.get("host") or "https://api.trae.cn").rstrip("/")
+        body = {"ClientID": TRAE_CLIENT_ID, "ClientSecret": "-",
+                "RefreshToken": str(c.get("refreshToken") or ""), "UserID": str(c.get("userId") or "")}
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(f"{host}{EXCHANGE_PATH}", json=body)
+            try:
+                doc = resp.json()
+            except Exception:
+                doc = {}
+        except Exception as exc:
+            results.append({"platform": "Trae", "account": name, "ok": False,
+                            "error": f"续期请求失败：{str(exc)[:120]}"})
+            continue
+
+        result = (doc.get("Result") or doc.get("data") or {}) if isinstance(doc, dict) else {}
+        token = str(result.get("Token") or result.get("AccessToken") or "")
+        if resp.status_code != 200 or not token:
+            err = ((doc.get("ResponseMetadata") or {}).get("Error") or {}) if isinstance(doc, dict) else {}
+            msg = str(err.get("Message") or (doc.get("message") if isinstance(doc, dict) else "") or f"HTTP {resp.status_code}")
+            revoked = _is_revoked(resp.status_code, msg)
+            if revoked:
+                for x in creds:
+                    if str(x.get("accountName") or "") == name:
+                        x["refreshRevoked"] = True
+                        x["refreshRevokedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                dirty = True
+            results.append({"platform": "Trae", "account": name, "ok": False, "status": resp.status_code,
+                            "code": err.get("Code") if isinstance(err, dict) else None,
+                            "error": ("refresh token 已失效，请重新授权" if revoked
+                                      else f"刷新失败 HTTP {resp.status_code} · {msg[:160]}")})
+            continue
+
+        new_exp = int(result.get("TokenExpireAt") or result.get("ExpireAt") or 0) or (now + 86400000)
+        new_refresh = str(result.get("RefreshToken") or c.get("refreshToken") or "")
+        synced = 0
+        for x in creds:
+            if str(x.get("accountName") or "") != name:
+                continue
+            x["accessToken"] = token
+            x["refreshToken"] = new_refresh
+            x["expiresAtMs"] = new_exp
+            x.pop("refreshRevoked", None)
+            x.pop("refreshRevokedAt", None)
+            synced += 1
+        dirty = True
+        results.append({"platform": "Trae", "account": name, "ok": True,
+                        "synced": synced, "expiresAtMs": new_exp,
+                        "rotated": bool(result.get("RefreshToken"))})
+        _sync_platform_accounts(name, token, new_exp)
+
+    if dirty:
+        _atomic_write(path, pool)
+    return results
+
+
+def _sync_platform_accounts(name: str, token: str, expires_at_ms: int) -> None:
+    """把新凭据的到期时间与状态同步回 platform.json 的账号行（有效 → active，吊销标记移除）。"""
+    try:
+        ps = core("platform_state")
+        data = ps.get_platform()
+        changed = False
+        for a in data.get("accounts") or []:
+            if str(a.get("platform") or "").lower() != "trae":
+                continue
+            if str(a.get("account") or "") != name:
+                continue
+            a["expiresAtMs"] = expires_at_ms
+            a.pop("refreshRevoked", None)
+            a["healthy"] = True
+            a["status"] = "active"
+            changed = True
+        if changed:
+            ps.save_platform(data)
+    except Exception:
+        pass

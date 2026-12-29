@@ -1,0 +1,139 @@
+"""WorkBuddy 凭据续期（vault 文档里的 auth 段刷新后原子写回）。
+
+端点：``POST {base}/v2/plugin/auth/token/refresh``，头 ``X-Refresh-Token``。
+base：domain 含 .workbuddy.ai → https://www.workbuddy.ai，否则 https://www.codebuddy.cn。
+成功：data.accessToken 写回 auth.accessToken，refreshToken/expiresIn 同步；expiresAt 是**秒**。
+失败：文案含 revoked / invalid_grant 或 code=12153 → 标记 auth.refreshRevoked。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import httpx
+
+from ._core import core
+
+DEFAULT_AHEAD_MS = 7 * 86400 * 1000
+
+
+def _vault_dir(cred_dir: str) -> str:
+    return os.path.join(cred_dir, "workbuddy-vault", "cn")
+
+
+def _atomic_write(path: str, doc: dict) -> None:
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _base_of(domain: str) -> str:
+    return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
+
+
+async def refresh_workbuddy(force: bool = False, ahead_ms: int | None = None) -> list[dict]:
+    settings = core("config").settings
+    directory = _vault_dir(getattr(settings, "cred_dir", "") or "")
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return []
+    now = int(time.time() * 1000)
+    ahead = int(ahead_ms if ahead_ms is not None else DEFAULT_AHEAD_MS)
+    results: list[dict] = []
+
+    for fname in names:
+        path = os.path.join(directory, fname)
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except Exception:
+            continue
+        au = doc.get("auth") if isinstance(doc, dict) else None
+        if not isinstance(au, dict) or not au.get("refreshToken"):
+            continue
+        nickname = str((doc.get("account") or {}).get("nickname") or doc.get("accountId") or fname)
+        exp_ms = int(au.get("expiresAt") or 0) * 1000
+        if not force and exp_ms and exp_ms - now > ahead:
+            continue
+        if au.get("refreshRevoked") is True and not force:
+            continue
+
+        base = _base_of(au.get("domain") or "")
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+            "X-Requested-With": "XMLHttpRequest",
+            "Origin": base,
+            "Referer": f"{base}/",
+            "User-Agent": "WorkBuddy",
+            "X-Refresh-Token": str(au.get("refreshToken") or ""),
+            "X-Auth-Refresh-Source": "workbuddy",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(f"{base}/v2/plugin/auth/token/refresh", headers=headers)
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+        except Exception as exc:
+            results.append({"platform": "WorkBuddy", "account": nickname, "ok": False,
+                            "error": f"续期请求失败：{str(exc)[:120]}"})
+            continue
+
+        code = body.get("code") if isinstance(body, dict) else None
+        data = (body.get("data") or {}) if isinstance(body, dict) else {}
+        if resp.status_code != 200 or not isinstance(body, dict) or code != 0 or not data.get("accessToken"):
+            msg = str((body.get("msg") if isinstance(body, dict) else "") or f"HTTP {resp.status_code}")
+            revoked = bool(code == 12153 or any(k in msg.lower() for k in ("revoked", "invalid_grant")))
+            if revoked:
+                au["refreshRevoked"] = True
+                au["refreshRevokedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                _atomic_write(path, doc)
+            results.append({"platform": "WorkBuddy", "account": nickname, "ok": False,
+                            "status": resp.status_code, "code": code,
+                            "error": ("refresh token 已失效（revoked），请点「重新授权」重新登录" if revoked
+                                      else f"刷新失败 HTTP {resp.status_code} code={code} · {msg[:160]}")})
+            continue
+
+        au["accessToken"] = str(data.get("accessToken"))
+        if data.get("refreshToken"):
+            au["refreshToken"] = str(data["refreshToken"])
+        if isinstance(data.get("expiresIn"), (int, float)) and data["expiresIn"]:
+            au["expiresAt"] = int((now + int(data["expiresIn"]) * 1000) / 1000)
+        if data.get("domain"):
+            au["domain"] = data["domain"]
+        au.pop("refreshRevoked", None)
+        au.pop("refreshRevokedAt", None)
+        doc["refreshedAtMs"] = now
+        _atomic_write(path, doc)
+        results.append({"platform": "WorkBuddy", "account": nickname, "ok": True,
+                        "expiresAt": au.get("expiresAt")})
+        _sync_platform_accounts(doc, nickname, int(au.get("expiresAt") or 0) * 1000)
+
+    return results
+
+
+def _sync_platform_accounts(doc: dict, nickname: str, expires_at_ms: int) -> None:
+    try:
+        ps = core("platform_state")
+        data = ps.get_platform()
+        changed = False
+        uid = str((doc.get("account") or {}).get("uid") or "")
+        for a in data.get("accounts") or []:
+            if str(a.get("platform") or "").lower() != "workbuddy":
+                continue
+            if str(a.get("account") or "") != nickname and (not uid or str(a.get("accountId") or "") != uid):
+                continue
+            if expires_at_ms:
+                a["expiresAtMs"] = expires_at_ms
+            a.pop("refreshRevoked", None)
+            a["healthy"] = True
+            a["status"] = "active"
+            changed = True
+        if changed:
+            ps.save_platform(data)
+    except Exception:
+        pass
