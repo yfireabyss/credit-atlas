@@ -964,6 +964,46 @@ async def api_platform_provider_delete(provider_id: str, request: Request):
     return {"ok": True, "id": target["id"]}
 
 
+def _load_phone_map() -> dict:
+    """账号 → 手机号映射：data/phone-map.json（平台 key 小写，账号 ID/账号名 → 手机号）。"""
+    try:
+        with open(os.path.join(settings.data_dir, "phone-map.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def _account_phone(acc: dict, pmap: dict) -> str:
+    """旧 Node #phoneOf 口径：映射表 → 凭据自带手机号 → 11 位账号名本身。"""
+    m = pmap.get(str(acc.get("platform") or "").lower()) or {}
+    if isinstance(m, dict):
+        if acc.get("accountId") and m.get(acc.get("accountId")):
+            return str(m[acc["accountId"]])
+        if acc.get("account") and m.get(acc.get("account")):
+            return str(m[acc["account"]])
+    if acc.get("credentialPhone"):
+        return str(acc["credentialPhone"])
+    acct = str(acc.get("account") or "")
+    if re.fullmatch(r"\d{11}", acct):
+        return acct
+    return ""
+
+
+def _decorate_accounts(accounts: list) -> list:
+    """为账号补充 phone / displayPhone / displayName，供前端账号显示与一键复制手机号使用。"""
+    pmap = _load_phone_map()
+    out = []
+    for a in accounts or []:
+        row = dict(a)
+        phone = _account_phone(row, pmap)
+        row["phone"] = phone
+        row["displayPhone"] = phone
+        row["displayName"] = phone or row.get("account") or row.get("accountId") or row.get("id") or ""
+        out.append(row)
+    return out
+
+
 @app.get("/api/platform/accounts")
 @app.get("/v1/api/platform/accounts")
 async def api_platform_accounts(request: Request):
@@ -971,7 +1011,7 @@ async def api_platform_accounts(request: Request):
     if err:
         return err
     data = get_platform()
-    accounts = data.get("accounts") or []
+    accounts = _decorate_accounts(data.get("accounts") or [])
     keys = [_public_key(k) for k in (data.get("virtualKeys") or [])]
     return {"accounts": accounts, "data": accounts, "keys": keys,
             "onlineAccountCount": sum(1 for a in accounts if a.get("connected") or a.get("enabled", True)),
@@ -1721,7 +1761,7 @@ async def api_platform_accounts_probe(request: Request):
     available = sum(1 for r in results if r.get("ok"))
     return {"ok": True, "total": len(results), "available": available,
             "unavailable": len(results) - available, "results": results,
-            "accounts": data.get("accounts") or []}
+            "accounts": _decorate_accounts(data.get("accounts") or [])}
 
 
 @app.post("/api/platform/accounts/model-probe")
@@ -2439,8 +2479,9 @@ async def api_usage_apiconnections(request: Request):
     _, err = _require_admin(request)
     if err: return err
     data = get_platform()
-    return {"accounts": data.get("accounts") or [], "keys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
-            "onlineAccountCount": sum(1 for a in data.get("accounts") or [] if a.get("healthy")),
+    decorated = _decorate_accounts(data.get("accounts") or [])
+    return {"accounts": decorated, "keys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
+            "onlineAccountCount": sum(1 for a in decorated if a.get("healthy")),
             "totalAccountCount": len(data.get("accounts") or []),
             "totalKeyCount": len(data.get("virtualKeys") or []),
             "activeKeyCount": sum(1 for k in data.get("virtualKeys") or [] if k.get("enabled") and not k.get("revokedAt"))}
@@ -2451,7 +2492,7 @@ async def api_usage_apiconnections(request: Request):
 async def api_credentials(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"data": get_platform().get("accounts") or []}
+    return {"data": _decorate_accounts(get_platform().get("accounts") or [])}
 
 
 # ---------- 剩余控制台接口（授权/费率/安全/密钥） ----------

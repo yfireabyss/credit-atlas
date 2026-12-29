@@ -431,7 +431,7 @@ function maskAccountLabel(text){
 function roleLabel(r){return r==='superadmin'?'超级管理员':(r==='admin'?'普通管理员':'普通用户')}
 function roleOptions(cur,actorRole){var list=(actorRole==='superadmin'||actorRole==='admin')?['user','admin']:['user'];return list.map(function(r){return '<option value="'+r+'" '+(cur===r?'selected':'')+'>'+roleLabel(r)+'</option>'}).join('')}
 function acctLabel(a){if(!a)return '';return a.displayName||(a.platform==='Trae'?a.displayPhone:'')||a.account||a.accountId||''}
-function acctPhone(a){if(!a)return '';return a.phone||a.displayPhone||''}
+function acctPhone(a){if(!a)return '';return a.phone||a.displayPhone||a.credentialPhone||''}
 // 带文字的手机号复制按钮：需要明确「这是手机号、点它复制」的场景
 function phoneCopyTextBtn(a,label){var ph=acctPhone(a);if(!ph)return '';return '<button type="button" class="btn small-btn subtle phone-copy-text" data-action="copy-text" data-copy="'+esc(ph)+'" title="复制手机号 '+esc(ph)+'">'+icon('copy',13)+esc(label||'复制手机号')+'</button>'}
 // 手机号信息行：左侧标签 + 号码 + 一键复制，供弹窗顶部这类需要确认账号的场景
@@ -1696,7 +1696,9 @@ async function renderPluginManager(){
       +'<td data-label="路由">'+fmt((p.routes||[]).length)+'</td>'
       +'<td data-label="来源">'+(p.builtin?'<span class="badge no-dot">内置只读</span>':'<span class="badge info no-dot">用户安装</span>')+'</td>'
       +'<td data-label="状态">'+boolBadge(enabled,'已启用','已停用')+(errs[p.id]?'<div class="cell-sub" style="color:var(--red)">'+esc(errs[p.id])+'</div>':'')+'</td>'
-      +'<td data-label="操作"><div class="row-actions"><button class="btn small-btn subtle" data-action="plugin-toggle" data-id="'+esc(p.id)+'" data-flag="'+(enabled?'0':'1')+'">'+(enabled?'停用':'启用')+'</button>'
+      +'<td data-label="操作"><div class="row-actions"><button class="btn small-btn subtle" data-action="plugin-detail" data-id="'+esc(p.id)+'" title="查看/编辑插件源码与 UI 模块">'+icon('edit',12)+'源码</button>'
+      +'<button class="btn small-btn subtle" data-action="plugin-config" data-id="'+esc(p.id)+'" title="在线修改插件配置（按 configSchema 校验）">'+icon('settings',12)+'配置</button>'
+      +'<button class="btn small-btn subtle" data-action="plugin-toggle" data-id="'+esc(p.id)+'" data-flag="'+(enabled?'0':'1')+'">'+(enabled?'停用':'启用')+'</button>'
       +(!p.builtin?'<button class="btn small-btn danger" data-action="plugin-uninstall" data-id="'+esc(p.id)+'">卸载</button>':'')+'</div></td></tr>';
   }).join('');
   var html=pageHead('插件管理','管理服务端 Python 插件：安装、启停、卸载与热重载；内置插件只读（可启停、不可卸载）。','<button class="btn primary" data-action="plugin-install">'+icon('plus')+'安装插件</button>');
@@ -1705,6 +1707,53 @@ async function renderPluginManager(){
   if(failedIds.length){var detmap=(d&&d.errorDetails)||{};var failHtml=failedIds.map(function(k){var det=detmap[k]||{};return '<div style="padding:10px 0;border-top:1px solid rgba(255,255,255,.06)"><b class="mono">'+esc(k)+'</b> <span class="badge no-dot">'+esc(det.stage||'error')+'</span>'+(det.quarantined?' <span class="badge no-dot">已隔离·等待修复</span>':'')+'<div class="mono" style="color:var(--red);white-space:pre-wrap;margin-top:6px">'+esc(errs[k])+'</div>'+(det.traceback?'<details style="margin-top:6px"><summary class="muted">堆栈详情</summary><pre class="mono" style="white-space:pre-wrap;font-size:11px;overflow:auto">'+esc(det.traceback)+'</pre></details>':'')+'</div>';}).join('');html+='<section class="card" style="margin-bottom:16px;border-color:rgba(255,122,156,.35)"><div class="card-head"><div><h3>加载失败 / 已隔离插件</h3><p>加载或启动校验失败后会屏蔽该插件并写入 data/plugin-errors.log；修复源码并重载后自动解除隔离重新校验</p></div></div><div class="card-body">'+failHtml+'</div></section>';}
   html+='<section class="card"><div class="card-head"><div><h3>前端 Slot 扩展点</h3><p>UI 插件可通过 slots 导出挂载到这些位置</p></div></div><div class="card-body"><div class="model-list">'+(slots.map(function(s){return '<span class="model-tag">'+esc(s.name)+' · '+esc(s.description||'')+'</span>'}).join('')||'<span class="muted">无</span>')+'</div></div></section>';
   return html;
+}
+
+/** 按插件 configSchema 生成配置表单（string/number/integer/boolean/enum/object/array）。 */
+function pluginConfigFormHtml(schema, config){
+  var props=(schema&&schema.properties)||{};
+  var keys=Object.keys(props);
+  if(!keys.length)return '<p class="muted">该插件未声明 configSchema，无需配置。</p>';
+  var required=Array.isArray(schema&&schema.required)?schema.required:(schema&&schema.required?[schema.required]:[]);
+  return '<div class="form-grid">'+keys.map(function(k){
+    var spec=props[k]||{};
+    var v=config&&config[k]!==undefined?config[k]:(spec.default!==undefined?spec.default:'');
+    var id='pcfg-'+k.replace(/[^a-zA-Z0-9_-]/g,'_');
+    var label=esc(spec.title||k)+(required.indexOf(k)>=0?' <span class="req">*</span>':'');
+    var help=spec.description?'<div class="field-help">'+esc(spec.description)+'</div>':'';
+    var ctl;
+    if(Array.isArray(spec.enum)){
+      ctl='<select id="'+id+'" data-cfg-key="'+esc(k)+'" data-cfg-type="string">'+spec.enum.map(function(o){return '<option value="'+esc(o)+'" '+(String(o)===String(v)?'selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>';
+    } else if(spec.type==='boolean'){
+      ctl='<label class="check"><input type="checkbox" id="'+id+'" data-cfg-key="'+esc(k)+'" data-cfg-type="boolean" '+(v?'checked':'')+'>启用</label>';
+    } else if(spec.type==='integer'||spec.type==='number'){
+      ctl='<input type="number" id="'+id+'" data-cfg-key="'+esc(k)+'" data-cfg-type="'+spec.type+'" value="'+esc(v)+'"'+(spec.minimum!==undefined?' min="'+esc(spec.minimum)+'"':'')+(spec.maximum!==undefined?' max="'+esc(spec.maximum)+'"':'')+'>';
+    } else if(spec.type==='object'||spec.type==='array'){
+      ctl='<textarea id="'+id+'" data-cfg-key="'+esc(k)+'" data-cfg-type="'+spec.type+'" rows="4" class="mono" style="font-size:11px">'+esc(JSON.stringify(v===undefined?(spec.type==='array'?[]:{}):v,null,2))+'</textarea>';
+    } else {
+      ctl='<input type="text" id="'+id+'" data-cfg-key="'+esc(k)+'" data-cfg-type="'+(spec.type==='string'?'string':'string')+'" value="'+esc(v)+'">';
+    }
+    return '<div class="field'+(spec.type==='object'||spec.type==='array'?' full':'')+'"><label for="'+id+'">'+label+'</label>'+ctl+help+'</div>';
+  }).join('')+'</div>';
+}
+
+/** 从配置表单收集值（按 data-cfg-type 转类型）。 */
+function collectPluginConfig(root){
+  var out={};
+  root.querySelectorAll('[data-cfg-key]').forEach(function(el){
+    var k=el.getAttribute('data-cfg-key'), t=el.getAttribute('data-cfg-type'), v;
+    if(t==='boolean')v=el.checked;
+    else if(t==='integer'){if(el.value==='')return;v=parseInt(el.value,10);if(isNaN(v))throw new Error('配置项 '+k+' 需要整数')}
+    else if(t==='number'){if(el.value==='')return;v=Number(el.value);if(isNaN(v))throw new Error('配置项 '+k+' 需要数字')}
+    else if(t==='object'||t==='array'){
+      var txt=String(el.value||'').trim();
+      if(!txt){v=t==='array'?[]:{}}
+      else {try{v=JSON.parse(txt)}catch(e){throw new Error('配置项 '+k+' 不是合法 JSON：'+e.message)}}
+    }
+    else v=el.value;
+    out[k]=v;
+  });
+  return out;
 }
 
 async function renderSecurity(){
@@ -1764,6 +1813,41 @@ function openUpstreamForm(u){var editing=!!u;u=u||{};var types=['openai','anthro
 function openKeyForm(){var fields='<div class="field"><label for="key-name">密钥名称 <span class="req">*</span></label><input id="key-name" name="name" required maxlength="128" placeholder="例如：生产环境中继"></div><div class="form-grid"><div class="field"><label for="key-owner">所属用户（可选）</label><input id="key-owner" name="owner" maxlength="64" placeholder="留空=管理员自用；填用户名则按该用户积分扣费"></div><div class="field"><label for="key-rate">速率限制（次/分钟）</label><input id="key-rate" name="rateLimit" type="number" min="1" max="10000000" step="1" placeholder="留空不限制"></div><div class="field"><label for="key-budget">Token 预算</label><input id="key-budget" name="budgetTokens" type="number" min="1" max="1000000000000" step="1" placeholder="留空不限制"></div></div><div class="field"><label>访问范围</label><input value="relay（模型中继）" disabled></div>';formModal({title:'创建访问密钥',subtitle:'密钥明文仅在创建成功后的弹窗中显示一次。',fields:fields,submitLabel:'创建并显示密钥',onSubmit:async function(form){var fd=new FormData(form);var body={name:String(fd.get('name')).trim(),scopes:['relay']};if(String(fd.get('owner')||'').trim())body.owner=String(fd.get('owner')).trim();if(fd.get('rateLimit'))body.rateLimit=Number(fd.get('rateLimit'));if(fd.get('budgetTokens'))body.budgetTokens=Number(fd.get('budgetTokens'));var result=await api('/api/platform/virtual-keys',{method:'POST',body:body});var plain=result&&(result.key||result.token||result.virtualKey||result.secret||(result.data&&(result.data.key||result.data.token||result.data.virtualKey||result.data.secret)));if(plain)showSecret(plain,body.name);else{closeModal();toast('密钥已创建','服务端未返回明文，因此界面不生成或推测密钥。','warn')}await loadView()}})}
 function showSecret(secret,name){var body='<div class="modal-body"><div class="once-note">'+icon('warning')+'<span>请立即复制并安全保存。关闭此窗口后，无法再次从本控制台查看完整密钥。</span></div><div class="secret-box"><label>'+esc(name)+' · API KEY</label><div class="secret-line"><input id="created-secret" readonly value="'+esc(secret)+'" aria-label="新建密钥明文"><button class="btn primary" data-action="copy-secret">'+icon('copy')+'复制密钥</button></div></div><p class="small muted">访问范围：relay。请避免将密钥写入代码仓库、日志或公开文档。</p></div><div class="form-actions"><button class="btn primary" data-modal-close>我已安全保存</button></div>';modal({title:'密钥创建成功',subtitle:'这是一次性明文展示',body:body})}
 async function actionFor(action,id,btn){
+if(action==='plugin-detail'){await perform(btn,async function(){
+  var r=await api('/api/plugins/'+pathId(id)+'/detail');
+  var body='<div class="modal-body">'
+    +'<p class="field-help" style="margin-top:0">'+esc(r.plugin&&r.plugin.name||id)+' · '+esc(id)+((r.plugin&&r.plugin.version)?' · v'+esc(r.plugin.version):'')+(r.builtin?' · <span class="badge no-dot">内置只读</span>':' · <span class="badge info no-dot">用户安装</span>')+'</p>'
+    +(r.builtin?'<div class="field-help" style="color:var(--amber);margin-bottom:8px">内置插件只读，不能直接修改；如需编辑，请在「安装插件」中用同 ID 安装用户目录副本覆盖。</div>':'')
+    +'<div class="field"><label>后端插件源码（Python）</label><textarea id="pd-code" rows="16" class="mono" style="font-size:11px" '+(r.builtin?'readonly':'')+'>'+esc(r.code||'')+'</textarea>'+(r.file?'<div class="field-help">'+esc(r.file)+'</div>':'')+'</div>'
+    +'<div class="field"><label>浏览器端 UI 模块（JavaScript）</label><textarea id="pd-uicode" rows="10" class="mono" style="font-size:11px" '+(r.builtin?'readonly':'')+'>'+esc(r.uiCode||'')+'</textarea>'+(!r.hasUi?'<div class="field-help">该插件当前没有 UI 模块；填入代码保存后会写入 plugins/ui/&lt;id&gt;.js。</div>':'')+'</div>'
+    +'</div><div class="form-actions"><button type="button" class="btn subtle" data-modal-close>关闭</button>'
+    +(!r.builtin?'<button type="button" class="btn primary" id="pd-save">保存并重载</button>':'')+'</div>';
+  modal({title:'插件源码 · '+id,wide:true,body:body});
+  var sv=document.getElementById('pd-save');
+  if(sv)sv.addEventListener('click',async function(){
+    var code=document.getElementById('pd-code').value,uicode=document.getElementById('pd-uicode').value;
+    try{await perform(sv,async function(){
+      var res=await api('/api/plugins/'+pathId(id),{method:'PUT',body:{code:code,uiCode:uicode}});
+      if(res&&res.ok===false)throw new Error(res.error||'保存失败');
+      toast('插件已更新','源码已保存并热重载。');closeModal();await loadView();
+    })}catch(e){}
+  });
+});return}
+if(action==='plugin-config'){await perform(btn,async function(){
+  var r=await api('/api/plugins/'+pathId(id)+'/config');
+  var body='<div class="modal-body"><p class="field-help" style="margin-top:0">'+esc(id)+' · 配置按插件 configSchema 校验，保存后热重载生效。</p>'+pluginConfigFormHtml(r.configSchema||{},r.config||{})+'</div><div class="form-actions"><button type="button" class="btn subtle" data-modal-close>取消</button><button type="button" class="btn primary" id="pc-save">保存配置</button></div>';
+  modal({title:'插件配置 · '+id,wide:true,body:body});
+  var sv=document.getElementById('pc-save');
+  if(sv)sv.addEventListener('click',async function(){
+    try{await perform(sv,async function(){
+      var layer=sv.closest('.modal');
+      var config=collectPluginConfig(layer);
+      var res=await api('/api/plugins/'+pathId(id)+'/config',{method:'PUT',body:{config:config}});
+      if(res&&res.ok===false)throw new Error(res.error||'保存失败');
+      toast('插件配置已保存','');closeModal();await loadView();
+    })}catch(e){}
+  });
+});return}
 if(action==='plugin-toggle'){await perform(btn,async function(){var en=btn.getAttribute('data-flag')==='1';await api('/api/plugins/'+pathId(id)+'/'+(en?'enable':'disable'),{method:'POST',body:{}});toast(en?'插件已启用':'插件已停用','');await loadView()});return}
 if(action==='plugin-uninstall'){confirmModal({title:'卸载插件',text:'确定卸载插件「'+id+'」吗？',confirmLabel:'确认卸载',danger:true,onConfirm:async function(){await api('/api/plugins/'+pathId(id),{method:'DELETE'});closeModal();toast('插件已卸载','');await loadView()}});return}
 if(action==='plugin-reload'){await perform(btn,async function(){await api('/api/hot-reload/apply',{method:'POST',body:{}});toast('插件已重载','');await loadView()});return}
