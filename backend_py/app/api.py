@@ -75,6 +75,8 @@ PROVIDER_TASK: asyncio.Task | None = None
 POLL_TASK: asyncio.Task | None = None
 REFRESH_TASK: asyncio.Task | None = None
 FREE_QUOTA_TASK: asyncio.Task | None = None
+RATE_REFRESH_TASK: asyncio.Task | None = None
+MODEL_PROBE_TASK: asyncio.Task | None = None
 
 
 # ---------- 基础工具 ----------
@@ -324,7 +326,7 @@ def _make_plugin_endpoint(handler: Any):
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK
+    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(
@@ -357,8 +359,16 @@ async def lifespan(application: FastAPI):
         REFRESH_TASK = asyncio.create_task(_refresh_scheduler_loop())
     except Exception:
         REFRESH_TASK = None
+    try:
+        RATE_REFRESH_TASK = asyncio.create_task(_rate_refresh_scheduler_loop())
+    except Exception:
+        RATE_REFRESH_TASK = None
+    try:
+        MODEL_PROBE_TASK = asyncio.create_task(_model_probe_scheduler_loop())
+    except Exception:
+        MODEL_PROBE_TASK = None
     yield
-    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK):
         if _task is not None:
             _task.cancel()
             try:
@@ -1587,6 +1597,8 @@ async def relay_models(request: Request):
             if cands:
                 auto_item["input_modalities"] = list(DEFAULT_INPUT_MODALITIES)
                 auto_item["input"] = list(DEFAULT_INPUT_MODALITIES)
+                auto_item["output_modalities"] = list(DEFAULT_OUTPUT_MODALITIES)
+                auto_item["output"] = list(DEFAULT_OUTPUT_MODALITIES)
                 auto_item["tools"] = caps_tools
                 auto_item["supports_tools"] = caps_tools
                 auto_item["capabilities"] = (["tools"] if caps_tools else []) + (["vision"] if caps_vision else [])
@@ -1869,6 +1881,11 @@ async def api_platform_accounts_model_probe(request: Request):
     _, err = _require_admin(request)
     if err:
         return err
+    return await _run_model_probe_once()
+
+
+async def _run_model_probe_once() -> dict:
+    """单轮账号-模型巡检（HTTP 接口与后台调度共用）。"""
     data = get_platform()
     if (data.get("settings") or {}).get("modelProbeEnabled") is False:
         return {"ok": True, "skipped": True, "reason": "modelProbeEnabled=false",
@@ -2659,6 +2676,66 @@ async def _refresh_scheduler_loop():
             pass
         try:
             await asyncio.sleep(max(1.0, _refresh_settings()["intervalMs"] / 1000.0))
+        except asyncio.CancelledError:
+            return
+
+
+def _rate_refresh_settings() -> tuple[bool, int]:
+    st = get_platform().get("settings") or {}
+    enabled = st.get("rateRefreshEnabled") is not False
+    try:
+        interval = int(st.get("rateRefreshIntervalMs") or 6 * 3600 * 1000)
+    except Exception:
+        interval = 6 * 3600 * 1000
+    return enabled, max(60000, interval)
+
+
+async def _rate_refresh_scheduler_loop():
+    """后台自动刷新实时倍率：启动后 5 秒先刷一次，之后按 rateRefreshIntervalMs（默认 6 小时）。"""
+    try:
+        await asyncio.sleep(5)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            enabled, _interval = _rate_refresh_settings()
+            if enabled:
+                await _rate_refresh.refresh_platform_rates()
+        except Exception:
+            pass
+        try:
+            _, interval = _rate_refresh_settings()
+            await asyncio.sleep(max(1.0, interval / 1000.0))
+        except asyncio.CancelledError:
+            return
+
+
+def _model_probe_settings() -> tuple[bool, int]:
+    st = get_platform().get("settings") or {}
+    enabled = st.get("modelProbeEnabled") is not False
+    try:
+        interval = int(st.get("modelProbeIntervalMs") or 10 * 60 * 1000)
+    except Exception:
+        interval = 10 * 60 * 1000
+    return enabled, max(60000, interval)
+
+
+async def _model_probe_scheduler_loop():
+    """后台账号-模型巡检（只读探测 + 到期冻结恢复）：启动后 8 秒先跑一次，之后按 modelProbeIntervalMs。"""
+    try:
+        await asyncio.sleep(8)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            enabled, _interval = _model_probe_settings()
+            if enabled:
+                await _run_model_probe_once()
+        except Exception:
+            pass
+        try:
+            _, interval = _model_probe_settings()
+            await asyncio.sleep(max(1.0, interval / 1000.0))
         except asyncio.CancelledError:
             return
 
