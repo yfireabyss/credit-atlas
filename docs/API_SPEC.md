@@ -109,15 +109,33 @@
 
 ## 7. 插件与热加载
 
+插件管理 CRUD（管理员；`/v1/api/plugins*` 为等价别名；前端同源调用 `http://<host>:18080/api/plugins*`，直连后端 `http://<host>:3100`；`Authorization: Bearer <token>`，详见 PLUGIN_SPEC.md 第 7 节）：
+
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/plugins` | admin | `{routes:[...], plugins:[{id,name,version,apiVersion,capabilities,description,ui}], errors, slots}`；Python 插件由 `plugin_manager` 运行时加载 |
+| GET | `/api/plugins` | admin | 插件列表：`{routes:[...], plugins:[{id,name,version,apiVersion,description,capabilities,ui,config,configSchema,routes,builtin,enabled}], errors, slots}` |
+| GET | `/api/plugins/{id}/detail` | admin | 单个插件详情：清单 + `config`/`configSchema` + 后端源码 `code` + UI 源码 `uiCode` + `installed`/`builtin`/`enabled`（前端编辑表单回填用） |
+| GET | `/api/plugins/{id}/config` | admin | 读取当前配置（已合并 schema 默认值）：`{ok,id,config,configSchema}` |
+| POST | `/api/plugins` | admin | 安装（新建/覆盖）插件：`{id, code, uiCode?}`，写入 `USER_PLUGIN_DIR`，自动启用并热加载 |
+| PUT/PATCH | `/api/plugins/{id}` | admin | 更新已安装插件源码：`{code?, uiCode?}`；内置插件只读（400 `builtin:true`），用同 ID `POST /api/plugins` 安装覆盖副本；`uiCode:""` 删除 UI 模块 |
+| PUT | `/api/plugins/{id}/config` | admin | 保存插件配置：`{config:{...}}`，按 `configSchema` 校验后持久化并热加载 |
+| POST | `/api/plugins/{id}/enable` / `disable` | admin | 启用 / 停用插件（状态持久化到 `data/plugin-manager.json`） |
+| DELETE | `/api/plugins/{id}` | admin | 卸载用户安装插件（删除 `py`+`ui` 文件并清配置）；内置插件退化为停用并返回 `{ok:true,disabledInstead:true}` |
 | GET | `/api/ui/plugins` | 已认证 | 前端可挂载的 UI 插件元数据（`id,title,description,module,icon`） |
 | GET | `/api/ui/plugins/{id}/module` | 公开静态 | 返回 `plugins/ui/<id>.js` 浏览器 ES Module |
-| GET | `/api/plugins/{id}` 等 | 按插件约定 | 各插件状态接口（见 PLUGIN_SPEC.md） |
+| GET | `/api/plugins/{id}` 等 | 按插件约定 | 各插件自有的状态接口（如 `/api/plugins/workbuddy`、`/api/plugins/workbuddy/accounts`），与核心 CRUD 子路径不冲突 |
 | GET | `/api/hot-reload/status` | admin | 热加载开关、模式、监视白名单、插件热检测状态 |
-| POST | `/api/hot-reload/apply` | admin | 立即检查并热应用前端资产/插件 |
+| POST | `/api/hot-reload/apply` | admin | 立即检查并热应用前端资产/插件；`{dryRun?}` |
 | GET | `/health` | 公开 | 存活检测：`{ok:true}` |
+
+连接示例：
+
+```bash
+BASE=http://192.168.188.11:18080
+TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
+  -d '{"user":"admin","pass":"<管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+curl -s $BASE/api/plugins -H "Authorization: Bearer $TOKEN"
+```
 
 ## 8. 响应示例
 

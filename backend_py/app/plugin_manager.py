@@ -366,6 +366,37 @@ class PluginManager:
         self._file_hashes = self._snapshot(self.list_files())
         return {"ok": True, "id": pid, "file": str(target), "hasUi": bool(ui_code)}
 
+    def update(self, plugin_id: str, code: str | None = None, ui_code: str | None = None) -> dict:
+        """更新已安装插件（用户目录）的后端代码 / UI 模块；内置插件只读，需先安装同 ID 覆盖副本。"""
+        pid = str(plugin_id or "").strip()
+        if not ID_RE.fullmatch(pid):
+            return {"ok": False, "error": "插件 ID 非法"}
+        files = {f["id"]: f for f in self.list_files()}
+        if pid not in files:
+            return {"ok": False, "error": "插件不存在"}
+        if files[pid].get("builtin"):
+            return {"ok": False, "builtin": True,
+                    "error": "内置插件只读，不能直接修改；请通过「安装」同 ID 插件到用户目录进行覆盖"}
+        if code is None and ui_code is None:
+            return {"ok": False, "error": "缺少要更新的内容：code 或 uiCode"}
+        target = self.user_dir / f"{pid}.py"
+        if code is not None:
+            if not isinstance(code, str) or not code.strip():
+                return {"ok": False, "error": "插件代码 code 不能为空"}
+            _atomic_write(target, code.rstrip() + "\n")
+        if ui_code is not None:
+            ui_path = self.user_dir / "ui" / f"{pid}.js"
+            if isinstance(ui_code, str) and ui_code.strip():
+                _atomic_write(ui_path, ui_code.rstrip() + "\n")
+            else:
+                try:
+                    ui_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        self._file_hashes = self._snapshot(self.list_files())
+        return {"ok": True, "id": pid, "file": str(target),
+                "hasUi": bool(self.ui_module_path(pid))}
+
     def uninstall(self, plugin_id: str) -> dict:
         pid = str(plugin_id or "").strip()
         if not ID_RE.fullmatch(pid):

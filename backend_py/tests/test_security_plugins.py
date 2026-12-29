@@ -342,3 +342,31 @@ def test_shipped_python_plugins_load_cleanly(isolated):
     assert "GET /api/plugins/hello-ui" in result["routes"]
     for key, handler in result["routes"].items():
         assert len(inspect.signature(handler).parameters) == 1, key
+
+
+def test_plugin_update_in_place_and_builtin_readonly(isolated):
+    pm = isolated["plugin_manager"]
+    mgr = pm.PluginManager(
+        builtin_dir=isolated["plugin_dir"], user_dir=isolated["user_plugin_dir"],
+        state_file=isolated["data_dir"] / "plugin-manager.json",
+        config_store=pm.PluginConfigStore(isolated["data_dir"] / "plugin-configs.json"),
+    )
+    # 内置插件直接改源码应拒绝（只读）
+    (isolated["plugin_dir"] / "builtin_demo.py").write_text(
+        PLUGIN_CODE.replace('"id": "demo"', '"id": "builtin_demo"'), encoding="utf-8")
+    denied = mgr.update("builtin_demo", code="# changed\n")
+    assert denied["ok"] is False and denied.get("builtin") is True
+    assert mgr.update("not-exist", code="x")["ok"] is False
+
+    # 用户安装的插件可原地更新代码与 UI
+    assert mgr.install("demo", PLUGIN_CODE, UI_CODE)["ok"] is True
+    updated = mgr.update("demo", code=PLUGIN_CODE.replace("1.2.3", "2.0.0"), ui_code="// new ui\n")
+    assert updated["ok"] is True
+    res = mgr.load(force=True)
+    demo = next(m for m in res["manifests"] if m["id"] == "demo")
+    assert demo["version"] == "2.0.0"
+    ui_text = (isolated["user_plugin_dir"] / "ui" / "demo.js").read_text(encoding="utf-8")
+    assert "// new ui" in ui_text
+    # 空 uiCode 删除 UI 模块文件
+    assert mgr.update("demo", ui_code="")["ok"] is True
+    assert not (isolated["user_plugin_dir"] / "ui" / "demo.js").exists()

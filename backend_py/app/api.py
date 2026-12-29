@@ -524,6 +524,40 @@ async def api_plugins_list(request: Request):
             "slots": result.get("slots") or []}
 
 
+
+def _plugin_manifest(plugin_id: str) -> dict | None:
+    result = PLUGIN_RESULT
+    for m in (result.get("manifests") or []):
+        if m.get("id") == plugin_id:
+            return m
+    return None
+
+
+def _plugin_source_files(plugin_id: str) -> dict:
+    """读取插件源码（用户安装目录优先，其次内置目录）与 UI 模块路径。"""
+    out = {"code": "", "uiCode": "", "file": "", "builtin": False, "installed": False, "hasUi": False}
+    if PLUGIN_MANAGER is None:
+        return out
+    files = {f["id"]: f for f in PLUGIN_MANAGER.list_files()}
+    item = files.get(plugin_id)
+    if item:
+        out["file"] = str(item["file"])
+        out["builtin"] = bool(item.get("builtin"))
+        out["installed"] = not bool(item.get("builtin"))
+        try:
+            out["code"] = Path(item["file"]).read_text(encoding="utf-8")
+        except Exception:
+            out["code"] = ""
+    ui_path = PLUGIN_MANAGER.ui_module_path(plugin_id)
+    if ui_path:
+        out["hasUi"] = True
+        try:
+            out["uiCode"] = Path(ui_path).read_text(encoding="utf-8")
+        except Exception:
+            out["uiCode"] = ""
+    return out
+
+
 @app.get("/api/ui/plugins")
 @app.get("/v1/api/ui/plugins")
 async def api_ui_plugins(request: Request):
@@ -573,6 +607,75 @@ async def api_plugins_install(request: Request):
     return _json(result, 200 if result.get("ok") else 400)
 
 
+
+
+@app.get("/api/plugins/{plugin_id}/detail")
+@app.get("/v1/api/plugins/{plugin_id}/detail")
+async def api_plugin_detail(plugin_id: str, request: Request):
+    """读取单个插件：清单 + 配置 + 源码（用户安装或内置），供前端编辑/查看。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    if PLUGIN_MANAGER is None:
+        return _not_implemented("plugin_manager")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", plugin_id):
+        return _err("插件 ID 非法", 400)
+    _reload_plugins(force=False)
+    manifest = _plugin_manifest(plugin_id)
+    src = _plugin_source_files(plugin_id)
+    if manifest is None and not src["file"]:
+        return _err("插件不存在", 404)
+    schema = (manifest or {}).get("configSchema")
+    cfg = PLUGIN_MANAGER.config_store.get(plugin_id, schema if isinstance(schema, dict) else None)
+    return {"ok": True, "id": plugin_id, "plugin": manifest or {},
+            "enabled": not PLUGIN_MANAGER.is_disabled(plugin_id),
+            "config": cfg, "configSchema": schema,
+            "code": src["code"], "uiCode": src["uiCode"], "hasUi": src["hasUi"],
+            "installed": src["installed"], "builtin": src["builtin"], "file": src["file"]}
+
+
+@app.get("/api/plugins/{plugin_id}/config")
+@app.get("/v1/api/plugins/{plugin_id}/config")
+async def api_plugin_config_get(plugin_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    if PLUGIN_MANAGER is None:
+        return _not_implemented("plugin_manager")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", plugin_id):
+        return _err("插件 ID 非法", 400)
+    _reload_plugins(force=False)
+    manifest = _plugin_manifest(plugin_id)
+    if manifest is None:
+        return _err("插件不存在", 404)
+    schema = manifest.get("configSchema")
+    cfg = PLUGIN_MANAGER.config_store.get(plugin_id, schema if isinstance(schema, dict) else None)
+    return {"ok": True, "id": plugin_id, "config": cfg, "configSchema": schema}
+
+
+@app.put("/api/plugins/{plugin_id}")
+@app.put("/v1/api/plugins/{plugin_id}")
+@app.patch("/api/plugins/{plugin_id}")
+@app.patch("/v1/api/plugins/{plugin_id}")
+async def api_plugin_update(plugin_id: str, request: Request):
+    """更新已安装插件的代码/UI 代码（内置只读插件返回 400，可先用同 ID 安装覆盖副本）。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    if PLUGIN_MANAGER is None:
+        return _not_implemented("plugin_manager")
+    body = await _body(request)
+    code = body.get("code") if "code" in body else None
+    ui_code = body.get("uiCode") if "uiCode" in body else (body.get("ui_code") if "ui_code" in body else None)
+    if code is None and ui_code is None:
+        return _err("缺少要更新的内容：code 或 uiCode", 400)
+    result = PLUGIN_MANAGER.update(plugin_id, code, ui_code)
+    if result.get("ok"):
+        _reload_plugins(force=True)
+        _register_plugin_routes(app)
+    return _json(result, 200 if result.get("ok") else 400)
+
+
 @app.post("/api/plugins/{plugin_id}/enable")
 @app.post("/v1/api/plugins/{plugin_id}/enable")
 @app.post("/api/plugins/{plugin_id}/disable")
@@ -600,7 +703,11 @@ async def api_plugin_config(plugin_id: str, request: Request):
     if PLUGIN_MANAGER is None:
         return _not_implemented("plugin_manager")
     body = await _body(request)
-    result = PLUGIN_MANAGER.config_store.set(plugin_id, None, body.get("config") or {})
+    _reload_plugins(force=False)
+    manifest = _plugin_manifest(plugin_id)
+    schema = (manifest or {}).get("configSchema") if manifest else None
+    result = PLUGIN_MANAGER.config_store.set(plugin_id, schema if isinstance(schema, dict) else None,
+                                             body.get("config") or {})
     if result.get("ok"):
         _reload_plugins(force=True)
         _register_plugin_routes(app)

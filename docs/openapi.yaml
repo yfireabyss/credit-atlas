@@ -330,10 +330,105 @@ paths:
   /api/plugins:
     get:
       tags: [plugins]
-      summary: 后端插件路由与清单
+      summary: 后端插件路由与清单（插件管理·查列表）
       responses:
         '200':
-          description: '{routes:[...], plugins:[...]}'
+          description: '{routes:[...], plugins:[...], errors, slots}'
+    post:
+      tags: [plugins]
+      summary: 安装（新建/覆盖）插件（插件管理·增）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: {type: string}
+                code: {type: string}
+                uiCode: {type: string}
+              required: [id, code]
+      responses:
+        '200': {description: '{ok,id,file,hasUi}'}
+        '400': {description: '参数错误或插件不合法'}
+  /api/plugins/{plugin_id}/detail:
+    get:
+      tags: [plugins]
+      summary: 单个插件详情（插件管理·查详情）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,plugin,enabled,config,configSchema,code,uiCode,hasUi,installed,builtin,file}'}
+        '404': {description: 插件不存在}
+  /api/plugins/{plugin_id}/config:
+    get:
+      tags: [plugins]
+      summary: 读取插件配置（插件管理·查配置）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,config,configSchema}'}
+    put:
+      tags: [plugins]
+      summary: 保存插件配置（插件管理·改配置）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {config: {type: object}}
+      responses:
+        '200': {description: '{ok,config}'}
+        '400': {description: 配置校验失败}
+  /api/plugins/{plugin_id}:
+    put:
+      tags: [plugins]
+      summary: 更新已安装插件源码（插件管理·改源码）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: {type: string}
+                uiCode: {type: string}
+      responses:
+        '200': {description: '{ok,id,file,hasUi}'}
+        '400': {description: 内置插件只读或参数错误}
+    patch:
+      tags: [plugins]
+      summary: 更新已安装插件源码（PATCH 等价 PUT）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,file,hasUi}'}
+    delete:
+      tags: [plugins]
+      summary: 卸载插件（插件管理·删；内置插件退化为停用）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,removed?,disabledInstead?}'}
+  /api/plugins/{plugin_id}/enable:
+    post:
+      tags: [plugins]
+      summary: 启用插件（插件管理·改状态）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,enabled:true}'}
+  /api/plugins/{plugin_id}/disable:
+    post:
+      tags: [plugins]
+      summary: 停用插件（插件管理·改状态）
+      parameters:
+        - {name: plugin_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: '{ok,id,enabled:false}'}
   /api/ui/plugins:
     get:
       tags: [plugins]

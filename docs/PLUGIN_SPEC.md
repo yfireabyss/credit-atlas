@@ -124,3 +124,89 @@ export function mount(root, ctx) {
 ## 6. 示例
 
 参见 `plugins/py/hello_ui.py` + `plugins/ui/hello-ui.js`：新增后端路由 `GET /api/plugins/hello-ui` 与前端页面「示例插件页」，无需重建任何容器。
+
+## 7. 插件管理 HTTP API（前端 / 脚本对接）
+
+前端控制台与外部脚本通过下面这组管理接口「增删改查」插件：列表、详情、安装（新建）、更新、启停、配置读取/保存、卸载。**除 UI 模块静态读取外，全部要求管理员身份（`admin` / `superadmin`）**。
+
+### 连接方式
+
+| 项 | 值 |
+|---|---|
+| 同源地址（浏览器，推荐） | `http://192.168.188.11:18080`（前端容器同源反代 `/api`、`/v1` 到后端；页面内直接用相对路径 `api('/api/plugins')`） |
+| 直连后端 | `http://192.168.188.11:3100`（或 `192.168.1.5:3100`） |
+| 路径前缀 | `/api/plugins` 主路径；`/v1/api/plugins` 为等价别名（`/v1/api/*` → `/api/*`），两者返回一致 |
+| 认证 | 先 `POST /api/login` `{"user":"<管理员>","pass":"<密码>"}` 取 `token`（JWT，约 15 分钟有效，另有 HttpOnly `ct_refresh` Cookie 可 `POST /api/auth/refresh` 轮换），之后每个请求带 `Authorization: Bearer <token>` |
+| 请求体 | `Content-Type: application/json` |
+| 成功响应 | `{"ok":true,...}` 或资源对象；错误为 `{"error":"可读错误"}`，HTTP 400/401/403/404 |
+
+curl 示例：
+
+```bash
+BASE=http://192.168.188.11:18080
+TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
+  -d '{"user":"admin","pass":"<你的管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+H="Authorization: Bearer $TOKEN"
+curl -s "$BASE/api/plugins" -H "$H"
+```
+
+前端 `console.html` 里用封装好的 `api()`：
+
+```js
+const list = await api('/api/plugins');                       // 查列表
+const detail = await api('/api/plugins/' + id + '/detail');   // 查详情（含源码/配置）
+await api('/api/plugins', { method: 'POST', body: { id, code, uiCode } });
+await api('/api/plugins/' + id, { method: 'PUT', body: { code, uiCode } });
+```
+
+### 接口总览
+
+| 操作 | 方法 | 路径 | 请求体 | 说明 |
+|---|---|---|---|---|
+| 查（列表） | GET | `/api/plugins` | — | `{routes:[...], plugins:[{id,name,version,apiVersion,description,capabilities,ui,config,configSchema,routes,builtin,enabled}], errors, slots}`；`errors` 为加载失败插件及原因 |
+| 查（详情） | GET | `/api/plugins/{id}/detail` | — | `{ok,id,plugin,enabled,config,configSchema,code,uiCode,hasUi,installed,builtin,file}`：含后端源码 `code`、UI 源码 `uiCode`，供前端编辑表单回填 |
+| 查（配置） | GET | `/api/plugins/{id}/config` | — | `{ok,id,config,configSchema}`；`config` 已合并 `configSchema` 里的默认值 |
+| 增（安装） | POST | `/api/plugins` | `{id, code, uiCode?}` | 写入用户插件目录（`USER_PLUGIN_DIR`，0600），自动启用并热加载；同 ID 已存在则覆盖（可用于覆盖内置插件） |
+| 改（源码） | PUT / PATCH | `/api/plugins/{id}` | `{code?, uiCode?}` | 仅允许修改**用户目录已安装**插件；内置插件只读，返回 `400` `{ok:false,builtin:true}`，请用同样 ID `POST /api/plugins` 安装覆盖副本；`uiCode` 传空串可删除 UI 模块 |
+| 改（配置） | PUT | `/api/plugins/{id}/config` | `{config:{...}}` | 按该插件 `configSchema` 校验并持久化到 `data/plugin-configs.json`，成功后触发重载；校验失败返回 400 与 `error` |
+| 改（启停） | POST | `/api/plugins/{id}/enable` 或 `/disable` | — | `enable` 从 `data/plugin-manager.json` 的 `disabled` 移除；`disable` 写入禁用表并重载 |
+| 删（卸载） | DELETE | `/api/plugins/{id}` | — | 用户安装插件：删除 `py` 与 `ui` 文件并清配置；**内置插件**不可删，退化为「停用」并返回 `{ok:true,disabledInstead:true}` |
+| 重载 | POST | `/api/hot-reload/apply` | `{dryRun?}` | 重新扫描插件目录并原子替换路由表 |
+| 查（UI 清单） | GET | `/api/ui/plugins` | — | 已认证即可；只列 `ui.module` 存在的已启用插件 |
+| 查（UI 模块） | GET | `/api/ui/plugins/{id}/module` | — | 公开静态，返回浏览器 ES Module（`text/javascript`，`no-store`） |
+
+### 代码示例：安装 → 改代码 → 改配置 → 卸载
+
+```bash
+# 安装（新建）
+curl -s -X POST "$BASE/api/plugins" -H "$H" -H 'content-type: application/json' -d '{
+  "id": "demo-plugin",
+  "code": "def on_load(ctx):\n    ctx.register_route(\"GET\", \"/api/plugins/demo-plugin\", lambda req: {\"ok\": True, \"plugin\": \"demo-plugin\"})\n\nplugin = {\"id\": \"demo-plugin\", \"name\": \"Demo\", \"version\": \"1.0.0\", \"apiVersion\": 1, \"description\": \"demo\", \"capabilities\": [\"status\"], \"on_load\": on_load}\n",
+  "uiCode": "export function mount(root){ root.innerHTML = '<p>demo</p>'; }"
+}'
+
+# 查详情 / 配置
+curl -s "$BASE/api/plugins/demo-plugin/detail" -H "$H"
+curl -s "$BASE/api/plugins/demo-plugin/config" -H "$H"
+
+# 改代码（PUT 也支持 PATCH）
+curl -s -X PUT "$BASE/api/plugins/demo-plugin" -H "$H" -H 'content-type: application/json'   -d '{"code":"<新的完整 Python 插件源码>","uiCode":"<新的 UI 模块源码或空串>"}'
+
+# 改配置（按插件 configSchema 校验）
+curl -s -X PUT "$BASE/api/plugins/demo-plugin/config" -H "$H" -H 'content-type: application/json'   -d '{"config":{"greeting":"hello"}}'
+
+# 启停
+curl -s -X POST "$BASE/api/plugins/demo-plugin/disable" -H "$H"
+curl -s -X POST "$BASE/api/plugins/demo-plugin/enable" -H "$H"
+
+# 卸载
+curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
+```
+
+### 错误与边界
+
+- 未登录：`401 {"error":"未授权：请登录或提供 API Key"}`；非管理员：`403 {"error":"需要管理员权限"}`。
+- 插件 ID 仅允许 `[a-zA-Z0-9_-]{1,64}`，非法 ID 返回 400。
+- 插件加载失败（语法错误、`plugin` 字段不合法、`configSchema` 校验失败等）不会中断其他插件：失败项出现在 `GET /api/plugins` 的 `errors[id]`，`plugins` 列表不含该项，修复源码后再 `PUT` 或 `POST /api/hot-reload/apply` 即可恢复。
+- `GET /api/plugins/{id}` 这种两段路径留给插件自有状态路由（例如 `/api/plugins/workbuddy`），核心管理 CRUD 统一使用 `/detail`、`/config` 等子路径，互不冲突。
+
