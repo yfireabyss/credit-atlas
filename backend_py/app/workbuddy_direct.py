@@ -206,9 +206,53 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
                             pass
 
 
+def _normalize_usage(raw: dict) -> dict:
+    """保留上游 usage 的缓存命中字段（cached_tokens / prompt_cache_hit_tokens 等），避免前端算成 0%。"""
+    u = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if k in u:
+            try:
+                u[k] = int(u[k] or 0)
+            except Exception:
+                u[k] = 0
+        else:
+            u[k] = 0
+    details = u.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    cached = details.get("cached_tokens")
+    if cached is None:
+        for k in ("prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_tokens"):
+            if u.get(k) is not None:
+                cached = u.get(k)
+                break
+    if cached is not None:
+        try:
+            cached_int = max(0, int(cached or 0))
+        except Exception:
+            cached_int = 0
+        details = {**details, "cached_tokens": cached_int}
+        u["prompt_tokens_details"] = details
+        # 兼容只读 prompt_cache_hit_tokens 的客户端（DeepSeek 风格）
+        if u.get("prompt_cache_hit_tokens") is None:
+            u["prompt_cache_hit_tokens"] = cached_int
+    elif details:
+        u["prompt_tokens_details"] = details
+    return u
+
+
 def _openai_chunk(chunk: dict, model_id: str) -> dict:
-    choice = (chunk.get("choices") or [None])[0] if isinstance(chunk.get("choices"), list) else None
+    if not isinstance(chunk, dict):
+        return {}
+    usage = _normalize_usage(chunk.get("usage")) if chunk.get("usage") else None
+    choices = chunk.get("choices") if isinstance(chunk.get("choices"), list) else []
+    choice = choices[0] if choices else None
     if not choice:
+        # OpenAI include_usage 模式：最后可能是 choices=[] 的纯 usage 帧，不能丢
+        if usage:
+            return {"id": chunk.get("id") or "chatcmpl", "object": "chat.completion.chunk",
+                    "created": chunk.get("created") or int(time.time()), "model": model_id,
+                    "choices": [], "usage": usage}
         return {}
     delta = choice.get("delta") or choice.get("message") or {}
     out_delta = {}
@@ -222,9 +266,8 @@ def _openai_chunk(chunk: dict, model_id: str) -> dict:
         "model": model_id,
         "choices": [{"index": 0, "delta": out_delta, "finish_reason": choice.get("finish_reason")}],
     }
-    if chunk.get("usage"):
-        u = chunk["usage"]
-        out["usage"] = {"prompt_tokens": u.get("prompt_tokens", 0), "completion_tokens": u.get("completion_tokens", 0), "total_tokens": u.get("total_tokens", 0)}
+    if usage:
+        out["usage"] = usage
     return out
 
 
@@ -234,6 +277,10 @@ async def chat_complete(doc: dict, salt: str, model_id: str, parsed_body: dict, 
         if not chunk:
             continue
         cid = chunk.get("id") or cid
+        if not chunk.get("choices"):
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            continue
         ch = chunk["choices"][0]
         if ch.get("finish_reason"):
             finish = ch["finish_reason"]
