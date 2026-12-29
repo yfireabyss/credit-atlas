@@ -375,8 +375,13 @@ async def lifespan(application: FastAPI):
         MODEL_PROBE_TASK = asyncio.create_task(_model_probe_scheduler_loop())
     except Exception:
         MODEL_PROBE_TASK = None
+    try:
+        from . import keepalive as _keepalive
+        KEEPALIVE_TASK = asyncio.create_task(_keepalive.keepalive_scheduler_loop())
+    except Exception:
+        KEEPALIVE_TASK = None
     yield
-    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK):
         if _task is not None:
             _task.cancel()
             try:
@@ -3401,6 +3406,35 @@ async def api_platform_account_refresh(account_id: str, request: Request):
         hit["error"] = "刷新失败"
     hit["accountState"] = next((a for a in (get_platform().get("accounts") or []) if str(a.get("id")) == str(acc.get("id"))), None)
     return hit
+
+
+@app.get("/api/platform/accounts/keepalive")
+@app.get("/v1/api/platform/accounts/keepalive")
+async def api_accounts_keepalive_status(request: Request):
+    """查询反代平台账号的保活状态（上次保活时间/结果/是否长期未用）。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from . import keepalive as _ka
+    data = get_platform()
+    plat_set = _ka.keepalive_platforms()
+    rows = []
+    for a in data.get("accounts") or []:
+        if str(a.get("platform") or "").lower() in plat_set:
+            rows.append({"id": a.get("id"), "platform": a.get("platform"), "account": a.get("account"),
+                         "keepalive": a.get("keepalive") or {}, "lastUsedAt": a.get("lastUsedAt"),
+                         "idleMs": _ka.account_idle_ms(a)})
+    return {"ok": True, "platforms": sorted(plat_set), "settings": _ka._enabled_settings(), "rows": rows}
+
+
+@app.post("/api/platform/accounts/keepalive/run")
+@app.post("/v1/api/platform/accounts/keepalive/run")
+async def api_accounts_keepalive_run(request: Request):
+    """立即执行一轮保活（`force` 忽略「长期未用」判断，对所有反代平台账号跑一次）。"""
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    from . import keepalive as _ka
+    return await _ka.run_keepalive(force=bool(body.get("force", False)))
 
 
 @app.get("/api/platform/accounts/duplicates")

@@ -641,6 +641,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     continue
                 _remember_affinity(affinity_key, aid)
                 try:
+                    from . import keepalive as _ka
+                    _ka.note_activity(acc)
+                except Exception:
+                    pass
+                try:
                     if callable(hook.get("on_success")):
                         hook["on_success"](acc, entry, model_id)
                 except Exception:
@@ -701,6 +706,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("上游返回空消息")
             _remember_affinity(affinity_key, aid)
+            try:
+                from . import keepalive as _ka
+                _ka.note_activity(acc)
+            except Exception:
+                pass
             try:
                 if callable(hook.get("on_success")):
                     hook["on_success"](acc, entry, model_id)

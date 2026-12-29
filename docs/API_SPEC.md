@@ -69,6 +69,8 @@
 | POST | `/api/platform/accounts/{id}/checkin` | admin | 手动单账号签到一次 |
 | POST | `/api/platform/accounts/{id}/probe` | admin | 单账号只读探测 |
 | POST | `/api/platform/accounts/probe` | admin | 全部账号只读探测（`{id?}` 可限定） |
+| GET | `/api/platform/accounts/keepalive` | admin | 反代平台账号保活状态 |
+| POST | `/api/platform/accounts/keepalive/run` | admin | 立即执行保活（`{force}`） |
 | GET | `/api/platform/accounts/duplicates` | admin | 检测同平台重复账号（只读） |
 | POST | `/api/platform/accounts/duplicates/merge` | admin | 合并重复账号 |
 | POST | `/api/platform/accounts/refresh` | admin | 核心裁定续期窗口并调用插件 `refresh` 钩子；`{"force":true}` 强制全量 |

@@ -277,6 +277,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 | `search_status` | `sync () -> {accounts, ready}` | 可用账号统计 |
 | `free_quota_tick` | `async () -> {checked, activated}` | 免费模型配额窗口重激活；由核心调用 |
 | `tick` | `async () -> dict` | 通用后台回调（核心 `provider_hub.tick_loop` 约每 60 秒调用）；仅用于无状态维护，不做账号轮换 |
+| `keepalive` | `async (account) -> {ok,status,error}` | **反代平台专用**：只做一次协议级只读请求（如 `users/current`）让平台顺带续期登录态；节拍/开关/空闲判定/记账全在核心 `keepalive.py`，插件不得自起定时器 |
 | `direct_test` | `async (body) -> dict` | 供应商直连测试 |
 
 ### 8.4 续期机制（核心权威实现）
@@ -382,3 +383,40 @@ DATA_DIR/logs/
 **防复发**：`POST /api/platform/accounts/import` 导入前先按身份键查既有账号，命中则更新既有行，不再新建重复行；授权登录 `persist_account` 落库后建议调用 `GET /api/platform/accounts/duplicates` 复核。
 
 **排障**：若发现重复账号，先调用只读检测确认分组与保留策略，再执行合并；合并后 `requests` 历史与 `checkins` 历史仍保留原账号 ID 记录，不丢失审计线索。
+
+
+## 12. 反代平台（DeepSeek web端）会话保活机制
+
+**为什么需要**：WorkBuddy / Trae / MiniMax 是 OAuth 类供应商，凭据带 refresh token，核心按「到期前 12h / 1h」窗口调 `refresh` 钩子换新。DeepSeek web 这类**网页反代**平台没有 refresh token 端点（`chat.deepseek.com` 只有 `auth_token/list`、`revoke`、`check_device`），它的登录态 `userToken` 是**用一次顺延一次**：每次请求平台都会把有效期往后延；长期不调用就过期。所以需要「长期不用时替它用一下」的心跳。
+
+**分层（与第 8 节一致）**：
+
+| 层 | 职责 | 位置 |
+|---|---|---|
+| 核心 | 调度节拍、开关、空闲判定、状态记账 | `backend_py/app/keepalive.py` |
+| 插件 | 只做一次只读协议请求 | `deepseek_web_impl/relay.py::keepalive(acc)` |
+
+**核心实现**：
+
+- `keepalive_scheduler_loop()`：启动 15 秒后首轮，之后每 `settings.keepaliveIntervalMs`（默认 6 小时）检查一轮。
+- 只对注册了 `keepalive` 钩子的平台（当前 `DeepSeek web端`）的 `enabled & present` 账号执行。
+- **空闲判定** `account_idle_ms(acc)`：取「进程内最近一次真实调用时间（`gateway` 成功路径 `note_activity`）」「`account.lastUsedAt`」「`account.keepalive.lastRunAt`」的最新者；距今超过 `settings.keepaliveIdleMs`（默认等于 interval）才保活。
+- 结果写回 `account.keepalive = {lastRunAt,lastStatus,lastError}`；成功即视为登录态已续期。
+- 开关：`settings.keepaliveEnabled`（默认开）、`settings.keepaliveOwnerAcknowledged`（默认确认，与签到的唯一写入者确认同构）。
+- 异常写 `logs/core/errors.log`（event `keepalive_scheduler_tick_failed`）。
+
+**插件只需实现**：
+
+```python
+async def keepalive(acc: dict) -> dict:
+    cred = _cred_for(acc)
+    good = await dsw.verify(cred)        # GET /api/v0/users/current
+    return {"ok": True, "status": "active", "error": ""} if good else            {"ok": False, "status": "invalid", "error": "token 已失效，请重新授权"}
+```
+
+**管理接口**：
+
+- `GET /api/platform/accounts/keepalive`：查看各反代账号的 `keepalive` 状态与 `idleMs`、平台清单与 settings
+- `POST /api/platform/accounts/keepalive/run`：立即跑一轮；`{"force": true}` 忽略空闲判定，全量跑一次
+
+**与 `refresh` 钩子的关系**：`refresh`（3 天软有效期，到期前 12h 触发）负责把本地 `expiresAtMs` 顺延并写回凭据池；`keepalive` 只负责「长期没被调用时，用一次只读请求把平台侧登录态续上」。两者都调 `verify`，但语义不同：refresh 是到期窗口的账期续期，keepalive 是活动心跳。插件可以只实现 keepalive（无 refresh 能力时），也可以两者都实现（DeepSeek web 当前两者都有）。

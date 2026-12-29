@@ -297,3 +297,35 @@ def test_duplicate_account_detection_and_merge(monkeypatch):
     res = api.deduplicate_accounts(data)
     assert len(res["removed"]) == 1 and res["removed"][0]["id"] == "a2"
     assert [a["id"] for a in data["accounts"]] == ["a1", "a3"]
+
+
+def test_keepalive_scheduler_runs_only_idle_accounts(monkeypatch):
+    import asyncio, time
+    from app import keepalive, provider_hub
+
+    data = {"settings": {"keepaliveEnabled": True, "keepaliveIntervalMs": 3600000, "keepaliveIdleMs": 3600000},
+            "accounts": [
+                {"id": "ds1", "platform": "DeepSeek web端", "account": "a", "present": True, "enabled": True},
+                {"id": "ds2", "platform": "DeepSeek web端", "account": "b", "present": True, "enabled": True,
+                 "keepalive": {"lastRunAt": "2099-01-01T00:00:00.000Z", "lastStatus": "active"}},
+            ]}
+    called = []
+
+    async def ka(acc):
+        called.append(acc["id"])
+        return {"ok": True, "status": "active"}
+
+    provider_hub.clear()
+    provider_hub.register("deepseek-web", {"platform": "DeepSeek web端", "keepalive": ka})
+    monkeypatch.setattr(keepalive, "get_platform", lambda: data)
+    monkeypatch.setattr(keepalive, "save_platform", lambda d: None)
+    try:
+        res = asyncio.run(keepalive.run_keepalive())
+        assert called == ["ds1"], called
+        assert res["checked"] == 1
+        # force 忽略空闲判断
+        called.clear()
+        asyncio.run(keepalive.run_keepalive(force=True))
+        assert set(called) == {"ds1", "ds2"}
+    finally:
+        provider_hub.clear()
