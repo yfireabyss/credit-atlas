@@ -11,7 +11,6 @@ import { URL } from 'node:url';
 import { Store } from './lib/store.js';
 import { collectAll, collectAccountUsage, setCollectPlugins } from './lib/collectors.js';
 import { uiHtml } from './lib/webui.js';
-import { consoleHtml } from './lib/console.js';
 import { PlatformService } from './lib/platform.js';
 import { initMysqlStore, mysqlConfigured } from './lib/mysql-store.js';
 import { handlePlatformApi } from './lib/platform-api.js';
@@ -207,6 +206,7 @@ try {
   setHotReloadHooks({
     providers: () => { reg.reloadState(); setCollectPlugins(reg.listProviderPlugins()); platform.reloadAccounts(); },
     taskPlugins: () => taskPlugins.load(),
+    console: () => { process.env.HOT_RELOAD_VERSION = String(Date.now()); },
     collectPlugins: () => setCollectPlugins(reg.listProviderPlugins()),
     accounts: () => platform.reloadAccounts(),
   });
@@ -1530,6 +1530,7 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
         'Pragma': 'no-cache',
       });
+      const { consoleHtml } = await import('./lib/console.js?v=' + String(Number(process.env.HOT_RELOAD_VERSION || 0)));
       return res.end(url.searchParams.get('legacy') === '1' ? uiHtml() : consoleHtml({ adminUser: ADMIN_USER }));
     }
     if (url.pathname === '/health') return sendJson(res, 200, { ok: true, lastPoll, errors: lastErrors.length, platform: platform.getStats() });
