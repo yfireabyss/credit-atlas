@@ -1,9 +1,8 @@
-FROM node:24-bookworm-slim
+FROM python:3.12-slim
 WORKDIR /app
-COPY frontend/package.json ./
-COPY frontend/server.js ./frontend/server.js
-COPY lib/console.js ./lib/console.js
+COPY frontend/server.py ./
+COPY frontend/console.html ./
 ENV PORT=8080 \
     API_TARGET=http://credit-mcp:3100
 EXPOSE 8080
-CMD ["node", "frontend/server.js"]
+CMD ["python", "server.py"]
