@@ -711,6 +711,17 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             if got_slot: slot.release(); got_slot = False
             if got_global: gslot.release(); got_global = False
             return result
+        except RelayError:
+            # 已判定的客户端错误（如流式首块前发现「对话内容过长」）：先还槽位再原样上抛。
+            # 不能落进下面通用异常分支，否则会被当成供应商故障去冷却账号、换号重试，
+            # 最后还把 400 变成 502。
+            if got_slot:
+                try: slot.release()
+                except Exception: pass
+            if got_global:
+                try: gslot.release()
+                except Exception: pass
+            raise
         except Exception as e:
             msg = str(e)
             last_err = msg[:300]
@@ -718,6 +729,12 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             if _is_context_too_large(msg):
                 log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
                             path=path, error=msg[:300], owner=vkey.get("owner"))
+                if got_slot:
+                    try: slot.release()
+                    except Exception: pass
+                if got_global:
+                    try: gslot.release()
+                    except Exception: pass
                 raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
             # 模型级门禁（套餐不含该模型 / 该路由不支持该模型名）不是账号故障：
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。

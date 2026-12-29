@@ -101,3 +101,38 @@ def test_trae_prompt_too_large_is_client_error_not_account_fault(monkeypatch):
     except gateway.RelayError as e:
         assert e.status == 400 and e.code == "context_length_exceeded"
     assert touched == []
+
+
+def test_stream_context_too_large_returns_400_not_502_and_no_cooldown(monkeypatch):
+    """流式：首块前发现超长，必须原样 400 上抛，不能被外层 except 变成 502 或去冷却账号。"""
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "a1", "platform": "Trae", "enabled": True, "healthy": True, "status": "active"},
+                     {"id": "a2", "platform": "Trae", "enabled": True, "healthy": True, "status": "active"}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    touched = []
+    monkeypatch.setattr(gateway, "_mark_account_invalid", lambda *a: touched.append("invalid"))
+    monkeypatch.setattr(gateway, "_mark_cooldown", lambda *a: touched.append("cool"))
+    monkeypatch.setattr(gateway, "_freeze_account_model", lambda *a: touched.append("freeze"))
+
+    made = []
+
+    async def stream_attempt(handle, model_id, body, timeout_ms):
+        made.append(handle)
+        raise RuntimeError("TRAE_PROMPT_TOO_LARGE 4269144 >= 1048576")
+        yield  # noqa
+
+    hook = {"platform": "Trae", "stream_attempt": stream_attempt, "complete_attempt": None,
+            "prepare_account": lambda acc: acc["id"]}
+    try:
+        asyncio.run(gateway._relay_provider(None, {"id": "k"},
+                                            {"id": "m", "platform": "trae", "upstreamModel": "m", "binding": {}},
+                                            "m", {"messages": [{"role": "user", "content": "hi"}], "stream": True},
+                                            "/v1/chat/completions", 0.0, hook))
+        assert False, "应当抛 RelayError"
+    except gateway.RelayError as e:
+        assert e.status == 400 and e.code == "context_length_exceeded"
+    # 只试了 1 个账号（没有换号重试），没有任何账号状态被改
+    assert len(made) == 1, made
+    assert touched == []
