@@ -166,7 +166,7 @@ plugin = {
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
                      "checkin", "refresh", "login", "relay"],
     "ui": {"region": False, "authCode": True,
-           "authCodeLabel": "Trae 授权码（授权页上显示的 10 分钟有效码）：", "manualToken": True,
-           "loginHint": "Trae 授权完成后页面会显示 10 分钟有效的授权码，请复制并粘贴到下方。"},
+           "authCodeLabel": "Trae 授权码（授权码，或授权完成后的整条回调链接）：", "manualToken": True,
+           "loginHint": "Trae 授权完成后：页面显示授权码就复制授权码；若浏览器跳到 http://127.0.0.1:1/authorize?... 打不开，把地址栏整条链接复制粘贴到下方即可（10 分钟内有效）。"},
     "on_load": on_load,
 }

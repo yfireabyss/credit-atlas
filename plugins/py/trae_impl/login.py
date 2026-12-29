@@ -51,20 +51,133 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     return {
         "ok": True, "loginId": login_id, "platform": "Trae", "authUrl": auth_url,
         "expiresInSec": al.LOGIN_TTL_MS // 1000, "authMode": "code",
-        "instruction": "打开授权链接并登录 Trae 账号，页面会显示 10 分钟有效的授权码；复制授权码粘贴到下方输入框，再点击「我已完成授权」。",
+        "instruction": ("打开授权链接并登录 Trae 账号。授权成功后如果浏览器跳到 http://127.0.0.1:1/authorize?... 打不开，是正常的——"
+                        "把地址栏里那整条链接（或页面显示的授权码）复制粘贴到下方输入框，再点击「我已完成授权」。"),
     }
 
 
+def _extract_auth_code(raw: str) -> dict[str, Any]:
+    """从用户粘贴的内容里取 AuthCode。支持四种形态：
+
+    1. 裸授权码：`bKDSuvyO-...`
+    2. 手机/浏览器授权后停留的整条回调地址：
+       `http://127.0.0.1:1/authorize?isRedirect=true&scope=trae&authCodeInfo={"AuthCode":"..."}&loginTraceID=...`
+       （页面打不开是正常的：127.0.0.1:1 没人监听，但地址栏里已经有授权码）
+    3. query 串：`authCodeInfo={...}&loginTraceID=...` 或 `AuthCode=...`
+    4. JSON：`{"AuthCode":"...","ExpireAt":...}`
+
+    返回 {"code": str, "traceId": str, "host": str, "expireAt": int}；取不到时 code 为空串。
+    """
+    from urllib.parse import parse_qs, unquote, urlsplit
+    text = str(raw or "").strip()
+    if not text:
+        return {"code": "", "traceId": "", "host": "", "expireAt": 0}
+    out: dict[str, Any] = {"code": "", "traceId": "", "host": "", "expireAt": 0}
+
+    def _from_json(obj: Any) -> None:
+        if not isinstance(obj, dict):
+            return
+        for k in ("AuthCode", "authCode", "auth_code", "code"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                out["code"] = v.strip()
+                break
+        for k in ("ExpireAt", "expireAt"):
+            if isinstance(obj.get(k), (int, float)) and obj.get(k):
+                out["expireAt"] = int(obj[k])
+        for k in ("LoginTraceID", "loginTraceID", "login_trace_id", "traceId"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                out["traceId"] = v.strip()
+        for k in ("host", "Host"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.startswith("http"):
+                out["host"] = v.strip()
+        # authCodeInfo 可能是字符串化 JSON（嵌套）
+        for k in ("authCodeInfo", "authCodeInfoStr"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip().startswith("{"):
+                try:
+                    _from_json(json.loads(v))
+                except Exception:
+                    pass
+
+    # 4) 纯 JSON
+    if text.startswith("{"):
+        try:
+            _from_json(json.loads(text))
+            if out["code"]:
+                return out
+        except Exception:
+            pass
+
+    # 2/3) URL 或 query 串：统一解析成 query 字典
+    q: dict[str, list[str]] = {}
+    if "?" in text or text.lower().startswith("http"):
+        try:
+            q = parse_qs(urlsplit(text if "?" in text else "http://x/?" + text).query, keep_blank_values=True)
+        except Exception:
+            q = {}
+    if not q and "=" in text and " " not in text:
+        try:
+            q = parse_qs(text, keep_blank_values=True)
+        except Exception:
+            q = {}
+    if q:
+        for name in ("authCodeInfo", "authCodeInfoStr"):
+            vals = q.get(name) or []
+            for v in vals:
+                s = unquote(v)
+                try:
+                    _from_json(json.loads(s))
+                except Exception:
+                    pass
+                if out["code"]:
+                    break
+        for name in ("AuthCode", "authCode", "auth_code", "code"):
+            if not out["code"] and (q.get(name) or []):
+                out["code"] = str(q[name][0]).strip()
+        for name in ("loginTraceID", "login_trace_id", "loginTraceId", "state"):
+            if not out["traceId"] and (q.get(name) or []):
+                out["traceId"] = str(q[name][0]).strip()
+        for name in ("host",):
+            if not out["host"] and (q.get(name) or []):
+                out["host"] = str(q[name][0]).strip()
+    if out["code"]:
+        return out
+
+    # 1) 裸授权码
+    out["code"] = text
+    return out
+
+
 def submit_code(session: dict[str, Any], code: str) -> dict[str, Any]:
-    """提交 Trae 授权页复制到的授权码。"""
+    """提交 Trae 授权码。可粘贴：授权码、整条回调地址、query 串或 JSON。
+
+    ⚠️ 手机端授权完成后浏览器会跳到 http://127.0.0.1:1/authorize?isRedirect=true&authCodeInfo={...}，
+    页面打不开（127.0.0.1:1 没有服务）是正常现象——地址栏里已经带着 AuthCode，整条复制过来即可。
+    """
     if session.get("done"):
         return {"ok": False, "error": session.get("error") or "该会话已结束，请重新生成授权链接。"}
-    value = str(code or "").strip()
+    raw = str(code or "").strip()
+    if not raw:
+        return {"ok": False, "error": "请粘贴授权码或授权完成后的整条回调链接后再提交。"}
+    parsed = _extract_auth_code(raw)
+    value = str(parsed.get("code") or "").strip()
     if not value:
-        return {"ok": False, "error": "请粘贴授权码后再提交。"}
+        return {"ok": False, "error": "没有从粘贴内容里解析出授权码（应含 authCodeInfo.AuthCode）。"}
+    # 回调里带了 loginTraceID：与本次登录会话的 traceId 对不上就提示，不静默绑定
+    trace = str(parsed.get("traceId") or "")
+    mine = str(session.get("traceId") or "")
+    if trace and mine and trace != mine:
+        return {"ok": False, "error": "这条授权链接/授权码不属于当前这次登录（loginTraceID 不匹配），请重新生成授权链接再授权。"}
     if len(value) < 8 or len(value) > 4096:
         return {"ok": False, "error": "授权码格式不正确，请确认复制的是 Trae 授权页显示的完整授权码。"}
     session["authCode"] = value
+    if parsed.get("host"):
+        session["exchangeHost"] = str(parsed["host"]).rstrip("/")
+    if parsed.get("expireAt"):
+        session["authExpireAt"] = int(parsed["expireAt"])
     return {"ok": True}
 
 
@@ -79,8 +192,9 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
                        "PlatformCode": "IDE_PC", "DeviceType": "PC", "ClientVersion": TRAE_APP_VERSION},
         "IDEVersion": TRAE_APP_VERSION,
     }
+    base_host = str(session.get("exchangeHost") or TRAE_HOST).rstrip("/")
     try:
-        status, doc = await al._request_json("POST", f"{TRAE_HOST}{TRAE_EXCHANGE_PATH}",
+        status, doc = await al._request_json("POST", f"{base_host}{TRAE_EXCHANGE_PATH}",
                                              headers={"Content-Type": "application/json", "Accept": "application/json"},
                                              json=body)
     except Exception as exc:

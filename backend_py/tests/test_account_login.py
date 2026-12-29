@@ -158,3 +158,44 @@ def test_probe_account_status_readonly(monkeypatch):
         "doc": {"auth": {"accessToken": "t", "domain": "www.codebuddy.cn"}, "account": {"uid": "u1"}}})
     res = asyncio.run(account_probe.probe_account({"platform": "WorkBuddy", "accountId": "u1"}))
     assert res["ok"] is True and res["status"] == "active"
+
+
+# ---- Trae 授权码解析：手机/浏览器授权完停在 127.0.0.1:1 回调地址，页面打不开但地址栏带 AuthCode ----
+_SAMPLE_CALLBACK = ('http://127.0.0.1:1/authorize?isRedirect=true&scope=trae&authCodeInfo=%7B%22AuthCode%22%3A%22bKDSuvyO-'
+                    'J8_GtnYtjywTMvHEO3YphoQ_C3FVLbJs74%22%2C%22ExpireAt%22%3A1798588643931%2C%22ExpireDuration%22%3A600000%7D'
+                    '&loginTraceID=05072aa4-cb4f-47b6-845f-3e81e2dd22ba&host=https%3A%2F%2Fapi.trae.com.cn&userRegion=cn')
+
+
+def test_extract_auth_code_from_mobile_callback_url():
+    got = trae_login._extract_auth_code(_SAMPLE_CALLBACK)
+    assert got["code"] == "bKDSuvyO-J8_GtnYtjywTMvHEO3YphoQ_C3FVLbJs74"
+    assert got["traceId"] == "05072aa4-cb4f-47b6-845f-3e81e2dd22ba"
+    assert got["host"] == "https://api.trae.com.cn"
+    assert got["expireAt"] == 1798588643931
+
+
+def test_extract_auth_code_shapes():
+    # 裸授权码
+    assert trae_login._extract_auth_code("bKDSuvyO-J8_GtnYtjywTMvHEO3YphoQ")["code"] == "bKDSuvyO-J8_GtnYtjywTMvHEO3YphoQ"
+    # query 串（无 scheme）
+    assert trae_login._extract_auth_code("authCodeInfo=%7B%22AuthCode%22%3A%22abc12345XYZ%22%7D")["code"] == "abc12345XYZ"
+    # JSON
+    assert trae_login._extract_auth_code('{"AuthCode":"json-code-99"}')["code"] == "json-code-99"
+    assert trae_login._extract_auth_code("")["code"] == ""
+
+
+def test_submit_code_accepts_callback_url_and_checks_trace():
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    lid = r["loginId"]
+    sess = al._SESSIONS[lid]
+    sess["traceId"] = "05072aa4-cb4f-47b6-845f-3e81e2dd22ba"
+    res = trae_login.submit_code(sess, _SAMPLE_CALLBACK)
+    assert res["ok"] is True
+    assert sess["authCode"] == "bKDSuvyO-J8_GtnYtjywTMvHEO3YphoQ_C3FVLbJs74"
+    assert sess["exchangeHost"] == "https://api.trae.com.cn"
+
+    # trace 不匹配时拒绝，不能静默绑到别的会话
+    sess2 = dict(sess); sess2["traceId"] = "another-trace"; sess2["authCode"] = ""
+    bad = trae_login.submit_code(sess2, _SAMPLE_CALLBACK)
+    assert bad["ok"] is False and "不属于当前这次登录" in bad["error"]
