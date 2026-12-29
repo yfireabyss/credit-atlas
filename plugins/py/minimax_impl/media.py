@@ -822,6 +822,88 @@ async def model_get(token: str, model_id: str, *, style: str = "openai", site: s
     return {"ok": True, "status": code, "raw": data}
 
 
+# ---------------------------------------------------------------------------
+# 旧版文本对话 v2 / T2A WebSocket（非 HTTP 流）
+#   POST /v1/text/chatcompletion_v2
+#   wss://api.minimax.cn/ws/v1/t2a_v2
+# ---------------------------------------------------------------------------
+async def text_chat_v2(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/text/chatcompletion_v2 —— 旧版文本生成接口（模型 M4 / M3.1-Flash / M3）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（MiniMax-M4 / -Highspeed / M3.1-Flash / M3）"}
+    msgs = body.get("messages")
+    if not isinstance(msgs, list) or not msgs:
+        return {"ok": False, "error": "缺少 messages"}
+    code, data, _ = await _request(token, "POST", "/v1/text/chatcompletion_v2", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+def _ws_url(site: str = "cn") -> str:
+    host = "api.minimax.io" if str(site or "cn").lower() == "global" else "api.minimax.cn"
+    return f"wss://{host}/ws/v1/t2a_v2"
+
+
+async def t2a_websocket(token: str, body: dict, site: str = "cn", timeout: float = 120.0) -> dict:
+    """通过官方 WebSocket 做流式语音合成，收集全部音频片段后返回。
+
+    协议（官方 speech-t2a-websocket）：连接 → ``task_start``（含 model / voice_setting /
+    audio_setting）→ 等 ``task_started`` → ``task_continue``（text）→ 收 ``data.audio`` 的
+    hex 片段直到 ``is_final`` → ``task_finish`` 关闭。
+    返回 ``{"ok", "audioHex", "bytes", "segments"}``。
+    """
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    text = str(body.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "缺少 text"}
+    model = str(body.get("model") or "speech-2.8-hd")
+    start_msg: dict[str, Any] = {"event": "task_start", "model": model}
+    if isinstance(body.get("voice_setting"), dict):
+        start_msg["voice_setting"] = body["voice_setting"]
+    if isinstance(body.get("audio_setting"), dict):
+        start_msg["audio_setting"] = body["audio_setting"]
+    if body.get("language_boost"):
+        start_msg["language_boost"] = body["language_boost"]
+    if body.get("voice_modify"):
+        start_msg["voice_modify"] = body["voice_modify"]
+    try:
+        import websockets
+    except Exception as exc:
+        return {"ok": False, "error": f"当前环境缺少 websockets 库：{exc}"}
+    try:
+        async with websockets.connect(_ws_url(site), additional_headers={
+                "Authorization": f"Bearer {token}"}, open_timeout=timeout,
+                max_size=None) as ws:
+            await ws.send(__import__("json").dumps(start_msg, ensure_ascii=False))
+            first = __import__("json").loads(await ws.recv())
+            if first.get("event") != "task_started":
+                return {"ok": False, "error": f"task_start 失败：{str(first)[:200]}"}
+            await ws.send(__import__("json").dumps({"event": "task_continue", "text": text},
+                                                 ensure_ascii=False))
+            chunks: list[str] = []
+            while True:
+                msg = __import__("json").loads(await ws.recv())
+                data = msg.get("data") or {}
+                audio = data.get("audio") if isinstance(data, dict) else None
+                if audio:
+                    chunks.append(str(audio))
+                if msg.get("is_final") or msg.get("event") == "task_finished":
+                    break
+            try:
+                await ws.send(__import__("json").dumps({"event": "task_finish"}))
+            except Exception:
+                pass
+    except Exception as exc:
+        return {"ok": False, "error": f"WebSocket 失败：{str(exc)[:200]}"}
+    joined = "".join(chunks)
+    return {"ok": True, "audioHex": joined, "bytes": len(joined) // 2,
+            "segments": len(chunks), "model": model}
+
+
 async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
     """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
     act = str(action or "").strip().lower()
@@ -900,6 +982,10 @@ async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dic
     if act == "model-get":
         return await model_get(token, str(b.get("modelId") or b.get("model_id") or ""),
                                style=str(b.get("style") or "openai"), site=site)
+    if act == "text-chat-v2":
+        return await text_chat_v2(token, b, site)
+    if act == "t2a-ws":
+        return await t2a_websocket(token, b, site)
     if act == "models-list":
         return await models_list(token, style=str(b.get("style") or "openai"),
                                  limit=int(b.get("limit") or 0) or None,

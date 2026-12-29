@@ -540,3 +540,43 @@ def test_model_get(monkeypatch):
     out = asyncio.run(m.model_get("sk", "MiniMax-M4"))
     assert out["ok"] and cap["url"].endswith("/v1/models/MiniMax-M4")
     assert asyncio.run(m.model_get("sk", ""))["ok"] is False
+
+
+def test_text_chat_v2(monkeypatch):
+    m = _load()
+    cap = _install(monkeypatch, m, {"choices": [{"message": {"content": "hi"}}]})
+    out = asyncio.run(m.text_chat_v2("sk", {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}))
+    assert out["ok"] and cap["url"].endswith("/v1/text/chatcompletion_v2")
+    assert asyncio.run(m.text_chat_v2("sk", {"model": "MiniMax-M4"}))["ok"] is False
+    assert asyncio.run(m.text_chat_v2("sk", {"messages": []}))["ok"] is False
+
+
+def test_t2a_websocket_collects_segments(monkeypatch):
+    """用假的 websockets 模块验证 task_start → task_continue → task_finish 流程。"""
+    m = _load()
+    sent = []
+
+    class _WS:
+        def __init__(self): self.n = 0
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def send(self, x): sent.append(x)
+        async def recv(self):
+            self.n += 1
+            if self.n == 1:
+                return '{"event":"task_started"}'
+            if self.n == 2:
+                return '{"data":{"audio":"aa"}}'
+            if self.n == 3:
+                return '{"data":{"audio":"bb"},"is_final":true}'
+            return '{}'
+
+    class _WMod:
+        @staticmethod
+        def connect(*a, **k): return _WS()
+
+    monkeypatch.setitem(sys.modules, "websockets", _WMod)
+    out = asyncio.run(m.t2a_websocket("sk", {"text": "你好", "voice_setting": {"voice_id": "v"}}))
+    assert out["ok"] and out["audioHex"] == "aabb" and out["bytes"] == 2 and out["segments"] == 2
+    assert '"task_start"' in sent[0] and '"task_continue"' in sent[1]
+    assert asyncio.run(m.t2a_websocket("sk", {"voice_setting": {}}))["ok"] is False
