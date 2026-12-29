@@ -40,6 +40,7 @@ if _HERE not in sys.path:
 
 import importlib  # noqa: E402
 from minimax_impl import checkin as _mm_checkin  # noqa: E402
+from minimax_impl import collect as _mm_collect  # noqa: E402
 from minimax_impl import login as _mm_login  # noqa: E402
 from minimax_impl import pool as _mm_pool  # noqa: E402
 from minimax_impl import probe as _mm_probe  # noqa: E402
@@ -50,6 +51,7 @@ from minimax_impl import refresh as _mm_refresh  # noqa: E402
 # 直接 import 会拿到旧代码（表现为「改了插件文件但线上行为没变」）。
 # 这里强制 reload，保证热重载真的加载到最新实现。
 mm_checkin = importlib.reload(_mm_checkin)
+mm_collect = importlib.reload(_mm_collect)
 mm_login = importlib.reload(_mm_login)
 mm_pool = importlib.reload(_mm_pool)
 mm_probe = importlib.reload(_mm_probe)
@@ -576,6 +578,13 @@ def on_load(ctx):
         result["probed"] = probed
         return result
 
+    async def models(request):
+        """官方模型目录（GET mavis/api/v1/models）。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        return await mm_collect.fetch_models()
+
     async def probe_all():
         """按凭据池逐个只读探测（membership_info），回写平台账号状态。"""
         ps = _platform_state()
@@ -623,6 +632,7 @@ def on_load(ctx):
         register_route("POST", "/api/plugins/minimax/login/poll", login_poll)
         register_route("POST", "/api/plugins/minimax/backfill-labels", backfill)
         register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all, auth, request))
+        register_route("GET", "/api/plugins/minimax/models", models)
 
     def prepare_account(acc: dict):
         account_id = str(acc.get("accountId") or acc.get("id") or "")
@@ -678,6 +688,8 @@ def on_load(ctx):
         "complete_attempt": complete_attempt,
         "probe": mm_probe.probe_minimax,
         "checkin": mm_checkin.checkin_minimax,
+        "collect_usage": mm_collect.collect_usage,
+        "collect_balances": mm_collect.collect_balances,
         "refresh": mm_refresh.refresh_minimax,
         "save_credential": mm_login.save_credential,
         "persist_account": mm_login.persist_account,
@@ -710,7 +722,8 @@ plugin = {
     "apiVersion": 1,
     "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
                    "设备码授权、凭据落库、探测与自动续期。",
-    "capabilities": ["provider", "credentials", "collectUsage", "checkin", "login", "relay", "refresh", "cache"],
+    "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
+                     "checkin", "login", "relay", "refresh", "cache"],
     "models": [
         {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7",
          "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
