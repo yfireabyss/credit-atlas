@@ -83,7 +83,8 @@ def access_token(account_id: str = "", label: str = "") -> str:
 
 
 def upsert(account: dict, credential: dict) -> dict:
-    """按 id/label 合并写入账号凭据；保留原 id、lastClaimDay 与其它未覆盖字段。"""
+    """按 id/label 合并写入账号凭据；命中已有条目（同 id 或同手机号 label）时保留原 id，
+    只更新凭据等字段（同手机号重新授权不换池 id，避免 platform.json 账号行变孤儿）。"""
     pool = read_pool()
     pool.setdefault("schemaVersion", 1)
     rows = pool.setdefault("accounts", [])
@@ -99,11 +100,19 @@ def upsert(account: dict, credential: dict) -> dict:
             break
 
     entry = dict(rows[idx]) if idx >= 0 and isinstance(rows[idx], dict) else {}
-    entry["id"] = account_id or entry.get("id") or f"acc_{os.urandom(4).hex()}"
+    if idx < 0:
+        entry["id"] = account_id or f"acc_{os.urandom(4).hex()}"
     entry["label"] = label or entry.get("label") or entry["id"]
 
     cred = dict(entry.get("credential") or {})
-    cred.update({k: v for k, v in (credential or {}).items() if v is not None})
+    for key, value in (credential or {}).items():
+        if value is None:
+            continue
+        # ⚠️ 空字符串不覆盖已有值：refreshToken 一旦被空值覆盖，
+        # 续期链就断了（旧 refresh token 也已被官方轮换作废）。
+        if value == "" and cred.get(key):
+            continue
+        cred[key] = value
     cred.setdefault("clientId", CLIENT_ID)
     cred.setdefault("scopes", list(SCOPES))
     cred.setdefault("audience", AUDIENCE)

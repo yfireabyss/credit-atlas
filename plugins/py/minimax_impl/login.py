@@ -31,6 +31,7 @@ import httpx
 
 from . import pool
 from ._core import core
+from .profile import display_name, fetch_user_info as fetch_profile
 
 CLIENT_ID = "mcode-public"
 SCOPE = "agent.default"
@@ -161,12 +162,25 @@ async def poll_login(login_id: str, site: str = "cn") -> dict:
 
     _SESSIONS.pop(login_id, None)
     expires_in = int(data.get("expires_in") or 0)
+    access_token = str(data.get("access_token"))
+    refresh_token = str(data.get("refresh_token") or "")
+
+    # 账号展示名 = 手机号（官方 user/info 的 data.userInfo.phone）。
+    # ⚠️ token 响应里只有 user_id，拿不到手机号；不查 user/info 的话，
+    # 控制台上显示的就是 "MiniMax-" 这种占位名。
+    profile = await fetch_profile(access_token, site)
+    phone = str(profile.get("phone") or "")
+    nickname = str(profile.get("name") or data.get("nickname") or data.get("account") or "")
+    user_id = str(profile.get("userId") or data.get("user_id") or data.get("sub") or "")
+
     account = {
         "platform": "MiniMax",
-        "account": str(data.get("nickname") or data.get("account") or data.get("user_id") or "MiniMax"),
-        "accountId": str(data.get("user_id") or data.get("sub") or ""),
-        "accessToken": str(data.get("access_token")),
-        "refreshToken": str(data.get("refresh_token") or ""),
+        "account": display_name(phone, nickname, user_id),
+        "phone": phone,
+        "nickname": nickname,
+        "accountId": user_id,
+        "accessToken": access_token,
+        "refreshToken": refresh_token,
         "expiresAtMs": int(time.time() * 1000) + expires_in * 1000 if expires_in else None,
     }
     persisted = persist_account(account)
@@ -174,7 +188,12 @@ async def poll_login(login_id: str, site: str = "cn") -> dict:
 
 
 def persist_account(acc: dict) -> dict:
-    """把授权得到的账号写入凭据池与 platform.json（platform.json 记录不含明文 token）。"""
+    """把授权得到的账号写入凭据池与 platform.json（platform.json 记录不含明文 token）。
+
+    ⚠️ 账号身份以**手机号**为准：同一手机号重新授权时，要复用凭据池里那条记录
+    （保留它的 id），并在 platform.json 里更新同一条账号行 —— 否则会多出一条
+    重复账号，旧行还会因为凭据过期变成 present=false 的孤儿。
+    """
     ps = core("platform_state")
     data = ps.get_platform()
     accounts = data.setdefault("accounts", [])
@@ -209,16 +228,30 @@ def persist_account(acc: dict) -> dict:
         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
                     "lastStatus": "never", "lastError": ""},
     }
+    # 先按 accountId 找（同一账号的稳定身份），再按账号行 id 找
     existing = next((a for a in accounts
                      if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                     and (str(a.get("id")) == aid or (account_id and str(a.get("accountId")) == pool_id))),
+                     and str(a.get("accountId")) == pool_id),
                     None)
+    if existing is None:
+        existing = next((a for a in accounts
+                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
+                         and str(a.get("id")) == aid),
+                        None)
+    if existing is None:
+        # 同名但 accountId 不同（历史遗留的重复账号）→ 就地合并，不新增行
+        existing = next((a for a in accounts
+                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
+                         and str(a.get("account") or "") == label and label),
+                        None)
     if existing:
         existing.update({k: v for k, v in record.items() if k != "createdAt"})
     else:
         record["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
         accounts.append(record)
     ps.save_platform(data)
+    # 同号旧记录（凭据已过期）与新记录可能并存 → 立即去重，让控制台只留一条
+    sync_accounts()
     return {"platform": "MiniMax", "account": label, "accountId": pool_id, "id": aid}
 
 
@@ -279,6 +312,162 @@ def read_pool_accounts() -> list[dict]:
             "masked": (f"{token[:6]}…{token[-4:]}(len={len(token)})" if len(token) > 12 else ("****" if token else "")),
         })
     return rows
+
+
+async def backfill_labels(site: str = "cn") -> dict:
+    """把凭据池里「占位名」的账号补成手机号。
+
+    背景：早先的授权链路不查 user/info，账号名落在 ``MiniMax-`` 这种占位串上，
+    控制台看不出是哪个号。这里逐个用官方 user/info 查手机号并回写
+    凭据池与 platform.json；已过期（401）的账号查不到，保持原样。
+
+    返回 {"ok", "checked", "updated", "failed", "items": [...]}。
+    """
+    ps = core("platform_state")
+    data = ps.get_platform()
+    accounts = data.setdefault("accounts", [])
+    items: list[dict] = []
+    updated = failed = 0
+
+    for entry in pool.accounts():
+        cred = entry.get("credential") or {}
+        token = str(cred.get("accessToken") or "")
+        label = str(entry.get("label") or "")
+        # 已经是手机号（11 位数字）就不用查了
+        if label.isdigit() and len(label) == 11:
+            continue
+        info = await fetch_profile(token, site)
+        phone = str(info.get("phone") or "")
+        if not info.get("ok") or not phone:
+            failed += 1
+            items.append({"id": entry.get("id"), "label": label, "ok": False,
+                          "error": info.get("error") or "未取到手机号"})
+            continue
+        new_label = display_name(phone, str(info.get("name") or ""), str(info.get("userId") or ""))
+        # 凭据池回写（保持原 id）
+        pool.upsert({"id": entry.get("id"), "label": new_label}, {})
+        # platform.json 账号行同步改名，并清掉同名的旧行
+        for row in accounts:
+            if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
+                continue
+            if str(row.get("accountId")) != str(entry.get("id")):
+                continue
+            row["account"] = new_label
+            row["id"] = hashlib.sha256(
+                f"MiniMax:{row.get('accountId')}/{new_label}/{pool.POOL_NAME}".encode()).hexdigest()
+            row["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        updated += 1
+        items.append({"id": entry.get("id"), "label": new_label, "ok": True, "error": ""})
+
+    ps.save_platform(data)
+    sync = sync_accounts()
+    return {"ok": True, "checked": len(items), "updated": updated, "failed": failed,
+            "items": items, "sync": sync}
+
+
+#: platform.json 账号行里需要保留的用户可编辑字段（同步时不能被覆盖掉）
+_KEEP_FIELDS = ("enabled", "priority", "weight", "checkin", "checkinEnabled",
+                "rotation", "note", "accountModelFreeze")
+
+
+def sync_accounts() -> dict:
+    """凭据池 ↔ platform.json 的一一对应同步（去重 + 清孤儿行）。
+
+    为什么要同步：同一手机号重新授权会拿到新的 user_id，凭据池里因此可能同时
+    存在「旧记录（凭据已过期 401）」与「新记录（凭据有效）」两条；控制台就会
+    出现两个同名账号，一个正常一个异常。
+
+    规则：
+
+    1. 凭据池按 label（手机号）分组，组内保留 **拿到凭据时间最新**的那条，
+       其余合并掉（凭据一并迁移到留下的那条）；
+    2. platform.json 的 MiniMax 账号行按凭据池重建：一条池记录对一行，
+       行 id 用既有口径 ``sha256(MiniMax:<poolId>/<label>/<file>)``；
+    3. 用户手动改过的字段（启用/优先级/权重/签到设置等）从旧行继承，不丢；
+    4. 凭据池里已不存在的 MiniMax 行直接删除（不再留 present=false 的孤儿）。
+    """
+    ps = core("platform_state")
+    data = ps.get_platform()
+    accounts = data.setdefault("accounts", [])
+    file_rel = pool.POOL_NAME
+
+    # ── 1. 按 label 分组去重 ──────────────────────────────────────────
+    groups: dict[str, list[dict]] = {}
+    for entry in pool.accounts():
+        label = str(entry.get("label") or "").strip() or str(entry.get("id") or "")
+        groups.setdefault(label, []).append(entry)
+
+    merged: list[dict] = []
+    for label, rows in groups.items():
+        def _rank(e: dict) -> tuple[int, int]:
+            cred = e.get("credential") or {}
+            obtained = int(cred.get("obtainedAtMs") or 0)
+            has_rt = 1 if cred.get("refreshToken") else 0
+            return (obtained, has_rt)
+
+        winner = max(rows, key=_rank)
+        for loser in rows:
+            if loser is winner:
+                continue
+            cred = winner.get("credential") or {}
+            loser_cred = loser.get("credential") or {}
+            # 赢的那条没有 refreshToken 时，把输的那条补上（续期链不能断）
+            for key, value in loser_cred.items():
+                if value and not cred.get(key):
+                    cred[key] = value
+            winner.setdefault("credential", cred)
+        winner["label"] = label
+        merged.append(winner)
+
+    pool.write_pool({"schemaVersion": 1, "enabled": True, "accounts": merged})
+
+    # ── 2. platform.json 账号行重建 ───────────────────────────────────
+    old_rows = {}
+    for row in accounts:
+        if isinstance(row, dict) and str(row.get("platform")) == "MiniMax":
+            old_rows[str(row.get("accountId"))] = row
+
+    new_rows: list[dict] = []
+    for entry in merged:
+        pool_id = str(entry.get("id") or "")
+        label = str(entry.get("label") or pool_id)
+        cred = entry.get("credential") or {}
+        aid = hashlib.sha256(f"MiniMax:{pool_id}/{label}/{file_rel}".encode()).hexdigest()
+        # 旧行按 accountId 找；accountId 变了（合并后换了赢家）就按 label 找，
+        # 这样用户在控制台改过的优先级/开关不会因为一次重新授权而丢失。
+        previous = old_rows.get(pool_id) or {}
+        if not previous:
+            previous = next((r for r in old_rows.values()
+                             if str(r.get("account") or "") == label), {})
+        record = {
+            "id": aid,
+            "platform": "MiniMax",
+            "account": label,
+            "accountId": pool_id,
+            "file": file_rel,
+            "present": True,
+            "enabled": True,
+            "healthy": True,
+            "status": "active",
+            "expiresAtMs": cred.get("expiresAtMs"),
+            "refreshable": bool(cred.get("refreshToken")),
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+            "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
+                        "lastStatus": "never", "lastError": ""},
+        }
+        for key in _KEEP_FIELDS:
+            if key in previous:
+                record[key] = previous[key]
+        if "createdAt" in previous:
+            record["createdAt"] = previous["createdAt"]
+        new_rows.append(record)
+
+    kept = [a for a in accounts
+            if not (isinstance(a, dict) and str(a.get("platform")) == "MiniMax")]
+    data["accounts"] = kept + new_rows
+    ps.save_platform(data)
+    return {"ok": True, "poolAccounts": len(merged), "platformRows": len(new_rows),
+            "removedRows": len(old_rows) - len(new_rows)}
 
 
 _ = os  # 保留 os 引用（路径拼接在 pool 中统一处理）

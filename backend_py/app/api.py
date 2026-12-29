@@ -839,17 +839,7 @@ def _write_provider_state(state: dict) -> None:
     os.replace(tmp, path)
 
 
-BUILTIN_PROVIDERS = [
-    {"id": "minimax", "name": "MiniMax", "color": "#ff7a9c", "glyph": "MM", "builtin": True,
-     "checkinInfo": "不支持",
-     # login/refresh 由 MiniMax 供应商插件（plugins/py/minimax.py）注册：
-     # 设备码授权 + refresh_token 自动续期，授权成功即写回凭据池。
-     "capabilities": ["credentials", "login", "refresh", "relay"],
-     "ui": {"region": False, "authCode": False, "manualToken": True,
-            "loginHint": "MiniMax 使用 OAuth 设备码授权：打开授权页并输入页面显示的用户码；"
-                         "授权成功后凭据立即写回凭据池，账号状态刷新为可用。"}},
-]
-
+BUILTIN_PROVIDERS = []  # 供应商全部由 plugins/py 插件声明（WorkBuddy/Trae/MiniMax/DeepSeek web 等）
 
 def _provider_list() -> list[dict]:
     """合并内置供应商 + providers.json 自定义 + 插件声明（按 id 去重），并应用启停状态。"""
@@ -2498,7 +2488,7 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
 
 
 async def _plugin_login_poll(login_id: str) -> dict | None:
-    """插件自持授权会话的轮询（MiniMax 设备码等，核心不存会话状态）。
+    """插件自持授权会话的轮询（设备码等，核心不存会话状态）。
 
     约定：插件钩子 ``login_poll(login_id)`` 返回
     ``{"state": "pending"|"done"|"error", ...}``；

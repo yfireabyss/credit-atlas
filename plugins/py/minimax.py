@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from typing import Any
 
 import httpx
@@ -41,6 +42,7 @@ import importlib  # noqa: E402
 from minimax_impl import login as _mm_login  # noqa: E402
 from minimax_impl import pool as _mm_pool  # noqa: E402
 from minimax_impl import probe as _mm_probe  # noqa: E402
+from minimax_impl import profile as _mm_profile  # noqa: E402
 from minimax_impl import refresh as _mm_refresh  # noqa: E402
 
 # ⚠️ 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，
@@ -49,6 +51,7 @@ from minimax_impl import refresh as _mm_refresh  # noqa: E402
 mm_login = importlib.reload(_mm_login)
 mm_pool = importlib.reload(_mm_pool)
 mm_probe = importlib.reload(_mm_probe)
+mm_profile = importlib.reload(_mm_profile)
 mm_refresh = importlib.reload(_mm_refresh)
 
 # ---------------------------------------------------------------------------
@@ -109,6 +112,14 @@ def _admin_guard(auth, request):
     if role not in ("admin", "superadmin"):
         return {"ok": False, "error": "需要管理员权限"}
     return None
+
+
+async def _guard(fn, auth, request):
+    """管理员守卫 + 调用。"""
+    denied = _admin_guard(auth, request)
+    if denied:
+        return denied
+    return await fn()
 
 
 def _site(cfg: dict) -> dict:
@@ -294,6 +305,64 @@ def _hit_rate(usage: dict) -> float:
     return _cache_shaping().cache_hit_rate(usage)
 
 
+def _usage_to_openai(raw: Any) -> dict:
+    """Anthropic usage → OpenAI usage（含缓存命中/写入字段，供核心 DSH/统计口径计算命中率）。"""
+    u = raw if isinstance(raw, dict) else {}
+    try:
+        inp = int(u.get("input_tokens") or 0)
+    except Exception:
+        inp = 0
+    try:
+        out = int(u.get("output_tokens") or 0)
+    except Exception:
+        out = 0
+    try:
+        cr = int(u.get("cache_read_input_tokens") or 0)
+    except Exception:
+        cr = 0
+    try:
+        cw = int(u.get("cache_creation_input_tokens") or 0)
+    except Exception:
+        cw = 0
+    prompt = inp + cr + cw
+    merged = dict(u)
+    merged.update({"prompt_tokens": prompt, "completion_tokens": out, "total_tokens": prompt + out,
+                   "prompt_tokens_details": {"cached_tokens": cr, "cache_write_tokens": cw},
+                   "prompt_cache_hit_tokens": cr, "prompt_cache_miss_tokens": inp})
+    return _normalize_usage(merged)
+
+
+def _anthropic_to_openai(data: dict, model_id: str) -> dict:
+    """Anthropic Messages 响应 → OpenAI ChatCompletion 响应。"""
+    content = data.get("content") if isinstance(data.get("content"), list) else []
+    texts, thinking, tool_calls = [], [], []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type") or "")
+        if btype == "text":
+            texts.append(str(block.get("text") or ""))
+        elif btype in ("thinking", "redacted_thinking"):
+            t = block.get("thinking")
+            if isinstance(t, str) and t:
+                thinking.append(t)
+        elif btype == "tool_use":
+            tool_calls.append({"id": str(block.get("id") or ("call_" + os.urandom(6).hex())), "type": "function",
+                               "function": {"name": str(block.get("name") or ""),
+                                            "arguments": json.dumps(block.get("input") or {}, ensure_ascii=False)}})
+    message: dict[str, Any] = {"role": "assistant", "content": "".join(texts)}
+    if thinking:
+        message["reasoning_content"] = "".join(thinking)
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    stop = str(data.get("stop_reason") or "stop")
+    finish = {"tool_use": "tool_calls", "end_turn": "stop", "max_tokens": "length", "stop_sequence": "stop"}.get(stop, stop or "stop")
+    usage = _usage_to_openai(data.get("usage"))
+    return {"id": str(data.get("id") or ("chatcmpl-mm-" + os.urandom(6).hex())),
+            "object": "chat.completion", "created": int(time.time()), "model": str(data.get("model") or model_id),
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
+
+
 # ---------------------------------------------------------------------------
 # 插件入口
 # ---------------------------------------------------------------------------
@@ -423,17 +492,116 @@ def on_load(ctx):
             return {"state": "error", "error": "缺少 loginId"}
         return await mm_login.poll_login(login_id, str(cfg.get("site") or "cn"))
 
+    async def backfill(request):
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        result = await mm_login.backfill_labels(str(cfg.get("site") or "cn"))
+        # 同步后重新探测，让状态与真实凭据一致（过期号显示 invalid、有效号显示 active）
+        probed = await probe_all()
+        result["probed"] = probed
+        return result
+
+    async def probe_all():
+        """按凭据池逐个只读探测（membership_info），回写平台账号状态。"""
+        ps = _platform_state()
+        data = ps.get_platform() if ps else {}
+        rows = []
+        for entry in mm_pool.accounts():
+            cred = entry.get("credential") or {}
+            token = str(cred.get("accessToken") or "")
+            label = str(entry.get("label") or entry.get("id") or "")
+            if not token:
+                rows.append({"account": label, "ok": False, "error": "缺少 accessToken"})
+                continue
+            res = await mm_probe.probe_minimax({"accountId": entry.get("id"), "account": label})
+            rows.append({"account": label, "ok": res.get("ok"), "error": res.get("error") or ""})
+            if ps is not None:
+                for row in data.get("accounts") or []:
+                    if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
+                        continue
+                    if str(row.get("accountId")) != str(entry.get("id")):
+                        continue
+                    row["healthy"] = bool(res.get("ok"))
+                    row["status"] = "active" if res.get("ok") else str(res.get("status") or "error")
+                    row["lastProbeAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                    row["lastProbeError"] = str(res.get("error") or "")
+        if ps is not None:
+            ps.save_platform(data)
+        return rows
+
+    def _platform_state():
+        try:
+            from app import platform_state as ps
+            return ps
+        except ImportError:
+            try:
+                from backend_py.app import platform_state as ps
+                return ps
+            except Exception:
+                return None
+
     if callable(register_route):
         register_route("GET", "/api/plugins/minimax", status)
         register_route("POST", "/api/plugins/minimax/chat", chat)
         register_route("POST", "/api/plugins/minimax/probe-cache", probe_cache)
         register_route("POST", "/api/plugins/minimax/login/start", login_start)
         register_route("POST", "/api/plugins/minimax/login/poll", login_poll)
+        register_route("POST", "/api/plugins/minimax/backfill-labels", backfill)
+        register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all, auth, request))
 
-    # 向核心注册供应商能力：探测 / 续期 / 凭据落盘 / 授权登录
+    def prepare_account(acc: dict):
+        account_id = str(acc.get("accountId") or acc.get("id") or "")
+        label = str(acc.get("account") or "")
+        rec = mm_pool.find(account_id, label) or {}
+        token = str((rec.get("credential") or {}).get("accessToken") or "").strip()
+        if not token:
+            token = str(cfg.get("apiKey") or "").strip()
+        if not token:
+            return None
+        return {"token": token}
+
+    async def complete_attempt(handle: dict, model_id: str, body: dict, timeout_ms: int):
+        token = str((handle or {}).get("token") or "")
+        if not token:
+            raise RuntimeError("MiniMax 缺少可用 accessToken")
+        payload = to_anthropic_payload(body or {}, cfg)
+        payload["model"] = str(model_id or payload.get("model") or cfg.get("model") or "MiniMax-M4")
+        call_cfg = {**cfg, "timeoutMs": int(timeout_ms or cfg.get("timeoutMs") or 120000)}
+        status_code, data = await _call_anthropic(call_cfg, token, payload)
+        if status_code != 200:
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("type")
+            raise RuntimeError(f"MiniMax HTTP {status_code} · {str(err or (data or {}).get('message') or '')[:200]}")
+        obj = _anthropic_to_openai(data if isinstance(data, dict) else {}, payload["model"])
+        return obj, obj["usage"]
+
+    def stream_attempt(handle: dict, model_id: str, body: dict, timeout_ms: int):
+        async def gen():
+            obj, usage = await complete_attempt(handle, model_id, body, timeout_ms)
+            msg = (obj.get("choices") or [{}])[0].get("message") or {}
+            finish = (obj.get("choices") or [{}])[0].get("finish_reason") or "stop"
+            delta: dict[str, Any] = {"role": "assistant"}
+            if msg.get("content"):
+                delta["content"] = msg["content"]
+            if msg.get("reasoning_content"):
+                delta["reasoning_content"] = msg["reasoning_content"]
+            if msg.get("tool_calls"):
+                delta["tool_calls"] = msg["tool_calls"]
+            yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": obj["model"],
+                   "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            yield {"id": obj["id"], "object": "chat.completion.chunk", "created": obj["created"], "model": obj["model"],
+                   "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}
+        return gen()
+
+    # 向核心注册供应商能力：转发 attempt / 探测 / 续期 / 凭据落盘 / 授权登录
     hooks = {
         "platform": "MiniMax",
         "tag": "mm",
+        "prepare_account": prepare_account,
+        "stream_attempt": stream_attempt,
+        "complete_attempt": complete_attempt,
         "probe": mm_probe.probe_minimax,
         "refresh": mm_refresh.refresh_minimax,
         "save_credential": mm_login.save_credential,
@@ -457,9 +625,13 @@ def on_load(ctx):
 plugin = {
     "id": "minimax",
     "name": "MiniMax 供应商插件",
-    "version": "1.1.0",
+    "providerName": "MiniMax",
+    "version": "1.2.0",
     "color": "#ff7a9c",
     "glyph": "MM",
+    "tag": "mm",
+    "ui": {"region": False, "authCode": False, "manualToken": True,
+           "loginHint": "MiniMax 使用 OAuth 设备码授权：打开授权页并输入页面显示的用户码；授权成功后凭据立即写回凭据池，账号状态刷新为可用。"},
     "apiVersion": 1,
     "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
                    "设备码授权、凭据落库、探测与自动续期。",
