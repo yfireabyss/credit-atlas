@@ -16,6 +16,7 @@ import { PlatformService } from './lib/platform.js';
 import { initMysqlStore, mysqlConfigured } from './lib/mysql-store.js';
 import { handlePlatformApi } from './lib/platform-api.js';
 import { checkinAccount } from './lib/checkins.js';
+import { getProvider } from './lib/providers/registry.js';
 import * as auth from './lib/auth.js';
 import * as creds from './lib/credentials.js';
 import { refreshAllCredentials, prepareCredentials } from './lib/refresh.js';
@@ -129,13 +130,14 @@ if (mysqlConfigured()) {
 }
 auth.seedUser(ADMIN_USER, ADMIN_PASS);
 
+setCollectPlugins(listProviderPlugins());
 const store = new Store(path.join(DATA, 'usage.sqlite'));
 const platform = new PlatformService({
   dataDir: DATA,
   credDir: CRED_DIR,
   credentials: creds,
   refreshAllCredentials,
-  checkinHandler: checkinAccount,
+  checkinHandler: account => (getProvider(account.platform)?.checkin || checkinAccount)(account),
   // 轮换策略「按积分包到期时间优先 / 按余额优先」需要积分与到期数据：从账本库最新余额 + 30 天内到期积分包计算
   // 多用户积分：网关虚拟密钥带 owner 时，按用户积分余额检查与扣减（1 积分 = 1000 tokens，向上取整）
   userHooks: {
