@@ -148,7 +148,6 @@ try {
 } catch { /* ignore */ }
 
 setCollectPlugins(listProviderPlugins());
-await platform.ready;
 const store = new Store(path.join(DATA, 'usage.sqlite'));
 const platform = new PlatformService({
   dataDir: DATA,
@@ -199,6 +198,7 @@ const platform = new PlatformService({
     }
   },
 }).start();
+await platform.ready;
 
 // 平台效率系数（由 analyze_efficiency.py 从真实 session 日志 + 账单生成）。
 // 每次 dashboard 请求时读取，避免改系数后要重启容器。
