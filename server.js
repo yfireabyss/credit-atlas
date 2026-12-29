@@ -214,7 +214,7 @@ async function loadBackendPlugins() {
         const mod = await import(path.join(dir, name) + '?v=' + Date.now());
         const pl = mod.plugin || mod.default;
         if (pl && typeof pl.onLoad === 'function') {
-          pl.onLoad({ registerRoute: registerPluginRoute, platform, auth, cache });
+          pl.onLoad({ registerRoute: registerPluginRoute, platform, auth, cache, store, rbac, taskPlugins });
           console.log('[plugins] loaded', pl.id || name);
         }
       } catch (e) { console.error('[plugins] load failed', name, String(e?.message || e).slice(0, 120)); }
@@ -387,7 +387,7 @@ async function issueLogin(req, res, user, method = 'password', remember = false)
   const refreshHash = crypto.createHash('sha256').update(refreshRaw).digest('hex');
   const refreshTtl = remember ? 30 * 86400000 : 7 * 86400000;
   await cache.set('refresh:' + refreshHash, JSON.stringify({ user, sid, exp: Date.now() + refreshTtl }), refreshTtl);
-  res.setHeader('Set-Cookie', `ct_refresh=${refreshRaw}; Path=/api/auth; HttpOnly; SameSite=${process.env.FRONTEND_ORIGIN ? 'None; Secure' : 'Strict'}; Max-Age=${Math.floor(refreshTtl / 1000)}; new_api_has_session=1; Path=/`);
+  res.setHeader('Set-Cookie', `ct_refresh=${refreshRaw}; Path=/api/auth; HttpOnly; SameSite=${process.env.FRONTEND_ORIGIN ? 'Lax' : 'Strict'}; Max-Age=${Math.floor(refreshTtl / 1000)}; new_api_has_session=1; Path=/`);
   auth.recordLogin(user);
   return sendJson(res, 200, { token: accessToken, access_token: accessToken, token_type: 'Bearer', access_expires_at: Math.floor(Date.now() / 1000) + 900,
     user: uinfo, role: uinfo?.role || 'user', session: { sid, current: true, login_method: method, ip: clientIp(req), expires_at: Date.now() + ttlMs }, expiresAt: Date.now() + 900 * 1000 });
@@ -460,7 +460,7 @@ async function handleApi(req, res, url) {
     const nr = crypto.randomBytes(32).toString('hex');
     const nh = crypto.createHash('sha256').update(nr).digest('hex');
     await cache.set('refresh:' + nh, JSON.stringify({ user: rec.user, sid, exp: Date.now() + 7 * 86400000 }), 7 * 86400000);
-    res.setHeader('Set-Cookie', `ct_refresh=${nr}; Path=/api/auth; HttpOnly; SameSite=${process.env.FRONTEND_ORIGIN ? 'None; Secure' : 'Strict'}; Max-Age=${7 * 86400}; new_api_has_session=1; Path=/`);
+    res.setHeader('Set-Cookie', `ct_refresh=${nr}; Path=/api/auth; HttpOnly; SameSite=${process.env.FRONTEND_ORIGIN ? 'Lax' : 'Strict'}; Max-Age=${7 * 86400}; new_api_has_session=1; Path=/`);
     const accessToken = signJwt({ sub: rec.user, role: u.role, sid, av: u.auth_version || 0 }, 900);
     return sendJson(res, 200, { token: accessToken, access_token: accessToken, session: { sid, current: true } });
   }
@@ -1563,7 +1563,15 @@ const server = http.createServer(async (req, res) => {
       return await platform.handleRelay(req, res, null, '/v1' + url.pathname + url.search);
     }
     const pluginHandler = pluginRoutes.get(`${req.method} ${url.pathname}`);
-    if (pluginHandler) { const body = await readBody(req); return sendJson(res, 200, await pluginHandler({ req, url, body })); }
+    if (pluginHandler) {
+      const pid = String(url.pathname.split('/').pop() || '');
+      if (pid !== 'framework-status' && pid !== 'provider-registry' && pid !== 'monitor' && pid !== 'analytics' && pid !== 'user-management' && pid !== 'relay') {
+        const ident = identify(req, url);
+        if (!ident || !['admin', 'superadmin'].includes(auth.normalizeRole(ident.role))) return sendJson(res, 403, { error: '需要管理员权限' });
+      }
+      const body = req.method === 'GET' ? {} : await readBody(req);
+      return sendJson(res, 200, await pluginHandler({ req, url, body }));
+    }
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     if (url.pathname.startsWith('/mcp/')) return await handleMcp(req, res, url);
     if (url.pathname === '/' || url.pathname === '/index.html') {
