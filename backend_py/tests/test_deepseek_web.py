@@ -162,3 +162,34 @@ def test_relay_provider_dispatch_for_deepseek_web(monkeypatch):
                                               {"messages": [{"role": "user", "content": "hi"}]}, "/chat/completions", 0.0, hook))
     assert res["choices"][0]["message"]["content"] == "ok"
     assert calls == ["deepseek-web-1"]
+
+
+def test_stream_with_tools_splits_complete_into_chunks(monkeypatch):
+    """带 tools 的流式：先非流式聚合，再拆成 OpenAI SSE chunk（role→tool_calls→finish）。"""
+    import asyncio
+    import importlib
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay_mod = importlib.import_module("deepseek_web_impl.relay")
+
+    async def fake_complete(cred, model_id, body, timeout_ms):
+        result = {"id": "c1", "choices": [{"message": {"role": "assistant", "content": None,
+                  "tool_calls": [{"id": "t1", "type": "function",
+                                  "function": {"name": "get_time", "arguments": "{\"tz\":\"Asia/Shanghai\"}"}}]},
+                  "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}
+        return result, result["usage"]
+
+    monkeypatch.setattr(relay_mod.dsw, "chat_complete", fake_complete)
+
+    async def collect():
+        it = relay_mod.stream_attempt({"credential": {"id": "x"}}, "deepseek-chat", {"tools": [{"type": "function"}], "model": "m"}, 1000)
+        return [c async for c in it]
+
+    chunks = asyncio.run(collect())
+    assert chunks[0]["choices"][0]["delta"].get("role") == "assistant"
+    tc = next(c for c in chunks if c["choices"][0]["delta"].get("tool_calls"))
+    assert tc["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "get_time"
+    last = chunks[-1]["choices"][0]
+    assert last["finish_reason"] == "tool_calls"
+    assert last["delta"] == {}
+    assert chunks[-1]["usage"]["completion_tokens"] == 3
