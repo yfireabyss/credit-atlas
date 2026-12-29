@@ -181,6 +181,8 @@ def test_relay_provider_plan_gate_all_accounts_clear_error(monkeypatch):
 
     monkeypatch.setattr(gateway, "log_request", fake_log)
     gateway._ACCOUNT_COOLDOWN.clear()
+    invalidated = []
+    monkeypatch.setattr(gateway, "_mark_account_invalid", lambda acc, reason, error: invalidated.append(acc["id"]))
 
     async def complete(handle, model_id, body, timeout_ms):
         if handle == "b1":
@@ -200,8 +202,9 @@ def test_relay_provider_plan_gate_all_accounts_clear_error(monkeypatch):
         assert exc.status == 400
         assert exc.code == "model_unavailable"
     assert gateway._ACCOUNT_COOLDOWN.get("b1", 0) <= gateway.time.time()
-    # b2 是 401 凭据被拒 → 属于账号故障，应被冷却
-    assert gateway._ACCOUNT_COOLDOWN.get("b2", 0) > gateway.time.time()
+    # b2 是 401 凭据被拒 → 账号确定失效，核心直接标记失效（不再冷却，也不再进轮换）
+    assert invalidated == ["b2"]
+    assert gateway._ACCOUNT_COOLDOWN.get("b2", 0) <= gateway.time.time()
     # 失败请求也要能落库：path 必须是关键字参数（不能顶到 input_tokens）
     assert captured["kwargs"].get("path") == "/v1/chat/completions"
     assert captured["args"][3] == 400
@@ -249,3 +252,51 @@ def test_relay_provider_balance_error_beats_later_401(monkeypatch):
         assert False
     except gateway.RelayError as exc:
         assert exc.status == 402 and exc.code == "insufficient_balance"
+
+
+def test_account_dead_filters_invalid_expired_disabled():
+    now = 1799128552751
+    assert gateway._account_dead({"id": "a", "status": "invalid"}, now) is True
+    assert gateway._account_dead({"id": "a", "healthy": False}, now) is True
+    assert gateway._account_dead({"id": "a", "enabled": False}, now) is True
+    assert gateway._account_dead({"id": "a", "expiresAtMs": now - 1}, now) is True
+    assert gateway._account_dead({"id": "a", "healthy": True, "status": "active"}, now) is False
+
+
+def test_is_auth_error_detects_token_failures():
+    assert gateway._is_auth_error("MiniMax HTTP 401 · invalid access token") is True
+    assert gateway._is_auth_error("HTTP 500 upstream boom") is False
+
+
+def test_relay_provider_skips_invalid_accounts(monkeypatch):
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "bad", "platform": "Trae", "enabled": True, "healthy": False, "status": "invalid"},
+                     {"id": "good", "platform": "Trae", "enabled": True, "healthy": True, "status": "active"}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    calls = []
+
+    async def complete(handle, model_id, body, timeout_ms):
+        calls.append(handle)
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}, {}
+
+    hook = {"platform": "Trae", "stream_attempt": lambda *a: None, "complete_attempt": complete,
+            "prepare_account": lambda acc: acc["id"]}
+    asyncio.run(gateway._relay_provider(None, {"id": "k"}, _entry(), "m", {"messages": [{"role": "user", "content": "hi"}]}, "/v1/chat/completions", 0.0, hook))
+    assert calls == ["good"]
+
+
+def test_relay_provider_no_account_available(monkeypatch):
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "bad", "platform": "Trae", "enabled": True, "healthy": False, "status": "invalid"}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    hook = {"platform": "Trae", "stream_attempt": lambda *a: None, "complete_attempt": None,
+            "prepare_account": lambda acc: acc["id"]}
+    try:
+        asyncio.run(gateway._relay_provider(None, {"id": "k"}, _entry(), "m", {"messages": [{"role": "user", "content": "hi"}]}, "/v1/chat/completions", 0.0, hook))
+        assert False
+    except gateway.RelayError as exc:
+        assert exc.status == 503 and exc.code == "no_available_account"

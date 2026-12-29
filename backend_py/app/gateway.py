@@ -143,6 +143,87 @@ def _is_balance_error(msg: str) -> bool:
             or "1008" in m or "额度不足" in m or "余额不足" in m)
 
 
+_DEAD_STATUS = {"disabled", "invalid", "expired"}
+
+
+def _account_dead(acc: dict, now_ms: int) -> bool:
+    """账号是否已确定不可用：停用、缺失、状态失效/过期、显式不健康、凭据已过有效期。
+
+    账号可用性判定是核心职责：插件只提供协议级 attempt，是否值得打这个账号由核心统一裁决。
+    """
+    if acc.get("enabled", True) is False or acc.get("present", True) is False:
+        return True
+    if str(acc.get("status") or "").strip().lower() in _DEAD_STATUS:
+        return True
+    if acc.get("healthy") is False:
+        return True
+    exp = int(acc.get("expiresAtMs") or 0)
+    return bool(exp and exp < now_ms)
+
+
+def _is_auth_error(msg: str) -> bool:
+    """鉴权类失败：401 / token 失效 / 未授权。这类错误重试同账号不会恢复，应移出轮换。"""
+    text = str(msg or "")
+    lower = text.lower()
+    if "401" in text:
+        return True
+    return any(k in lower for k in ("invalid access token", "invalid token", "unauthorized",
+                                    "invalid_grant", "invalid api key", "authentication failed",
+                                    "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+
+
+def _model_frozen(data: dict, acc: dict, model_id: str) -> bool:
+    """「账号-模型」冻结是否仍在生效（限流/额度耗尽写入 accountModelFreeze）。"""
+    fm = data.get("accountModelFreeze")
+    if not isinstance(fm, dict) or not fm:
+        return False
+    aid = str(acc.get("id") or acc.get("accountId") or "")
+    now_ms = int(time.time() * 1000)
+    want = str(model_id or "").lower()
+    for rec in fm.values():
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("accountId") or "") != aid:
+            continue
+        if str(rec.get("modelKey") or rec.get("modelId") or "").lower() != want:
+            continue
+        if int(rec.get("frozenUntil") or 0) > now_ms:
+            return True
+    return False
+
+
+def _mark_account_invalid(acc: dict, reason: str, error: str) -> None:
+    """把确定失效的账号写回 platform.json：核心持有账号状态，后续轮换直接跳过。
+
+    只在状态确有变化时落盘，避免每次 401 都整文件重写。
+    """
+    aid = str(acc.get("id") or acc.get("accountId") or "")
+    if not aid:
+        return
+    try:
+        from .platform_state import get_platform, save_platform
+        data = get_platform()
+        plat = str(acc.get("platform") or "").lower()
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        changed = False
+        for row in data.get("accounts") or []:
+            if str(row.get("id") or row.get("accountId") or "") != aid:
+                continue
+            if plat and str(row.get("platform") or "").lower() != plat:
+                continue
+            if row.get("healthy") is False and str(row.get("status") or "") == "invalid":
+                break
+            row.update({"healthy": False, "status": "invalid",
+                        "lastError": str(error or "")[:300], "lastProbeError": str(error or "")[:300],
+                        "lastProbeAt": now_iso, "invalidReason": reason, "updatedAt": now_iso})
+            changed = True
+            break
+        if changed:
+            save_platform(data)
+    except Exception:
+        pass
+
+
 def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
     """对外错误不暴露具体后台供应商与上游原文，只给中性提示（细节只写服务端日志/请求表）。"""
     msg = str(last_err or "")
@@ -435,13 +516,25 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     platform_id = str(entry.get("platform") or "").lower()
     acc_platform = str(hook.get("platform") or platform_id).lower()
     data = get_platform()
-    accounts = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == acc_platform
-                and a.get("enabled", True) and a.get("status") != "disabled"]
+    now_ms = int(time.time() * 1000)
+    model_id = entry.get("upstreamModel") or model
+    pool = [a for a in data.get("accounts", []) if str(a.get("platform") or "").lower() == acc_platform]
+    accounts = [a for a in pool if not _account_dead(a, now_ms)]
+    if accounts:
+        fresh = [a for a in accounts if not _model_frozen(data, a, model_id)]
+        if fresh:  # 被冻结的账号-模型只在无其它候选时兜底，不抢占健康账号
+            accounts = fresh
+    if not accounts:
+        st, pub_msg, pub_code = (503, "该模型当前没有可用账号（账号已失效、过期或停用），请重新授权或更换模型",
+                                 "no_available_account")
+        log_request(vkey.get("id"), platform_id, model, st, int((time.monotonic() - started) * 1000),
+                    path=path, error=f"{hook.get('platform') or platform_id} 无可轮换账号（共 {len(pool)} 个）",
+                    owner=vkey.get("owner"))
+        raise RelayError(st, pub_msg, pub_code)
     accounts = _order_accounts(accounts)
     affinity_key = _cache_affinity_key(str(entry.get("upstreamModel") or model), body)
     accounts = _affinity_prefer(accounts, affinity_key)
     timeout_ms = _stream_timeout_ms()
-    model_id = entry.get("upstreamModel") or model
     last_err = f"没有可用的 {hook.get('platform') or platform_id} 账号"
     gate_err = ""  # 模型级门禁（套餐/模型不可用）优先于后续账号的 401 等噪声，用于最终对外提示
     for acc in accounts:
@@ -476,6 +569,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     try: await agen.aclose()
                     except Exception: pass
                     last_err = str(e)[:300]
+                    if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)):
+                        _mark_account_invalid(acc, "auth", str(e))
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
                     if got_slot:
@@ -561,7 +656,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             # 模型级门禁（套餐不含该模型 / 该路由不支持该模型名）不是账号故障：
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
             if _upstream_gate_code(msg) is None:
-                _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
+                if _is_auth_error(msg):
+                    _mark_account_invalid(acc, "auth", msg)
+                else:
+                    _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             else:
                 gate_err = msg[:300]
             if _is_balance_error(msg):
