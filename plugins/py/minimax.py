@@ -318,10 +318,12 @@ def _count_breakpoints(payload: dict) -> int:
 def _headers(cfg: dict, token: str) -> dict:
     headers = {"content-type": "application/json", "accept": "application/json",
                "anthropic-version": ANTHROPIC_VERSION}
-    if str(cfg.get("authMode") or "apikey").lower() == "oauth":
-        headers["authorization"] = f"Bearer {token}"
+    tok = str(token or "")
+    # mmoat_ 前缀是 OAuth access token，必须走 Bearer；显式 oauth 模式同理，其余才用 API Key。
+    if tok.startswith("mmoat_") or str(cfg.get("authMode") or "apikey").lower() == "oauth":
+        headers["authorization"] = f"Bearer {tok}"
     else:
-        headers["x-api-key"] = token
+        headers["x-api-key"] = tok
     return headers
 
 
@@ -704,7 +706,7 @@ plugin = {
         "type": "object",
         "properties": {
             "site": {"type": "string", "enum": ["cn", "global"], "default": "cn"},
-            "authMode": {"type": "string", "enum": ["apikey", "oauth"], "default": "apikey"},
+            "authMode": {"type": "string", "enum": ["apikey", "oauth"], "default": "oauth"},
             "baseUrl": {"type": "string", "default": "https://api.minimax.cn/anthropic"},
             "apiKey": {"type": "string", "default": ""},
             "model": {"type": "string", "default": "MiniMax-M4"},

@@ -106,3 +106,11 @@ def test_minimax_tool_roundtrip_payload_and_stream_chunks(monkeypatch):
     assert tc["index"] == 0 and tc["function"]["name"] == "get_weather"
     assert tc["function"]["arguments"] == '{"city": "上海"}'
     assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_minimax_oauth_token_uses_bearer_header():
+    mod = _load()
+    assert mod._headers({"authMode": "apikey"}, "mmoat_abc")["authorization"] == "Bearer mmoat_abc"
+    assert "x-api-key" not in mod._headers({"authMode": "apikey"}, "mmoat_abc")
+    assert mod._headers({"authMode": "apikey"}, "sk-api-key")["x-api-key"] == "sk-api-key"
+    assert mod._headers({"authMode": "oauth"}, "other-token")["authorization"] == "Bearer other-token"
