@@ -3,7 +3,7 @@
 前后端完全分离，前端容器只提供静态页面（`credit-frontend`），全部数据经 HTTP API 与后端容器（`credit-mcp`）交换；数据库容器（`credit-mysql`）只由后端访问。
 
 ## 基础约定
-- Base URL：`CONSOLE_API_BASE`（默认 `http://192.168.188.11:3100`），前端页面 `API_BASE` 由环境变量注入 `window.__ATLAS_BOOT__.apiBase`。
+- Base URL：浏览器侧使用同源相对路径（前端容器在 `http://<host>:18080` 反代 `/api`、`/v1` 到后端 `credit-mcp:3100`）；直接调用后端为 `http://<host>:3100`。容器间用 Compose 服务名 DNS（`mysql:3306`、`http://credit-mcp:3100`），不硬编码容器 IP。
 - 鉴权：`Authorization: Bearer <JWT>`（15 分钟短效）；`ct_refresh` HttpOnly Cookie 单次轮换；跨域时 `Access-Control-Allow-Credentials: true` + `SameSite=None; Secure`。
 - 统一响应：成功返回 JSON 对象或 `{ data: [...] }`；失败返回 `{ error: "..." }`。
 - 流式：`GET /api/monitor/stream?token=<JWT>` 为 `text/event-stream`，1.5 秒一帧。

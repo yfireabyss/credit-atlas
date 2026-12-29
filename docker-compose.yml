@@ -65,13 +65,16 @@ services:
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
   credit-frontend:
-    build: ./frontend
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
     image: credit-frontend:1.0
     container_name: credit-frontend
     restart: unless-stopped
     environment:
       PORT: "8080"
-      API_BASE: ${CONSOLE_API_BASE:-http://192.168.188.11:3100}
+      API_TARGET: http://credit-mcp:3100
+      # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
     ports:
       - "192.168.1.5:18080:8080"
       - "192.168.188.11:18080:8080"
