@@ -9,6 +9,7 @@ from .db import db
 from .config import settings
 from .platform_state import find_virtual_key, get_platform
 from . import workbuddy_direct, trae_direct
+from .free_quota import note_free_model_window
 
 _ACCOUNT_COOLDOWN: dict[str, float] = {}
 _ACCOUNT_COOLDOWN_UNTIL_FILE = None
@@ -334,6 +335,11 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
                     except Exception: pass
                     last_err = str(e)[:300]
                     continue
+                try:
+                    note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
+                                           (entry.get("binding") or {}))
+                except Exception:
+                    pass
                 async def gen():
                     saw_finish = False
                     cid = first.get("id") or "chatcmpl"
@@ -374,6 +380,10 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
             result, usage = await workbuddy_direct.chat_complete(found["doc"], salt, model_id, body, timeout_ms)
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("WorkBuddy 返回空消息")
+            try:
+                note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id, entry.get("binding") or {})
+            except Exception:
+                pass
             log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000),
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
             return result
@@ -381,6 +391,17 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
             msg = str(e)
             last_err = msg[:300]
             _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 300, 60))
+            if "429" in msg:
+                try:
+                    from .free_quota import _parse_reset
+                    note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
+                                           entry.get("binding") or {}, _parse_reset(msg))
+                except Exception:
+                    pass
+                try:
+                    _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
+                except Exception:
+                    pass
             continue
     raise RelayError(502, f"WorkBuddy 直连失败：{last_err}", "upstream_error")
 
@@ -434,3 +455,37 @@ async def _relay_trae(request: Request, vkey: dict, entry: dict, model: str, bod
             _mark_cooldown(acc.get("id") or acc.get("accountId"), _cooldown_for(msg, 120, 30))
             continue
     raise RelayError(502, f"Trae 直连失败：{last_err}", "upstream_error")
+
+
+def _parse_reset_simple(msg: str) -> int | None:
+    try:
+        from .free_quota import _parse_reset
+        return _parse_reset(msg)
+    except Exception:
+        return None
+
+
+def _freeze_account_model(acc: dict, model_id: str, reason: str, error: str, until_ms: int | None) -> None:
+    """把「账号-模型」写入 platform.json 的 accountModelFreeze，供限流冻结看板与冷却倒计时展示。"""
+    try:
+        from .platform_state import get_platform, save_platform
+        data = get_platform()
+        fm = data.get("accountModelFreeze")
+        if not isinstance(fm, dict):
+            fm = {}
+            data["accountModelFreeze"] = fm
+        aid = acc.get("id") or acc.get("accountId")
+        key = f"{aid}\x00{model_id}"
+        prev = fm.get(key) if isinstance(fm.get(key), dict) else {}
+        now = int(time.time() * 1000)
+        until = until_ms if until_ms and until_ms > now else now + int((data.get("settings") or {}).get("accountModelCooldownMs") or 1800000)
+        rec = {"accountId": aid, "platform": acc.get("platform") or "WorkBuddy", "account": acc.get("account"),
+               "accountIdText": acc.get("accountId"), "modelId": model_id, "modelKey": str(model_id).lower(),
+               "reason": reason, "error": str(error or "")[:300],
+               "consecutiveFreezes": int(prev.get("consecutiveFreezes") or 0) + 1,
+               "frozenAt": prev.get("frozenAt") or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+               "frozenUntil": int(until)}
+        fm[key] = rec
+        save_platform(data)
+    except Exception:
+        pass

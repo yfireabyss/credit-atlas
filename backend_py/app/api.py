@@ -35,6 +35,7 @@ from .platform_state import (
 )
 from .store import balances, credits_detail, dashboard, expiring, monitor_snapshot, usage_query
 from . import checkins as _checkins
+from . import free_quota as _free_quota
 
 try:
     from . import security as _security
@@ -65,6 +66,7 @@ PLUGIN_MANAGER: Any = None
 PLUGIN_RESULT: dict[str, Any] = {"routes": {}, "manifests": [], "errors": {}, "slots": []}
 HOT_RELOAD_STATE: dict[str, Any] = {"enabled": True, "intervalMs": settings.hot_reload_interval_ms, "mode": "local"}
 CHECKIN_TASK: asyncio.Task | None = None
+FREE_QUOTA_TASK: asyncio.Task | None = None
 
 
 # ---------- 基础工具 ----------
@@ -298,15 +300,20 @@ async def lifespan(application: FastAPI):
         CHECKIN_TASK = asyncio.create_task(_checkins.checkin_scheduler_loop())
     except Exception:
         CHECKIN_TASK = None
+    try:
+        FREE_QUOTA_TASK = asyncio.create_task(_free_quota.free_quota_scheduler_loop())
+    except Exception:
+        FREE_QUOTA_TASK = None
     yield
-    if CHECKIN_TASK is not None:
-        CHECKIN_TASK.cancel()
-        try:
-            await CHECKIN_TASK
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+    for _task in (CHECKIN_TASK, FREE_QUOTA_TASK):
+        if _task is not None:
+            _task.cancel()
+            try:
+                await _task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
     try:
         db.close()
     except Exception:
@@ -1430,12 +1437,84 @@ async def api_gateway_requests(request: Request):
     return {"data": rows, "requests": rows}
 
 
+def _freeze_map(data: dict | None = None) -> dict:
+    data = data or get_platform()
+    fm = data.get("accountModelFreeze")
+    return fm if isinstance(fm, dict) else {}
+
+
+def _freeze_list(data: dict, active_only: bool = False) -> list[dict]:
+    now = int(time.time() * 1000)
+    out = []
+    for key, rec in _freeze_map(data).items():
+        if not isinstance(rec, dict):
+            continue
+        until = float(rec.get("frozenUntil") or 0)
+        active = until > now
+        if active_only and not active:
+            continue
+        item = dict(rec)
+        item["key"] = key
+        item["active"] = active
+        item["remainingMs"] = max(0, int(until - now))
+        out.append(item)
+    out.sort(key=lambda x: float(x.get("frozenUntil") or 0))
+    return out
+
+
+def _free_quota_list(data: dict) -> list[dict]:
+    """WorkBuddy 免费模型 24h 配额窗口：下次可激活/重置倒计时。"""
+    now = int(time.time() * 1000)
+    out = []
+    for key, w in (data.get("freeQuotaWindows") or {}).items():
+        if not isinstance(w, dict):
+            continue
+        next_at = float(w.get("nextAt") or 0)
+        out.append({"key": key, "accountId": w.get("accountId"), "platform": w.get("platform") or "workbuddy",
+                    "modelId": w.get("modelId"), "startedAt": w.get("startedAt"), "nextAt": next_at,
+                    "remainingMs": max(0, int(next_at - now)), "updatedAt": w.get("updatedAt"),
+                    "lastResult": w.get("lastResult"), "activatedCount": w.get("activatedCount") or 0})
+    out.sort(key=lambda x: x["nextAt"])
+    return out
+
+
 @app.get("/api/platform/account-models")
 @app.get("/v1/api/platform/account-models")
 async def api_account_models(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"entries": [], "frozen": []}
+    data = get_platform()
+    now = int(time.time() * 1000)
+    accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False and a.get("enabled") is not False]
+    fmap = _freeze_map(data)
+    entries = []
+    for e in _platform_models():
+        if not isinstance(e, dict):
+            continue
+        for pkey, binding in (e.get("bindings") or {}).items():
+            if not isinstance(binding, dict) or binding.get("enabled", True) is False:
+                continue
+            platform = "WorkBuddy" if pkey == "workbuddy" else ("Trae" if pkey == "trae" else str(pkey))
+            plat_accounts = [a for a in accounts if str(a.get("platform")) == platform]
+            if not plat_accounts:
+                continue
+            available, frozen = [], []
+            for acc in plat_accounts:
+                rec = fmap.get(f"{acc.get('id')}\x00{binding.get('modelId')}") or fmap.get(f"{acc.get('id')}\x00{e.get('id')}")
+                if rec and float(rec.get("frozenUntil") or 0) > now:
+                    frozen.append({"accountId": acc.get("id"), "account": acc.get("account"), "accountIdText": acc.get("accountId"),
+                                   "reason": rec.get("reason"), "error": rec.get("error"), "frozenAt": rec.get("frozenAt"),
+                                   "frozenUntil": rec.get("frozenUntil")})
+                else:
+                    available.append({"accountId": acc.get("id"), "account": acc.get("account"), "accountIdText": acc.get("accountId")})
+            rate = binding.get("creditMultiplier")
+            entries.append({"id": e.get("id"), "name": e.get("name") or e.get("id"), "platform": pkey, "platformName": platform,
+                            "modelId": binding.get("modelId"), "creditMultiplier": float(rate or 0),
+                            "isFree": rate is not None and float(rate) == 0, "exposed": e.get("exposed") is True,
+                            "accounts": len(plat_accounts), "availableCount": len(available), "frozenCount": len(frozen),
+                            "available": available, "frozen": frozen})
+    return {"updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "lastProbe": data.get("modelProbe") or None,
+            "entries": entries}
 
 
 @app.get("/api/platform/account-model-freezes")
@@ -1443,7 +1522,115 @@ async def api_account_models(request: Request):
 async def api_account_model_freezes(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"frozen": get_platform().get("accountModelFreeze") or {}}
+    data = get_platform()
+    active_only = request.query_params.get("active") == "1"
+    return {"data": _freeze_list(data, active_only), "lastProbe": data.get("modelProbe") or None}
+
+
+@app.post("/api/platform/free-quota/tick")
+@app.post("/v1/api/platform/free-quota/tick")
+async def api_platform_free_quota_tick(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return await _free_quota.free_quota_tick()
+
+
+@app.get("/api/platform/free-quota")
+@app.get("/v1/api/platform/free-quota")
+async def api_platform_free_quota(request: Request):
+    """WorkBuddy 免费模型配额窗口与倒计时（供前端展示）。"""
+    _, err = _require_admin(request)
+    if err: return err
+    data = get_platform()
+    return {"data": _free_quota_list(data), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+
+
+@app.post("/api/platform/account-model-freezes/unfreeze")
+@app.post("/v1/api/platform/account-model-freezes/unfreeze")
+async def api_account_model_unfreeze(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    account_id = str(body.get("accountId") or "")
+    model_id = str(body.get("modelId") or "")
+    data = get_platform()
+    fm = _freeze_map(data)
+    removed = 0
+    for k in list(fm.keys()):
+        rec = fm[k]
+        if isinstance(rec, dict) and str(rec.get("accountId")) == account_id and str(rec.get("modelId")) == model_id:
+            del fm[k]; removed += 1
+    if removed:
+        data["accountModelFreeze"] = fm
+        save_platform(data)
+    return {"ok": removed > 0, "removed": removed}
+
+
+@app.post("/api/platform/account-model-freezes/unfreeze-account")
+@app.post("/v1/api/platform/account-model-freezes/unfreeze-account")
+async def api_account_model_unfreeze_account(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    account_id = str(body.get("accountId") or "")
+    data = get_platform()
+    fm = _freeze_map(data)
+    removed = 0
+    for k in list(fm.keys()):
+        if isinstance(fm[k], dict) and str(fm[k].get("accountId")) == account_id:
+            del fm[k]; removed += 1
+    if removed:
+        data["accountModelFreeze"] = fm
+        save_platform(data)
+    return {"ok": True, "removed": removed}
+
+
+@app.post("/api/platform/account-model-freezes/freeze")
+@app.post("/v1/api/platform/account-model-freezes/freeze")
+async def api_account_model_freeze(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    account_id = str(body.get("accountId") or "")
+    model_id = str(body.get("modelId") or "")
+    if not account_id or not model_id:
+        return _err("缺少 accountId 或 modelId", 400)
+    data = get_platform()
+    fm = _freeze_map(data)
+    key = f"{account_id}\x00{model_id}"
+    prev = fm.get(key) or {}
+    now_ms = int(time.time() * 1000)
+    until = int(body.get("frozenUntilMs") or 0) or (now_ms + 1800000)
+    rec = {"accountId": account_id, "modelId": model_id, "reason": body.get("reason") or "manual",
+           "error": str(body.get("error") or "手动冻结")[:300], "frozenAt": prev.get("frozenAt") or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+           "frozenUntil": until, "consecutiveFreezes": int(prev.get("consecutiveFreezes") or 0) + 1}
+    acc = _find_account(data, account_id)
+    if acc:
+        rec.update({"platform": acc.get("platform"), "account": acc.get("account"), "accountIdText": acc.get("accountId"), "modelKey": model_id.lower()})
+    fm[key] = rec
+    data["accountModelFreeze"] = fm
+    save_platform(data)
+    return rec
+
+
+@app.post("/api/platform/account-model-freezes/test")
+@app.post("/v1/api/platform/account-model-freezes/test")
+async def api_account_model_freeze_test(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    account_id = str(body.get("accountId") or "")
+    model_id = str(body.get("modelId") or "")
+    data = get_platform()
+    fm = _freeze_map(data)
+    for k in list(fm.keys()):
+        rec = fm[k]
+        if isinstance(rec, dict) and str(rec.get("accountId")) == account_id and str(rec.get("modelId")) == model_id:
+            rec["frozenUntil"] = 0
+            data["accountModelFreeze"] = fm
+            save_platform(data)
+            return {"ok": True, "recovered": True, "message": "已解除冻结"}
+    return {"ok": False, "recovered": False, "message": "该账号-模型当前未处于冻结状态"}
 
 
 @app.get("/api/platform/audit")
