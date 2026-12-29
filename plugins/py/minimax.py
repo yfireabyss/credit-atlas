@@ -690,6 +690,7 @@ def on_load(ctx):
         "checkin": mm_checkin.checkin_minimax,
         "collect_usage": mm_collect.collect_usage,
         "collect_balances": mm_collect.collect_balances,
+        "fetch_rates": mm_collect.fetch_minimax_rates,
         "refresh": mm_refresh.refresh_minimax,
         "save_credential": mm_login.save_credential,
         "persist_account": mm_login.persist_account,
