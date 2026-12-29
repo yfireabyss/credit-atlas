@@ -51,11 +51,23 @@ class DeepSeekWebError(RuntimeError):
 
 
 # ---------- 凭据 ----------
+# 网页端 userToken 没有公开有效期（64 字符随机串，没有 exp 字段；/api/v0/users/current 也不返回到期时间）。
+# 本地按 3 天软有效期管理：新 token / 每次续期成功后 expiresAtMs = now + 3 天。
+# 核心 refresh 调度会在「到期前 12 小时」触发本插件的 refresh 钩子。
+TOKEN_TTL_MS = 3 * 86400 * 1000
+
+
 def cred_file(cred_dir: str | None = None) -> str:
     return os.path.join(cred_dir or settings.cred_dir, "deepseek-web.json")
 
 
 def read_credentials(cred_dir: str | None = None) -> list[dict]:
+    """读凭据池，返回**完整记录**（保留 credential/cookies/deviceId/expiresAtMs 等全部字段）。
+
+    早先这里只返回 id/label/accessToken/deviceId 四个字段，随后 write_credentials 把整个
+    accounts 列表回写 → 丢掉了 deviceId、cookies、expiresAtMs：token 与设备 ID 脱钩，
+    重登后又每次用派生的新 deviceId 发请求，把前一条登录踢下线。现在原样进出。
+    """
     try:
         doc = json.load(open(cred_file(cred_dir), encoding="utf-8"))
     except Exception:
@@ -66,9 +78,18 @@ def read_credentials(cred_dir: str | None = None) -> list[dict]:
         if not isinstance(a, dict):
             continue
         cred = a.get("credential") or {}
-        if cred.get("accessToken"):
-            out.append({"id": str(a.get("id") or ""), "label": a.get("label") or a.get("id") or "",
-                        "accessToken": cred.get("accessToken"), "deviceId": cred.get("deviceId") or ""})
+        token = cred.get("accessToken") or a.get("accessToken") or ""
+        if not token:
+            continue
+        rec = dict(a)
+        rec["id"] = str(a.get("id") or "")
+        rec["label"] = a.get("label") or rec["id"]
+        rec["accessToken"] = token
+        # deviceId：credential 里优先，其次顶层（旧格式只写在顶层）
+        rec["deviceId"] = str(cred.get("deviceId") or a.get("deviceId") or "")
+        rec["expiresAtMs"] = int(cred.get("expiresAtMs") or a.get("expiresAtMs") or 0)
+        rec["obtainedAtMs"] = int(cred.get("obtainedAtMs") or a.get("obtainedAtMs") or 0)
+        out.append(rec)
     return out
 
 
@@ -82,11 +103,32 @@ def write_credentials(accounts: list[dict], cred_dir: str | None = None) -> None
     os.replace(tmp, path)
 
 
+def _cookie_header(credential: dict) -> str:
+    """凭据里存的浏览器 cookie（[{name,value}] 或 "a=b; c=d"）→ Cookie 头。"""
+    ck = credential.get("cookies") or (credential.get("credential") or {}).get("cookies")
+    if isinstance(ck, str):
+        return ck.strip()
+    if isinstance(ck, list):
+        parts = []
+        for c in ck:
+            if isinstance(c, dict) and c.get("name"):
+                parts.append(f"{c['name']}={c.get('value') or ''}")
+            elif isinstance(c, str) and "=" in c:
+                parts.append(c)
+        return "; ".join(parts)
+    return ""
+
+
 def _auth_headers(credential: dict, extra: dict | None = None) -> dict:
     token = str(credential.get("accessToken") or "").strip()
-    device = str(credential.get("deviceId") or "").strip() or derive_device_id(str(credential.get("id") or token))
+    # 设备 ID 必须稳定（登录那台浏览器的 deviceId）。没有就用账号 id 派生一次，
+    # 绝不能拿 token 派生 —— token 一换 deviceId 就换，等于每次都是一台新设备。
+    device = str(credential.get("deviceId") or "").strip() or derive_device_id(str(credential.get("id") or "deepseek-web"))
     h = dict(HEADERS)
     h["x-device-id"] = device
+    ck = _cookie_header(credential)
+    if ck:
+        h["cookie"] = ck
     if token:
         h["authorization"] = f"Bearer {token}"
     if extra:

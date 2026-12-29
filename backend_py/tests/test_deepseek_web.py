@@ -301,3 +301,59 @@ def test_parse_tool_calls_accepts_dsml_native_format():
     mixed = dsml + '\n<tool_calls><invoke name="t"><parameter name="a">1</parameter></invoke></tool_calls>'
     _, calls2 = dsw._parse_tool_calls(mixed)
     assert {c["function"]["name"] for c in calls2} == {"bash", "t"}
+
+
+def test_refresh_extends_soft_expiry_three_days(monkeypatch):
+    """网页端 token 没有有效期端点 → 本地 3 天软有效期；refresh 钩子探活成功后顺延 3 天。"""
+    import asyncio, importlib, sys as _sys, time as _time
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay = importlib.import_module("deepseek_web_impl.relay")
+    store = {"accounts": [{"id": "deepseek-web-1", "label": "DeepSeek web端 · 13900000000",
+                           "accessToken": "tok", "deviceId": "dev-1", "expiresAtMs": 1000}]}
+    monkeypatch.setattr(relay.dsw, "read_credentials", lambda *a, **k: [dict(x) for x in store["accounts"]])
+    monkeypatch.setattr(relay.dsw, "write_credentials", lambda accs, *a, **k: store.__setitem__("accounts", [dict(x) for x in accs]))
+    monkeypatch.setattr(relay, "_sync_platform_accounts", lambda *a, **k: None)
+
+    async def _good(cred):
+        return True
+    monkeypatch.setattr(relay.dsw, "verify", _good)
+    out = asyncio.run(relay.refresh(force=True))
+    assert out[0]["ok"] is True
+    exp = store["accounts"][0]["expiresAtMs"]
+    assert exp > int(_time.time() * 1000) + 2 * 86400 * 1000
+    assert store["accounts"][0]["credential"]["expiresAtMs"] == exp
+
+    async def _bad(cred):
+        return False
+    monkeypatch.setattr(relay.dsw, "verify", _bad)
+    out = asyncio.run(relay.refresh(force=True))
+    assert out[0]["ok"] is False and "已失效" in out[0]["error"]
+
+
+def test_save_credential_keeps_device_cookies_and_expiry(monkeypatch):
+    """导入 token 时同时落 deviceId/cookies/expiresAtMs（3 天软有效期），不能丢设备身份。"""
+    import importlib, sys as _sys, time as _time
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    relay = importlib.import_module("deepseek_web_impl.relay")
+    store = {"accounts": []}
+    monkeypatch.setattr(relay.dsw, "read_credentials", lambda *a, **k: [dict(x) for x in store["accounts"]])
+    monkeypatch.setattr(relay.dsw, "write_credentials", lambda accs, *a, **k: store.__setitem__("accounts", [dict(x) for x in accs]))
+    monkeypatch.setattr(relay, "_sync_platform_accounts", lambda *a, **k: None)
+    out = relay.save_credential("DeepSeek web端 · 1", "", "tok-new", {"deviceId": "dev-9", "cookies": [{"name": "ds_session_id", "value": "x"}]}, "a" * 32)
+    assert out["ok"] is True
+    rec = store["accounts"][0]
+    assert rec["deviceId"] == "dev-9" and rec["cookies"]
+    assert rec["expiresAtMs"] > int(_time.time() * 1000) + 2 * 86400 * 1000
+    # 再次读取（read_credentials）必须保留这些字段
+    back = relay.dsw.read_credentials()[0]
+    assert back["deviceId"] == "dev-9" and back["expiresAtMs"] == rec["expiresAtMs"]
+
+
+def test_auth_headers_keep_stable_device_id():
+    """设备 ID 必须稳定：有 deviceId 用 deviceId，没有也只能用账号 id 派生，绝不能拿 token 派生。"""
+    h1 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A", "deviceId": "dev-fixed"})
+    h2 = dsw._auth_headers({"id": "acc-2", "accessToken": "tok-B", "deviceId": "dev-fixed"})
+    assert h1["x-device-id"] == h2["x-device-id"] == "dev-fixed"
+    h3 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A"})
+    h4 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-B"})
+    assert h3["x-device-id"] == h4["x-device-id"]  # token 换了 deviceId 不变

@@ -59,6 +59,8 @@ def on_load(ctx):
             "complete_attempt": relay_mod.complete_attempt,
             "save_credential": relay_mod.save_credential,
             "probe": relay_mod.probe,
+            "refresh": relay_mod.refresh,
+            "keepalive": relay_mod.keepalive,
         }
         reg = _get(ctx, "register_provider")
         hub = _get(ctx, "provider_hub")
