@@ -28,13 +28,13 @@ def _clear():
     al.reset_sessions()
 
 
-def test_trae_start_url_has_traecli_params():
+def test_trae_start_url_has_trae_params():
     _clear()
     r = asyncio.run(trae_login.start_trae_login())
     assert r["ok"] is True
     assert r["authMode"] == "code"
     q = parse_qs(urlparse(r["authUrl"]).query)
-    assert q["auth_from"] == ["traecli"]
+    assert q["auth_from"] == ["trae"]
     assert q["auth_type"] == ["code"]
     assert q["auth_callback_url"] == ["http://127.0.0.1:1/authorize"]
     assert q["code_challenge_method"] == ["S256"]
@@ -71,9 +71,9 @@ def test_trae_poll_requires_code_then_exchanges_token(monkeypatch):
     assert acc["userId"] == "4056568110776816"
     assert acc["accountName"] == "Fireabyss"
     exchange = [c for c in calls if "ExchangeToken" in c[1]][0]
-    assert exchange[1].endswith("/cloudide/api/v3/trae/oauth/ExchangeToken")
+    assert exchange[1].endswith("/trae/api/v3/oauth/ExchangeToken")
     body = exchange[2]["json"]
-    assert body["DeviceInfo"]["PlatformCode"] == "TRAE_CLI"
+    assert body["DeviceInfo"]["PlatformCode"] == "IDE_PC"
     assert body["CodeVerifier"]
 
 

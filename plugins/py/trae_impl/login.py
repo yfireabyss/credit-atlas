@@ -10,11 +10,18 @@ TRAE_HOST = "https://api.trae.cn"
 TRAE_APP_VERSION = "1.107.1"
 TRAE_PLUGIN_VERSION = "2.3.110868"
 TRAE_CALLBACK_URL = "http://127.0.0.1:1/authorize"
-TRAE_EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
+TRAE_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
 
 
 async def start_trae_login(_region: Any = None) -> dict[str, Any]:
-    """生成 PKCE 与 Trae 授权链接（traecli 授权码模式）。"""
+    """生成 PKCE 与 Trae 授权链接（授权码模式）。
+
+⚠️ auth_from 必须是 `trae`（IDE 消费版产品线），不能用 `traecli`：
+   授权页代码里 `auth_from=traecli` 走 CLI 专用组件（`moduleIdBase: trae.cli.auth.`、
+   `loginPlatform: traecli`、`platformCode: TRAE_CLI`），而 TRAE CLI 目前只面向企业版/旗舰版，
+   个人账号在授权页会被拦（「当前登录方式异常/账户异常」），但同一个账号用网页/App 登录完全正常。
+   实测：客户端自己发出的授权链接 auth_from=trae（2026-12-04 客户端日志）。
+"""
     al = core("account_login")
     code_verifier = al._b64url(secrets.token_bytes(48))
     code_challenge = al._b64url(hashlib.sha256(code_verifier.encode("ascii")).digest())
@@ -22,7 +29,7 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     trace_id = str(uuid.uuid4())
     machine_id = hashlib.sha256(f"credit-atlas-login:{login_id}".encode()).hexdigest()[:32]
     params = {
-        "login_version": "1", "auth_from": "traecli", "login_channel": "native_ide",
+        "login_version": "1", "auth_from": "trae", "login_channel": "native_ide",
         "plugin_version": TRAE_PLUGIN_VERSION, "auth_type": "code", "client_id": TRAE_CLIENT_ID,
         "redirect": "0", "login_trace_id": trace_id, "auth_callback_url": TRAE_CALLBACK_URL,
         "machine_id": machine_id, "device_id": "0", "x_device_id": "0", "x_machine_id": machine_id,
@@ -69,7 +76,7 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
         "ClientID": TRAE_CLIENT_ID, "ClientSecret": "-", "AuthCode": session["authCode"],
         "CodeVerifier": session["codeVerifier"],
         "DeviceInfo": {"DeviceID": session.get("deviceId") or "0", "MachineID": session["machineId"],
-                       "PlatformCode": "TRAE_CLI", "DeviceType": "PC", "ClientVersion": TRAE_APP_VERSION},
+                       "PlatformCode": "IDE_PC", "DeviceType": "PC", "ClientVersion": TRAE_APP_VERSION},
         "IDEVersion": TRAE_APP_VERSION,
     }
     try:

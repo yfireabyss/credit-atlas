@@ -174,7 +174,7 @@ POST /api/platform/account-login/start  {"platform":"Trae"}
 200 OK
 {
   "ok": true, "loginId": "trae_...", "platform": "Trae",
-  "authUrl": "https://www.trae.cn/authorization?auth_from=traecli&auth_type=code&code_challenge_method=S256…",
+  "authUrl": "https://www.trae.cn/authorization?auth_from=trae&auth_type=code&code_challenge_method=S256…",
   "expiresInSec": 600, "authMode": "code",
   "instruction": "打开授权链接并登录 Trae 账号，页面会显示 10 分钟有效的授权码…"
 }
