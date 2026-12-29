@@ -40,33 +40,35 @@ class Database:
 
     @contextmanager
     def cursor(self):
+        # 连接断开（OperationalError/InterfaceError）时重试一次；
+        # 重试必须放在调用方，不能在同一个生成器里第二次 yield（那样会抛
+        # "generator didn't stop after throw()" 并掩盖真实的 SQL 错误）。
+        with self.conn.cursor() as cur:
+            yield cur
+
+    def _run(self, fn):
         for attempt in range(2):
             try:
-                with self.conn.cursor() as cur:
-                    yield cur
-                return
+                with self.cursor() as cur:
+                    return fn(cur)
             except (pymysql.OperationalError, pymysql.InterfaceError):
                 self.close()
-                if attempt == 1: raise
+                if attempt == 1:
+                    raise
                 time.sleep(0.05)
 
     def query(self, sql, args=None):
-        with self.cursor() as cur:
-            cur.execute(sql, args or ())
-            return cur.fetchall()
+        return self._run(lambda cur: (cur.execute(sql, args or ()), cur.fetchall())[1])
 
     def one(self, sql, args=None):
         rows = self.query(sql, args)
         return rows[0] if rows else None
 
     def execute(self, sql, args=None):
-        with self.cursor() as cur:
-            cur.execute(sql, args or ())
-            return cur.lastrowid
+        return self._run(lambda cur: (cur.execute(sql, args or ()), cur.lastrowid)[1])
 
     def executemany(self, sql, rows):
-        with self.cursor() as cur:
-            return cur.executemany(sql, rows)
+        return self._run(lambda cur: cur.executemany(sql, rows))
 
     def health(self):
         return bool(self.one("SELECT 1 AS ok"))

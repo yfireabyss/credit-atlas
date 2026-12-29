@@ -323,3 +323,77 @@ def chat_base(doc: dict) -> str:
 
 def _origin(doc: dict) -> str:
     return "https://www.workbuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else CN_BILLING_BASE
+
+
+# ---------- 联网搜索（与 Node 版对齐：/agenttool/v1/search 快路径 + /agenttool/v1/agentic_search 综述） ----------
+def search_base(doc: dict) -> str:
+    return "https://www.codebuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else "https://copilot.tencent.com"
+
+
+async def search_with_account(doc: dict, query: str, max_results: int = 10, agentic: bool = False,
+                              timeout_ms: int = 60000) -> dict:
+    q = str(query or "").strip()
+    if not q:
+        return {"ok": False, "status": 400, "error": "搜索词 query 不能为空"}
+    limit = max(1, min(int(max_results or 10), 20))
+    base = search_base(doc)
+    headers = {"Content-Type": "application/json",
+               "Authorization": f"Bearer {(doc.get('auth') or {}).get('accessToken') or ''}",
+               "Accept": "text/event-stream" if agentic else "application/json"}
+    url = base + ("/agenttool/v1/agentic_search" if agentic else "/agenttool/v1/search")
+    payload = {"query": q, "search_mode": 2, "stream": True, "biz_via": "public"} if agentic else {"query": q, "max_results": limit}
+    timeout = httpx.Timeout(connect=20.0, read=180.0 if agentic else max(20.0, timeout_ms / 1000.0), write=20.0, pool=20.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            text = resp.text
+    except Exception as exc:
+        return {"ok": False, "status": 0, "error": f"连接搜索服务失败：{str(exc)[:160]}"}
+    if resp.status_code >= 400:
+        return {"ok": False, "status": resp.status_code, "error": f"搜索请求失败 HTTP {resp.status_code}"}
+    if agentic:
+        synthesis = ""
+        for frame in text.replace("\r\n", "\n").split("\n\n"):
+            ev, data = "", ""
+            for line in frame.split("\n"):
+                if line.startswith("event:"): ev = line[6:].strip()
+                elif line.startswith("data:"): data += line[5:].strip()
+            if ev == "error":
+                return {"ok": False, "status": 502, "error": f"综述搜索返回错误：{data[:200]}"}
+            if ev == "done" and data:
+                try:
+                    c = json.loads(data).get("synthesis", {}).get("content")
+                    if isinstance(c, str): synthesis = c
+                except Exception:
+                    pass
+        if not synthesis:
+            return {"ok": False, "status": 502, "error": "综述搜索没有返回内容"}
+        import re as _re
+        cleaned = _re.sub(r"<selected-refs\b[^>]*>.*?</selected-refs\s*>", "", synthesis, flags=_re.S | _re.I).strip()
+        links = []
+        seen = set()
+        for m in _re.finditer(r"\[([^\]\n]{0,200})\]\(\s*(https?://[^()\s]+)", cleaned):
+            if m.group(2) not in seen:
+                seen.add(m.group(2)); links.append({"title": m.group(1), "url": m.group(2), "snippet": ""})
+        return {"ok": True, "status": 200, "query": q, "summary": cleaned, "sources": links[:limit]}
+    try:
+        j = json.loads(text)
+    except Exception:
+        return {"ok": False, "status": 502, "error": "搜索返回的不是 JSON"}
+    code = j.get("code") if isinstance(j, dict) else None
+    if code not in (None, 0):
+        return {"ok": False, "status": 502, "error": f"搜索失败（code {code}）：{str(j.get('msg') or j.get('message') or '')[:200]}"}
+    data = j.get("data") if isinstance(j, dict) else None
+    raw = (data.get("results") if isinstance(data, dict) else None) or (j.get("results") if isinstance(j, dict) else None)
+    if not isinstance(raw, list):
+        return {"ok": False, "status": 502, "error": "搜索响应中没有 results 数组"}
+    out, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict): continue
+        u = str(item.get("url") or item.get("link") or "").strip()
+        if not u.startswith(("http://", "https://")) or u in seen: continue
+        seen.add(u)
+        out.append({"title": str(item.get("title") or item.get("name") or "").strip(), "url": u,
+                    "snippet": str(item.get("snippet") or item.get("content") or item.get("summary") or item.get("description") or "").strip()})
+        if len(out) >= limit: break
+    return {"ok": True, "status": 200, "query": q, "sources": out}

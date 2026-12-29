@@ -37,6 +37,7 @@ from .store import balances, credits_detail, dashboard, expiring, monitor_snapsh
 from . import checkins as _checkins
 from . import free_quota as _free_quota
 from . import account_login as _account_login
+from . import rate_refresh as _rate_refresh
 
 try:
     from . import security as _security
@@ -484,7 +485,29 @@ async def api_users(request: Request):
 @app.post("/api/users")
 @app.post("/v1/api/users")
 async def api_users_create(request: Request):
-    return _not_implemented("users.create")
+    ident, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    name = str(body.get("name") or body.get("user") or "").strip()
+    password = str(body.get("pass") or body.get("password") or "")
+    role = str(body.get("role") or "user")
+    if not name: return _err("用户名必填", 400)
+    if len(password) < 8 or len(password) > 128: return _err("密码长度需为 8-128 位", 400)
+    if role not in ("user", "admin"): return _err("角色只能是 user 或 admin", 400)
+    if _role_of(ident) != "superadmin" and role == "admin": pass
+    users = get_users()
+    if name in users: return _err("用户名已存在", 400)
+    import secrets as _secrets
+    salt = _secrets.token_hex(16)
+    credits = 0.0
+    try: credits = float(body.get("credits") or 0)
+    except Exception: credits = 0.0
+    users[name] = {"salt": salt, "hash": _hash_pw(password, salt), "pbkdf2Iterations": 600000,
+                   "role": role, "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "disabled": False, "credits": credits, "totalCredits": credits, "usedCredits": 0,
+                   "allowWebLogin": bool(body.get("allowWebLogin", role != "superadmin"))}
+    save_users(users)
+    return {"ok": True, "user": users_public_name(name)}
 
 
 @app.get("/api/plugins")
@@ -1140,7 +1163,42 @@ async def relay_models(request: Request):
 @app.post("/audio/transcriptions")
 @app.post("/v1/audio/transcriptions")
 async def relay_dispatch(request: Request):
+    if request.url.path.endswith("/search") or request.url.path.endswith("/web_search"):
+        return await _relay_search(request)
     return await relay_chat(request, request.url.path)
+
+
+async def _relay_search(request: Request) -> Any:
+    """虚拟 Key 联网搜索：/search、/web_search 与 /v1 别名。"""
+    auth = request.headers.get("authorization", "") or request.headers.get("x-api-key", "")
+    key = auth[7:].strip() if auth.lower().startswith("bearer ") else auth.strip()
+    vkey = find_virtual_key(key)
+    if not vkey:
+        raise RelayError(401, "虚拟 Key 无效或已冻结", "invalid_api_key")
+    data = get_platform()
+    if (data.get("settings") or {}).get("webSearchEnabled") is False:
+        raise RelayError(403, "联网搜索未启用", "web_search_disabled")
+    body = {}
+    if request.method == "POST":
+        try: body = await request.json()
+        except Exception: body = {}
+    query = str(body.get("query") or body.get("q") or request.query_params.get("query") or request.query_params.get("q") or "").strip()
+    if not query:
+        raise RelayError(400, "缺少 query 参数", "missing_query")
+    from . import workbuddy_direct as _wb
+    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
+    last = "没有可用的搜索账号"
+    for acc in accounts[:5]:
+        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
+        if not found:
+            continue
+        r = await _wb.search_with_account(found["doc"], query, int(body.get("max_results") or body.get("limit") or 10),
+                                           bool(body.get("agentic")))
+        if r.get("ok"):
+            return r
+        last = r.get("error") or last
+    return _json({"error": {"message": "服务暂时不可用，请稍后重试", "type": "server_error", "code": "upstream_unavailable"}}, 502)
 
 
 # ---------- /v1 兼容别名 ----------
@@ -1919,7 +1977,10 @@ async def api_trae_callback(login_id: str = "", code: str = "", state: str = "")
 async def api_rates_refresh(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": True, "updated": 0, "message": "Python 后端费率刷新待迁移，当前保留目录中的倍率"}
+    try:
+        return await _rate_refresh.refresh_platform_rates()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
 
 
 @app.post("/api/platform/web-search/test")
@@ -1927,7 +1988,25 @@ async def api_rates_refresh(request: Request):
 async def api_web_search_test(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "Python 后端联网搜索待迁移"}
+    from . import workbuddy_direct as _wb
+    body = await _body(request)
+    query = str(body.get("query") or "").strip()
+    if not query:
+        return _err("搜索词 query 不能为空", 400)
+    data = get_platform()
+    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
+    last = "没有可用的 WorkBuddy 账号"
+    for acc in accounts[:5]:
+        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
+        if not found:
+            continue
+        r = await _wb.search_with_account(found["doc"], query, int(body.get("maxResults") or body.get("limit") or 10),
+                                           bool(body.get("agentic")))
+        if r.get("ok"):
+            return r
+        last = r.get("error") or last
+    return {"ok": False, "error": last}
 
 
 @app.post("/api/platform/workbuddy/direct/test")
@@ -1935,32 +2014,187 @@ async def api_web_search_test(request: Request):
 async def api_workbuddy_direct_test(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "直连测试接口待迁移"}
+    from . import workbuddy_direct as _wb
+    body = await _body(request)
+    model_id = str(body.get("modelId") or "hy4.1-flash")
+    data = get_platform()
+    salt = _wb.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
+    if not salt:
+        return {"ok": False, "error": "WorkBuddy 设备盐缺失", "results": []}
+    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
+    results = []
+    ok_any = False
+    for acc in accounts[:5]:
+        found = _wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
+        if not found:
+            continue
+        try:
+            r, u = await _wb.chat_complete(found["doc"], salt, model_id,
+                                           {"messages": [{"role": "user", "content": "reply OK"}], "stream": False}, 20000)
+            content = ((r.get("choices") or [{}])[0].get("message") or {}).get("content", "")
+            results.append({"account": acc.get("account"), "ok": True, "content": str(content)[:80]})
+            ok_any = True
+            break
+        except Exception as exc:
+            results.append({"account": acc.get("account"), "ok": False, "error": str(exc)[:160]})
+    return {"ok": ok_any, "modelId": model_id, "results": results}
 
 
-@app.post("/api/security/oauth/start")
-async def api_security_oauth_start(request: Request):
-    _, err = _require_admin(request)
+# ---------- 用户 CRUD（补齐 PATCH/DELETE） ----------
+@app.post("/api/users/{name}/credits")
+async def _unused_users_credits():
+    return _err("not used", 404)
+
+
+@app.patch("/api/users/{name}")
+@app.patch("/v1/api/users/{name}")
+async def api_users_patch(name: str, request: Request):
+    ident, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "OAuth 绑定待迁移"}
+    body = await _body(request)
+    users = get_users()
+    if name not in users:
+        return _err("用户不存在", 404)
+    actor = _role_of(ident)
+    target_role = str(users[name].get("role") or "user")
+    if target_role == "superadmin" and actor != "superadmin":
+        return _err("只有超级管理员可以修改超级管理员", 403)
+    if "pass" in body and body.get("pass"):
+        pw = str(body["pass"])
+        if len(pw) < 8: return _err("密码长度需为 8-128 位", 400)
+        salt = __import__("secrets").token_hex(16)
+        users[name]["salt"] = salt
+        users[name]["hash"] = _hash_pw(pw, salt)
+        users[name]["pbkdf2Iterations"] = 600000
+    if "role" in body and body.get("role"):
+        new_role = str(body["role"])
+        if new_role not in ("superadmin", "admin", "user"): return _err("角色非法", 400)
+        if new_role == "superadmin" and actor != "superadmin": return _err("只有超级管理员可以授予超级管理员", 403)
+        users[name]["role"] = new_role
+    if "allowWebLogin" in body: users[name]["allowWebLogin"] = bool(body["allowWebLogin"])
+    if "disabled" in body: users[name]["disabled"] = bool(body["disabled"])
+    if body.get("addCredits") not in (None, ""):
+        try: delta = float(body["addCredits"])
+        except Exception: return _err("积分必须是数字", 400)
+        users[name]["credits"] = float(users[name].get("credits") or 0) + delta
+        if delta > 0: users[name]["totalCredits"] = float(users[name].get("totalCredits") or 0) + delta
+    save_users(users)
+    return {"ok": True, "user": users_public_name(name)}
 
 
-@app.post("/api/security/passkey/challenge")
-async def api_security_passkey_challenge(request: Request):
-    _, err = _require_admin(request)
+@app.delete("/api/users/{name}")
+@app.delete("/v1/api/users/{name}")
+async def api_users_delete(name: str, request: Request):
+    ident, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "Passkey 待迁移"}
+    users = get_users()
+    if name not in users: return _err("用户不存在", 404)
+    actor_name = str(ident.get("username") or "")
+    if name == actor_name: return _err("不能删除当前登录账号", 400)
+    if str(users[name].get("role")) == "superadmin" and _role_of(ident) != "superadmin":
+        return _err("只有超级管理员可以删除超级管理员", 403)
+    remaining_admins = [k for k, v in users.items() if k != name and str(v.get("role")) == "superadmin"]
+    if str(users[name].get("role")) == "superadmin" and not remaining_admins:
+        return _err("至少保留一个超级管理员", 400)
+    users.pop(name, None)
+    save_users(users)
+    return {"ok": True, "deleted": name}
+
+
+def _hash_pw(pw: str, salt: str) -> str:
+    import hashlib
+    return hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt.encode("utf-8"), 600000, dklen=32).hex()
+
+
+def users_public_name(name: str) -> dict:
+    u = get_users().get(name) or {}
+    role = u.get("role", "user")
+    return {"user": name, "name": name, "role": role, "disabled": bool(u.get("disabled")),
+            "allowWebLogin": u.get("allowWebLogin", role != "superadmin"),
+            "credits": float(u.get("credits") or 0), "totalCredits": float(u.get("totalCredits") or 0),
+            "usedCredits": float(u.get("usedCredits") or 0), "createdAt": u.get("createdAt"),
+            "lastLoginAt": u.get("lastLoginAt")}
+
+
+# ---------- TOTP 双因素认证 ----------
+_TOTP_PENDING: dict[str, str] = {}
 
 
 @app.post("/api/security/totp/setup")
+@app.post("/v1/api/security/totp/setup")
 async def api_security_totp_setup(request: Request):
-    _, err = _require_admin(request)
+    ident, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "TOTP 设置待迁移"}
+    user = str(ident.get("username") or "")
+    secret = _security.generate_totp_secret()
+    _TOTP_PENDING[user] = secret
+    return {"ok": True, "secret": secret, "uri": _security.totp_uri(user, secret),
+            "code": _security.totp_generate(secret)}
 
 
 @app.post("/api/security/totp/enable")
+@app.post("/v1/api/security/totp/enable")
 async def api_security_totp_enable(request: Request):
-    _, err = _require_admin(request)
+    ident, err = _require_admin(request)
     if err: return err
-    return {"ok": False, "error": "TOTP 启用待迁移"}
+    user = str(ident.get("username") or "")
+    body = await _body(request)
+    code = str(body.get("code") or "").strip()
+    secret = _TOTP_PENDING.get(user) or (_security.AuthService().get_mfa(user) or {}).get("totp_secret")
+    if not secret: return _err("请先生成 TOTP 密钥", 400)
+    if not _security.totp_verify(secret, code): return _err("验证码不正确", 400)
+    try:
+        db.execute("INSERT INTO auth_mfa (username, totp_secret, totp_enabled) VALUES (%s, %s, 1) "
+                   "ON DUPLICATE KEY UPDATE totp_secret=VALUES(totp_secret), totp_enabled=1", (user, secret))
+    except Exception as exc:
+        return _err(f"保存 TOTP 失败：{str(exc)[:100]}", 500)
+    _TOTP_PENDING.pop(user, None)
+    return {"ok": True, "totpEnabled": True}
+
+
+@app.post("/api/security/totp/disable")
+async def api_security_totp_disable(request: Request):
+    ident, err = _require_admin(request)
+    if err: return err
+    user = str(ident.get("username") or "")
+    try:
+        db.execute("UPDATE auth_mfa SET totp_enabled=0 WHERE username=%s", (user,))
+    except Exception:
+        pass
+    return {"ok": True, "totpEnabled": False}
+
+
+# ---------- OAuth PKCE 辅助 / Passkey 挑战 ----------
+_OAUTH_STATES: dict[str, dict] = {}
+_PASSKEY_CHALLENGES: dict[str, str] = {}
+
+
+@app.post("/api/security/oauth/start")
+@app.post("/v1/api/security/oauth/start")
+async def api_security_oauth_start(request: Request):
+    ident, err = _require_admin(request)
+    if err: return err
+    import base64, hashlib, secrets as _secrets
+    state = _secrets.token_urlsafe(24)
+    verifier = _secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    _OAUTH_STATES[state] = {"codeVerifier": verifier, "at": int(time.time())}
+    body = await _body(request)
+    provider = str(body.get("provider") or "credit-atlas")
+    return {"ok": True, "state": state, "codeVerifier": verifier, "codeChallenge": challenge,
+            "codeChallengeMethod": "S256", "provider": provider,
+            "authorizeUrl": f"{settings.public_base_url}/api/auth/oauth/callback?state={state}"}
+
+
+@app.post("/api/security/passkey/challenge")
+@app.post("/v1/api/security/passkey/challenge")
+async def api_security_passkey_challenge(request: Request):
+    ident, err = _require_admin(request)
+    if err: return err
+    import secrets as _secrets, base64
+    user = str(ident.get("username") or "")
+    challenge = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode().rstrip("=")
+    _PASSKEY_CHALLENGES[user] = challenge
+    return {"ok": True, "challenge": challenge, "rp": {"name": "Credit Atlas"},
+            "user": {"id": user, "name": user}, "timeout": 60000}
