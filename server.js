@@ -630,46 +630,6 @@ async function handleApi(req, res, url) {
     catch (e) { return sendJson(res, 500, { error: String(e?.message || e) }); }
   }
 
-  if (p === '/api/plugins' && req.method === 'GET') {
-    return sendJson(res, 200, pluginManager.summary());
-  }
-  if (p === '/api/ui/plugins' && req.method === 'GET') {
-    return sendJson(res, 200, { plugins: pluginManifests.filter(m => m.enabled !== false && m.ui && m.ui.module).map(m => ({ id: m.id, ...m.ui })) });
-  }
-  if (p === '/api/plugins' && req.method === 'POST') {
-    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
-    const b = await readBody(req);
-    try {
-      const r = pluginManager.install(b);
-      if (r.ok) await loadBackendPlugins();
-      return sendJson(res, r.ok ? 200 : 400, r);
-    } catch (e) { return sendJson(res, 400, { error: String(e?.message || e) }); }
-  }
-  let pm = p.match(/^\/api\/plugins\/([^/]+)\/(enable|disable|config)$/);
-  if (pm && req.method === (pm[2] === 'config' ? 'PUT' : 'POST')) {
-    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
-    const pid = decodeURIComponent(pm[1]);
-    const b = await readBody(req);
-    if (pm[2] === 'config') {
-      if (!pluginConfigStore) return sendJson(res, 400, { error: '插件配置存储未启用（PLUGIN_CONFIG_STORE=1）' });
-      const manifest = pluginManifests.find(m => m.id === pid);
-      if (!manifest) return sendJson(res, 404, { error: '插件不存在' });
-      const r = pluginConfigStore.set(pid, manifest.configSchema || { type: 'object', properties: {} }, b.config || {});
-      if (r.ok) await loadBackendPlugins();
-      return sendJson(res, r.ok ? 200 : 400, r);
-    }
-    const r = pluginManager.setEnabled(pid, pm[2] === 'enable');
-    if (r.ok) await loadBackendPlugins();
-    return sendJson(res, r.ok ? 200 : 400, r);
-  }
-  pm = p.match(/^\/api\/plugins\/([^/]+)$/);
-  if (pm && req.method === 'DELETE') {
-    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
-    const r = pluginManager.uninstall(decodeURIComponent(pm[1]));
-    if (r.ok) await loadBackendPlugins();
-    return sendJson(res, r.ok ? 200 : 400, r);
-  }
-
   // 自助注册（需管理员开启）
   if (p === '/api/register' && req.method === 'POST') {
     const body = await readBody(req);
@@ -711,6 +671,47 @@ async function handleApi(req, res, url) {
   const role = auth.normalizeRole(id.role);
   const isSuper = role === 'superadmin';
   const isAdmin = role === 'admin' || isSuper;
+
+  if (p === '/api/plugins' && req.method === 'GET') {
+    return sendJson(res, 200, pluginManager.summary());
+  }
+  if (p === '/api/ui/plugins' && req.method === 'GET') {
+    return sendJson(res, 200, { plugins: pluginManifests.filter(m => m.enabled !== false && m.ui && m.ui.module).map(m => ({ id: m.id, ...m.ui })) });
+  }
+  if (p === '/api/plugins' && req.method === 'POST') {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const b = await readBody(req);
+    try {
+      const r = pluginManager.install(b);
+      if (r.ok) await loadBackendPlugins();
+      return sendJson(res, r.ok ? 200 : 400, r);
+    } catch (e) { return sendJson(res, 400, { error: String(e?.message || e) }); }
+  }
+  let pm = p.match(/^\/api\/plugins\/([^/]+)\/(enable|disable|config)$/);
+  if (pm && req.method === (pm[2] === 'config' ? 'PUT' : 'POST')) {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const pid = decodeURIComponent(pm[1]);
+    const b = await readBody(req);
+    if (pm[2] === 'config') {
+      if (!pluginConfigStore) return sendJson(res, 400, { error: '插件配置存储未启用（PLUGIN_CONFIG_STORE=1）' });
+      const manifest = pluginManifests.find(m => m.id === pid);
+      if (!manifest) return sendJson(res, 404, { error: '插件不存在' });
+      const r = pluginConfigStore.set(pid, manifest.configSchema || { type: 'object', properties: {} }, b.config || {});
+      if (r.ok) await loadBackendPlugins();
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+    const r = pluginManager.setEnabled(pid, pm[2] === 'enable');
+    if (r.ok) await loadBackendPlugins();
+    return sendJson(res, r.ok ? 200 : 400, r);
+  }
+  pm = p.match(/^\/api\/plugins\/([^/]+)$/);
+  if (pm && req.method === 'DELETE') {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const r = pluginManager.uninstall(decodeURIComponent(pm[1]));
+    if (r.ok) await loadBackendPlugins();
+    return sendJson(res, r.ok ? 200 : 400, r);
+  }
+
   const rbacResource = (pathName) => {
     if (pathName.startsWith('/api/users')) return 'users';
     if (pathName.startsWith('/api/platform/providers')) return 'provider';
