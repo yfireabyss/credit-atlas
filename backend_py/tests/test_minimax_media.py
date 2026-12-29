@@ -586,3 +586,14 @@ def test_t2a_websocket_bidi_exists():
     m = _load()
     assert hasattr(m, "t2a_websocket_bidi")
     assert asyncio.run(m.t2a_websocket_bidi("sk", {}))["ok"] is False
+
+
+def test_image_stream_returns_sse(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"sse": "data: {\"type\":\"image_generation.completed\"}\n\n"},
+             )
+    out = asyncio.run(m.image_generate("sk", {"model": "MiniMax-H3-Image", "prompt": "cat", "stream": True}))
+    assert out["ok"] and out.get("stream") is True and "completed" in out["sse"]
+    out2 = asyncio.run(m.image_edit("sk", {"model": "MiniMax-H3-Image", "prompt": "cat",
+                                           "images": [{"image_url": "u"}], "stream": True}))
+    assert out2["ok"] and out2.get("stream") is True

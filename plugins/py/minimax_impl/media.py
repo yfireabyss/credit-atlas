@@ -268,6 +268,19 @@ def _image_request_guard(body: dict) -> str:
     return ""
 
 
+def _image_outcome(code: int, data: Any) -> dict:
+    """图片类接口统一出参：SSE(stream=true) 原样回传，否则结构化 data/usage/request_id。"""
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    if isinstance(data, dict) and "sse" in data:
+        return {"ok": True, "status": code, "stream": True, "sse": data.get("sse") or "",
+                "request_id": ""}
+    return {"ok": True, "status": code, "data": data.get("data") or [],
+            "output_format": data.get("output_format"), "usage": data.get("usage") or {},
+            "created": data.get("created"), "request_id": data.get("request_id")}
+
+
 async def image_generate(token: str, body: dict, site: str = "cn") -> dict:
     """POST /v1/images/generations —— 文生图（同步，最长 600s；不支持幂等，别自动重试）。"""
     guard = _image_request_guard(body)
@@ -275,12 +288,7 @@ async def image_generate(token: str, body: dict, site: str = "cn") -> dict:
         return {"ok": False, "error": guard}
     code, data, _ = await _request(token, "POST", "/v1/images/generations", site=site,
                                    json_body=body, timeout=600.0)
-    err = _envelope_fail(data)
-    if code != 200 or err:
-        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
-    return {"ok": True, "status": code, "data": data.get("data") or [],
-            "output_format": data.get("output_format"), "usage": data.get("usage") or {},
-            "created": data.get("created"), "request_id": data.get("request_id")}
+    return _image_outcome(code, data)
 
 
 async def image_edit(token: str, body: dict, site: str = "cn") -> dict:
@@ -293,12 +301,7 @@ async def image_edit(token: str, body: dict, site: str = "cn") -> dict:
         return {"ok": False, "error": "images 必须为 1~16 张（每项 {image_url: ...}）"}
     code, data, _ = await _request(token, "POST", "/v1/images/edits", site=site,
                                    json_body=body, timeout=600.0)
-    err = _envelope_fail(data)
-    if code != 200 or err:
-        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
-    return {"ok": True, "status": code, "data": data.get("data") or [],
-            "output_format": data.get("output_format"), "usage": data.get("usage") or {},
-            "created": data.get("created"), "request_id": data.get("request_id")}
+    return _image_outcome(code, data)
 
 
 async def image_edit_multipart(token: str, *, fields: dict, images: list[tuple[str, bytes, str]],
@@ -313,12 +316,7 @@ async def image_edit_multipart(token: str, *, fields: dict, images: list[tuple[s
     files = [("image[]", (name, content, ctype or "image/png")) for name, content, ctype in images]
     code, parsed, _ = await _request(token, "POST", "/v1/images/edits", site=site,
                                      data=data, files=files, timeout=600.0)
-    err = _envelope_fail(parsed)
-    if code != 200 or err:
-        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": parsed}
-    return {"ok": True, "status": code, "data": parsed.get("data") or [],
-            "output_format": parsed.get("output_format"), "usage": parsed.get("usage") or {},
-            "created": parsed.get("created"), "request_id": parsed.get("request_id")}
+    return _image_outcome(code, parsed)
 
 
 async def image_context_ir(token: str, body: dict, site: str = "cn") -> dict:
@@ -349,6 +347,9 @@ async def t2a_sync(token: str, body: dict, site: str = "cn") -> dict:
     if code != 200 or err:
         return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
     out = {"ok": True, "status": code, "raw": data}
+    if isinstance(data, dict) and "sse" in data:
+        out["stream"] = True
+        out["sse"] = data.get("sse") or ""
     if isinstance(data, dict):
         out["data"] = data.get("data")
         out["extra_info"] = data.get("extra_info")
