@@ -1518,6 +1518,23 @@ async def relay_models(request: Request):
                                           "default_effort": default_effort, "allow_off": allow_off}
                 auto_item["reasoning_effort"] = {"supported": True, "efforts": efforts,
                                                  "default": default_effort, "allow_off": allow_off}
+            # 自动档能力取自候选模型：任一候选支持识图/工具，即对自动档声明可用
+            caps_tools = False
+            caps_vision = False
+            for c in cands:
+                ent = by_id.get(c.get("id")) or {}
+                bb = (ent.get("bindings") or {}).get(c.get("platform")) or {}
+                inp = bb.get("input") if isinstance(bb.get("input"), list) and bb.get("input") else list(DEFAULT_INPUT_MODALITIES)
+                if bb.get("tools") is not False:
+                    caps_tools = True
+                if "image" in inp:
+                    caps_vision = True
+            if cands:
+                auto_item["input_modalities"] = list(DEFAULT_INPUT_MODALITIES)
+                auto_item["input"] = list(DEFAULT_INPUT_MODALITIES)
+                auto_item["tools"] = caps_tools
+                auto_item["supports_tools"] = caps_tools
+                auto_item["capabilities"] = (["tools"] if caps_tools else []) + (["vision"] if caps_vision else [])
             items.append(auto_item)
     for e in entries:
         if not e.get("exposed"):
