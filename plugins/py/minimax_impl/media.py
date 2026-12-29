@@ -1,0 +1,655 @@
+"""MiniMax 多模态与官方资源接口（插件自持，全部按 platform.minimax.cn/docs 官方契约）。
+
+这一组接口走的是「按量付费 API」域：``https://api.minimax.cn`` + ``Authorization: Bearer <API_KEY>``
+（平台上一把 sk- 开头的按量付费 API Key，不是 OAuth 的 mmoat_ token —— 实测 OAuth token
+调这些接口会得到 1004 login fail）。插件配置项 ``apiKey`` 同时用于这一组接口。
+
+覆盖的官方端点（2026-12-29 实测/文档）：
+
+视频生成 V2（异步任务）
+  POST   /v2/video_generation                  创建任务（content 多模态：text/image_url/video_url/audio_url）
+  GET    /v2/query/video_generation/{task_id}  查询单任务（status: queued|running|succeeded|failed|cancelled）
+  GET    /v2/query/video_generation            查询任务列表（page_num/page_size/filter.*）
+  DELETE /v2/video_generation/{task_id}        取消（queued）或删除（succeeded/failed）
+  POST   /v2/h3_context_ir                     创建 H3-Context-IR（只生成增强提示词，不生成视频）
+  POST   /v2/video_regeneration                创建视频再生成任务（768P 源 → 2K）
+
+图片生成（同步，支持 SSE）
+  POST   /v1/images/generations                文生图（MiniMax-H3-Image / -Highspeed）
+  POST   /v1/images/edits                      图片编辑（1~16 张参考图；JSON 或 multipart）
+  POST   /v1/h3_image_context_ir               单独做 Prompt 增强（不生成图片）
+
+语音
+  POST   /v1/t2a_v2                            同步语音合成（非流式/流式，hex 或 url）
+  POST   /v1/t2a_async_v2                      创建异步语音合成任务
+  GET    /v1/query/t2a_async_query_v2          查询异步语音任务状态
+  POST   /v1/speech_to_text                    语音识别（multipart/form-data）
+  POST   /v1/get_voice                         查询音色（system / voice_cloning / voice_generation）
+  POST   /v1/delete_voice                      删除音色
+  POST   /v1/voice_design                      音色设计
+  POST   /v1/voice_clone                       音色快速复刻
+
+文件管理
+  POST   /v1/files/upload                      上传（multipart；purpose 必填）
+  GET    /v1/files/list                        列出（?purpose=）
+  GET    /v1/files/retrieve                    检索（?file_id=）→ FileObject + download_url
+  GET    /v1/files/retrieve_content            下载内容（?file_id=，二进制）
+  POST   /v1/files/delete                      删除（body {file_id, purpose}）
+
+Admin API（需 Admin Key，不是普通 API Key）
+  GET    /v1/admin/balance                     账户余额
+  GET    /v1/admin/api_keys                    列出按量付费 API Key（脱敏）
+  POST   /v1/admin/api_keys                    创建 API Key
+  GET    /v1/admin/api_keys/{api_key_id}       查询单个
+  POST   /v1/admin/api_keys/{api_key_id}       更新（名称/启停）
+  DELETE /v1/admin/api_keys/{api_key_id}       删除
+
+⚠️ 计费与幂等提醒（文档原文）：
+- 图片生成「不支持幂等」：请求发出后即使客户端超时/断开，服务端仍会完成并对成功图片计费；
+  用 OpenAI SDK 时请设 ``max_retries=0``，不要自动重试。
+- 图片 / 视频 / 语音都按成功结果计费，本模块只转发，不预报价。
+- 异步媒体产物 URL 有效期短（图片 24h、视频 7 天查询窗口、异步语音下载 URL 9h）——
+  需要长期保存请立即下载转存。
+"""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Any
+
+import httpx
+
+from . import pool
+
+API_HOST_CN = "https://api.minimax.cn"
+API_HOST_GLOBAL = "https://api.minimax.io"
+
+
+def api_host(site: str = "cn") -> str:
+    return API_HOST_GLOBAL if str(site or "cn").lower() == "global" else API_HOST_CN
+
+
+def _headers(token: str) -> dict:
+    return {"authorization": f"Bearer {token}", "accept": "application/json",
+            "content-type": "application/json"}
+
+
+def _err_text(data: Any) -> str:
+    """从 OAI 风格 / base_resp 风格响应里取可读错误。"""
+    if not isinstance(data, dict):
+        return ""
+    err = data.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("type") or "")
+    base = data.get("base_resp")
+    if isinstance(base, dict):
+        try:
+            code = int(base.get("status_code") or 0)
+        except Exception:
+            code = 0
+        if code:
+            return f"{base.get('status_msg') or '业务错误'}（code={code}）"
+    return str(data.get("message") or "")
+
+
+async def _request(token: str, method: str, path: str, *, site: str = "cn",
+                   params: dict | None = None, json_body: Any = None,
+                   data: Any = None, files: Any = None, content: bytes | None = None,
+                   headers_extra: dict | None = None, timeout: float = 60.0) -> tuple[int, Any, dict]:
+    """统一请求；返回 (status, parsed_or_text, response_headers)。"""
+    url = f"{api_host(site)}{path}"
+    hdr = _headers(token)
+    if headers_extra:
+        hdr.update(headers_extra)
+    if files is not None or data is not None:
+        hdr.pop("content-type", None)  # 让 httpx 自己带 multipart boundary
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request(method, url, headers=hdr, params=params,
+                                       json=json_body if (json_body is not None and files is None and data is None) else None,
+                                       data=data, files=files, content=content)
+    except Exception as exc:
+        return 0, {"error": f"请求失败：{str(exc)[:160]}"}, {}
+    ctype = resp.headers.get("content-type", "")
+    if "json" in ctype:
+        try:
+            parsed = resp.json()
+        except Exception:
+            parsed = {"error": resp.text[:300]}
+    elif "text/event-stream" in ctype:
+        parsed = {"sse": resp.text}
+    else:
+        parsed = {"raw_bytes": len(resp.content), "content_type": ctype}
+    return resp.status_code, parsed, dict(resp.headers)
+
+
+def _envelope_fail(data: Any) -> str:
+    """OAI 风格 error 或 base_resp.status_code != 0 都算业务失败。"""
+    return _err_text(data)
+
+
+# ---------------------------------------------------------------------------
+# 视频生成 V2
+# ---------------------------------------------------------------------------
+VIDEO_MODELS = ("MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max")
+
+
+async def video_create(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v2/video_generation —— 创建视频任务（异步），返回 task_id。"""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    if not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（可用：MiniMax-H3 / -Highspeed / -Lite / -Max）"}
+    content = body.get("content")
+    if not isinstance(content, list) or not any(
+            isinstance(c, dict) and c.get("type") == "text" and str(c.get("text") or "").strip()
+            for c in content):
+        return {"ok": False, "error": "content 必须包含一个非空 text 项（prompt 必填）"}
+    content_roles = {str(c.get("role") or "") for c in content if isinstance(c, dict) and c.get("role")}
+    if content_roles & {"first_frame", "last_frame"} and content_roles & {
+            "reference_image", "reference_video", "reference_audio"}:
+        return {"ok": False, "error": "图生视频（first_frame/last_frame）与多模态参考（reference_*）互斥，不能混用"}
+    code, data, _ = await _request(token, "POST", "/v2/video_generation", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "raw": data}
+
+
+async def video_query(token: str, task_id: str, site: str = "cn") -> dict:
+    """GET /v2/query/video_generation/{task_id} —— 查询单任务。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺少 task_id"}
+    code, data, _ = await _request(token, "GET", f"/v2/query/video_generation/{tid}", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    task = data.get("task") if isinstance(data.get("task"), dict) else data
+    return {"ok": True, "task": task, "status": task.get("status"), "raw": data}
+
+
+async def video_list(token: str, *, page_num: int = 1, page_size: int = 20,
+                     status: str = "", model: str = "", task_type: str = "",
+                     task_ids: list[str] | None = None, site: str = "cn") -> dict:
+    """GET /v2/query/video_generation —— 分页查询最近 7 天任务列表。"""
+    params: dict[str, Any] = {"page_num": max(1, int(page_num)), "page_size": max(1, min(100, int(page_size)))}
+    if status:
+        params["filter.status"] = status
+    if model:
+        params["filter.model"] = model
+    if task_type:
+        params["filter.task_type"] = task_type
+    if task_ids:
+        params["filter.task_ids"] = list(task_ids)
+    code, data, _ = await _request(token, "GET", "/v2/query/video_generation", site=site, params=params, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "items": data.get("items") or [], "total": int(data.get("total") or 0), "raw": data}
+
+
+async def video_delete(token: str, task_id: str, site: str = "cn") -> dict:
+    """DELETE /v2/video_generation/{task_id} —— queued→取消，succeeded/failed→删记录。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺少 task_id"}
+    code, data, _ = await _request(token, "DELETE", f"/v2/video_generation/{tid}", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "action": data.get("action"), "status": data.get("status"), "raw": data}
+
+
+async def video_context_ir(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v2/h3_context_ir —— 只生成结构化增强提示词（不创建视频任务）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（仅 MiniMax-H3）"}
+    code, data, _ = await _request(token, "POST", "/v2/h3_context_ir", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "raw": data}
+
+
+async def video_regeneration(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v2/video_regeneration —— 768P 源视频再生成为 2K。
+
+    两种输入二选一：``source_task_id``（需白名单）或 ``content`` 里含
+    ``role=base_video`` 的 video_url 项。都提供或都不提供都会被上游拒。
+    """
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    has_task = bool(str(body.get("source_task_id") or "").strip())
+    content = body.get("content")
+    has_base = isinstance(content, list) and any(
+        isinstance(c, dict) and c.get("role") == "base_video" for c in content)
+    if has_task == has_base:
+        return {"ok": False, "error": "source_task_id 与 content(base_video) 必须且只能提供其一"}
+    code, data, _ = await _request(token, "POST", "/v2/video_regeneration", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 图片生成（同步）
+# ---------------------------------------------------------------------------
+def _image_request_guard(body: dict) -> str:
+    """按官方文档校验 size/aspect_ratio/area 的互斥与必填，省一次无效请求。"""
+    if not isinstance(body, dict):
+        return "请求体必须是对象"
+    if not str(body.get("model") or "").strip():
+        return "缺少 model（MiniMax-H3-Image / MiniMax-H3-Image-Highspeed）"
+    if not str(body.get("prompt") or "").strip():
+        return "缺少 prompt"
+    size = str(body.get("size") or "").strip()
+    ratio = str(body.get("aspect_ratio") or "").strip()
+    area = str(body.get("area") or "").strip()
+    if size and size != "auto":
+        if "x" not in size.lower():
+            return "size 只能是 宽x高 或 auto"
+        if ratio:
+            return "size 为 宽x高 时不能传 aspect_ratio"
+        if area:
+            return "size 为 宽x高 时不能传 area"
+    if body.get("disable_prompt_enhanced") is True and (not size or size == "auto"):
+        if not ratio or ratio == "auto":
+            return "关闭 Prompt 增强时必须给具体 aspect_ratio（X:Y）"
+    try:
+        n = int(body.get("n") or 1)
+        if n < 1 or n > 10:
+            return "n 取值 1..10"
+    except (TypeError, ValueError):
+        return "n 必须是整数"
+    if str(body.get("response_format") or "") == "b64_json" and body.get("stream") is True:
+        return "b64_json 不支持 stream"
+    return ""
+
+
+async def image_generate(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/images/generations —— 文生图（同步，最长 600s；不支持幂等，别自动重试）。"""
+    guard = _image_request_guard(body)
+    if guard:
+        return {"ok": False, "error": guard}
+    code, data, _ = await _request(token, "POST", "/v1/images/generations", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "data": data.get("data") or [],
+            "output_format": data.get("output_format"), "usage": data.get("usage") or {},
+            "created": data.get("created"), "request_id": data.get("request_id")}
+
+
+async def image_edit(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/images/edits —— 图片编辑（JSON 写法，images[] 1~16 张）。"""
+    guard = _image_request_guard(body)
+    if guard:
+        return {"ok": False, "error": guard}
+    images = body.get("images")
+    if not isinstance(images, list) or not images or len(images) > 16:
+        return {"ok": False, "error": "images 必须为 1~16 张（每项 {image_url: ...}）"}
+    code, data, _ = await _request(token, "POST", "/v1/images/edits", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "data": data.get("data") or [],
+            "output_format": data.get("output_format"), "usage": data.get("usage") or {},
+            "created": data.get("created"), "request_id": data.get("request_id")}
+
+
+async def image_edit_multipart(token: str, *, fields: dict, images: list[tuple[str, bytes, str]],
+                               site: str = "cn") -> dict:
+    """POST /v1/images/edits —— multipart 写法（兼容 OpenAI SDK images.edit，字段名 image / image[]）。
+
+    ``images``: [(filename, bytes, content_type)]；``fields`` 里是 model/prompt/size 等表单字段。
+    """
+    if not images:
+        return {"ok": False, "error": "至少 1 张参考图（1~16）"}
+    data = {k: str(v) for k, v in (fields or {}).items() if v is not None and k not in ("images",)}
+    files = [("image[]", (name, content, ctype or "image/png")) for name, content, ctype in images]
+    code, parsed, _ = await _request(token, "POST", "/v1/images/edits", site=site,
+                                     data=data, files=files, timeout=600.0)
+    err = _envelope_fail(parsed)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": parsed}
+    return {"ok": True, "status": code, "data": parsed.get("data") or [],
+            "output_format": parsed.get("output_format"), "usage": parsed.get("usage") or {},
+            "created": parsed.get("created"), "request_id": parsed.get("request_id")}
+
+
+async def image_context_ir(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/h3_image_context_ir —— 只做 Prompt 增强（不生成图片）。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model（仅 MiniMax-H3-Image，Highspeed 不支持）"}
+    if not str(body.get("prompt") or "").strip():
+        return {"ok": False, "error": "缺少 prompt"}
+    code, data, _ = await _request(token, "POST", "/v1/h3_image_context_ir", site=site,
+                                   json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 语音
+# ---------------------------------------------------------------------------
+async def t2a_sync(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/t2a_v2 —— 同步语音合成（hex 或 url；流式时 SSE）。"""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "请求体必须是对象"}
+    if not str(body.get("model") or "").strip() or not str(body.get("text") or "").strip():
+        return {"ok": False, "error": "缺少 model 或 text"}
+    code, data, _ = await _request(token, "POST", "/v1/t2a_v2", site=site, json_body=body, timeout=600.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    out = {"ok": True, "status": code, "raw": data}
+    if isinstance(data, dict):
+        out["data"] = data.get("data")
+        out["extra_info"] = data.get("extra_info")
+        out["trace_id"] = data.get("trace_id")
+    return out
+
+
+async def t2a_async_create(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/t2a_async_v2 —— 创建异步语音合成任务。"""
+    if not isinstance(body, dict) or not str(body.get("model") or "").strip():
+        return {"ok": False, "error": "缺少 model"}
+    code, data, _ = await _request(token, "POST", "/v1/t2a_async_v2", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "taskId": str(data.get("task_id") or ""), "status": data.get("status"), "raw": data}
+
+
+async def t2a_async_query(token: str, task_id: str, site: str = "cn") -> dict:
+    """GET /v1/query/t2a_async_query_v2?task_id=... —— 查询异步语音任务。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺少 task_id"}
+    code, data, _ = await _request(token, "GET", "/v1/query/t2a_async_query_v2", site=site,
+                                   params={"task_id": tid}, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": data.get("status"), "file_id": data.get("file_id"), "raw": data}
+
+
+async def speech_to_text(token: str, *, filename: str, content: bytes, content_type: str = "audio/mpeg",
+                         model: str = "asr-1.0", language: str = "", site: str = "cn") -> dict:
+    """POST /v1/speech_to_text —— 语音识别（multipart/form-data，language 走请求头）。"""
+    if not content:
+        return {"ok": False, "error": "缺少音频文件"}
+    headers_extra = {}
+    if language:
+        headers_extra["language"] = str(language)
+    files = {"file": (filename or "audio.mp3", content, content_type or "audio/mpeg")}
+    data = {"model": model or "asr-1.0"}
+    code, parsed, _ = await _request(token, "POST", "/v1/speech_to_text", site=site,
+                                     data=data, files=files, headers_extra=headers_extra, timeout=600.0)
+    err = _envelope_fail(parsed)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": parsed}
+    return {"ok": True, "status": code, "raw": parsed}
+
+
+async def get_voice(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/get_voice —— 查询音色（system / voice_cloning / voice_generation / all）。"""
+    payload = body if isinstance(body, dict) and body else {"voice_type": "system"}
+    code, data, _ = await _request(token, "POST", "/v1/get_voice", site=site, json_body=payload, timeout=60.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    out = {"ok": True, "status": code, "raw": data}
+    for key in ("system_voice", "voice_cloning", "voice_generation"):
+        if key in data:
+            out[key] = data[key]
+    if data.get("next_cursor") is not None:
+        out["next_cursor"] = data.get("next_cursor")
+    return out
+
+
+async def delete_voice(token: str, voice_id: str, voice_type: str = "voice_cloning",
+                       site: str = "cn") -> dict:
+    """POST /v1/delete_voice —— 删除音色（voice_type: voice_cloning / voice_generation）。"""
+    if not str(voice_id or "").strip():
+        return {"ok": False, "error": "缺少 voice_id"}
+    body = {"voice_type": voice_type or "voice_cloning", "voice_id": str(voice_id)}
+    code, data, _ = await _request(token, "POST", "/v1/delete_voice", site=site, json_body=body, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def voice_design(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/voice_design —— 音色设计（prompt + preview_text）。"""
+    if not isinstance(body, dict) or not str(body.get("prompt") or "").strip():
+        return {"ok": False, "error": "缺少 prompt"}
+    if not str(body.get("preview_text") or "").strip():
+        return {"ok": False, "error": "缺少 preview_text"}
+    code, data, _ = await _request(token, "POST", "/v1/voice_design", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def voice_clone(token: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/voice_clone —— 音色快速复刻（需先上传 file_id）。"""
+    if not isinstance(body, dict) or not str(body.get("file_id") or "").strip():
+        return {"ok": False, "error": "缺少 file_id（先调 /v1/files/upload，purpose=voice_clone）"}
+    if not str(body.get("voice_id") or "").strip():
+        return {"ok": False, "error": "缺少 voice_id"}
+    code, data, _ = await _request(token, "POST", "/v1/voice_clone", site=site, json_body=body, timeout=120.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 文件管理
+# ---------------------------------------------------------------------------
+FILE_PURPOSES = ("voice_clone", "prompt_audio", "t2a_async_input",
+                 "video_generation_input", "image_generation_input")
+
+
+async def file_upload(token: str, filename: str, content: bytes, purpose: str,
+                      content_type: str = "application/octet-stream", site: str = "cn") -> dict:
+    """POST /v1/files/upload —— multipart 上传（purpose 必填）。"""
+    if not content:
+        return {"ok": False, "error": "缺少文件内容"}
+    if purpose not in FILE_PURPOSES:
+        return {"ok": False, "error": f"purpose 必须是 {', '.join(FILE_PURPOSES)} 之一"}
+    files = {"file": (filename or "file.bin", content, content_type or "application/octet-stream")}
+    data = {"purpose": purpose}
+    code, parsed, _ = await _request(token, "POST", "/v1/files/upload", site=site,
+                                     data=data, files=files, timeout=600.0)
+    err = _envelope_fail(parsed)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": parsed}
+    return {"ok": True, "status": code, "file": parsed.get("file") or {}, "raw": parsed}
+
+
+async def file_list(token: str, purpose: str = "", site: str = "cn") -> dict:
+    """GET /v1/files/list —— 列出文件（可选按 purpose 过滤）。"""
+    params = {"purpose": purpose} if purpose else None
+    code, data, _ = await _request(token, "GET", "/v1/files/list", site=site, params=params, timeout=60.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "files": data.get("files") or [], "raw": data}
+
+
+async def file_retrieve(token: str, file_id: str, site: str = "cn") -> dict:
+    """GET /v1/files/retrieve?file_id=... —— 检索文件（含 download_url）。"""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return {"ok": False, "error": "缺少 file_id"}
+    code, data, _ = await _request(token, "GET", "/v1/files/retrieve", site=site,
+                                   params={"file_id": fid}, timeout=60.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "file": data.get("file") or {}, "raw": data}
+
+
+async def file_content(token: str, file_id: str, site: str = "cn") -> tuple[int, bytes, str]:
+    """GET /v1/files/retrieve_content?file_id=... —— 取二进制内容（返回 status, bytes, content-type）。"""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return 400, b"", ""
+    try:
+        async with httpx.AsyncClient(timeout=600.0) as client:
+            resp = await client.get(f"{api_host(site)}/v1/files/retrieve_content",
+                                    headers={"authorization": f"Bearer {token}"},
+                                    params={"file_id": fid})
+        return resp.status_code, resp.content, resp.headers.get("content-type", "")
+    except Exception as exc:
+        return 0, str(exc).encode()[:200], "text/plain"
+
+
+async def file_delete(token: str, file_id: str, purpose: str, site: str = "cn") -> dict:
+    """POST /v1/files/delete —— 删除文件（body {file_id, purpose}）。"""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return {"ok": False, "error": "缺少 file_id"}
+    if not str(purpose or "").strip():
+        return {"ok": False, "error": "缺少 purpose"}
+    code, data, _ = await _request(token, "POST", "/v1/files/delete", site=site,
+                                   json_body={"file_id": fid, "purpose": purpose}, timeout=60.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# Admin API（admin key）
+# ---------------------------------------------------------------------------
+async def admin_balance(admin_key: str, site: str = "cn") -> dict:
+    """GET /v1/admin/balance —— 账户余额（需 Admin Key，不是普通 API Key）。"""
+    code, data, _ = await _request(admin_key, "GET", "/v1/admin/balance", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "balance": data}
+
+
+async def admin_api_keys(admin_key: str, *, page: int = 1, page_size: int = 20, site: str = "cn") -> dict:
+    """GET /v1/admin/api_keys —— 按创建时间倒序列出按量付费 API Key（脱敏）。"""
+    code, data, _ = await _request(admin_key, "GET", "/v1/admin/api_keys", site=site,
+                                   params={"page": page, "page_size": page_size}, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def admin_api_key_create(admin_key: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/admin/api_keys —— 创建按量付费 API Key（完整密钥仅创建时展示一次）。"""
+    code, data, _ = await _request(admin_key, "POST", "/v1/admin/api_keys", site=site,
+                                   json_body=body, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def admin_api_key_get(admin_key: str, api_key_id: str, site: str = "cn") -> dict:
+    """GET /v1/admin/api_keys/{api_key_id} —— 查询单个 Key。"""
+    if not str(api_key_id or "").strip():
+        return {"ok": False, "error": "缺少 api_key_id"}
+    code, data, _ = await _request(admin_key, "GET", f"/v1/admin/api_keys/{api_key_id}", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def admin_api_key_update(admin_key: str, api_key_id: str, body: dict, site: str = "cn") -> dict:
+    """POST /v1/admin/api_keys/{api_key_id} —— 更新名称/启停状态（不改密钥值）。"""
+    if not str(api_key_id or "").strip():
+        return {"ok": False, "error": "缺少 api_key_id"}
+    code, data, _ = await _request(admin_key, "POST", f"/v1/admin/api_keys/{api_key_id}", site=site,
+                                   json_body=body or {}, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+async def admin_api_key_delete(admin_key: str, api_key_id: str, site: str = "cn") -> dict:
+    """DELETE /v1/admin/api_keys/{api_key_id} —— 永久删除按量付费 API Key。"""
+    if not str(api_key_id or "").strip():
+        return {"ok": False, "error": "缺少 api_key_id"}
+    code, data, _ = await _request(admin_key, "DELETE", f"/v1/admin/api_keys/{api_key_id}", site=site, timeout=30.0)
+    err = _envelope_fail(data)
+    if code != 200 or err:
+        return {"ok": False, "status": code, "error": err or f"HTTP {code}", "raw": data}
+    return {"ok": True, "status": code, "raw": data}
+
+
+# ---------------------------------------------------------------------------
+# 调用方（插件路由）统一入口：把上面的函数按 action 分发
+# ---------------------------------------------------------------------------
+async def dispatch(action: str, token: str, body: dict, site: str = "cn") -> dict:
+    """按 action 名分发媒体调用；返回统一 {ok, ...}。"""
+    act = str(action or "").strip().lower()
+    b = body if isinstance(body, dict) else {}
+    if act == "video-create":
+        return await video_create(token, b, site)
+    if act == "video-query":
+        return await video_query(token, str(b.get("taskId") or b.get("task_id") or ""), site)
+    if act == "video-list":
+        return await video_list(token, page_num=int(b.get("pageNum") or b.get("page_num") or 1),
+                                page_size=int(b.get("pageSize") or b.get("page_size") or 20),
+                                status=str(b.get("status") or ""), model=str(b.get("model") or ""),
+                                task_type=str(b.get("taskType") or b.get("task_type") or ""),
+                                task_ids=b.get("taskIds") or b.get("task_ids"), site=site)
+    if act == "video-delete":
+        return await video_delete(token, str(b.get("taskId") or b.get("task_id") or ""), site)
+    if act == "video-context-ir":
+        return await video_context_ir(token, b, site)
+    if act == "video-regeneration":
+        return await video_regeneration(token, b, site)
+    if act == "image-generate":
+        return await image_generate(token, b, site)
+    if act == "image-edit":
+        return await image_edit(token, b, site)
+    if act == "image-context-ir":
+        return await image_context_ir(token, b, site)
+    if act == "t2a":
+        return await t2a_sync(token, b, site)
+    if act == "t2a-async-create":
+        return await t2a_async_create(token, b, site)
+    if act == "t2a-async-query":
+        return await t2a_async_query(token, str(b.get("taskId") or b.get("task_id") or ""), site)
+    if act == "get-voice":
+        return await get_voice(token, b, site)
+    if act == "delete-voice":
+        return await delete_voice(token, str(b.get("voiceId") or b.get("voice_id") or ""),
+                                  str(b.get("voiceType") or b.get("voice_type") or "voice_cloning"), site)
+    if act == "voice-design":
+        return await voice_design(token, b, site)
+    if act == "voice-clone":
+        return await voice_clone(token, b, site)
+    if act == "file-list":
+        return await file_list(token, str(b.get("purpose") or ""), site)
+    if act == "file-retrieve":
+        return await file_retrieve(token, str(b.get("fileId") or b.get("file_id") or ""), site)
+    if act == "file-delete":
+        return await file_delete(token, str(b.get("fileId") or b.get("file_id") or ""),
+                                 str(b.get("purpose") or ""), site)
+    if act == "admin-balance":
+        return await admin_balance(token, site)
+    if act == "admin-api-keys":
+        return await admin_api_keys(token, page=int(b.get("page") or 1),
+                                    page_size=int(b.get("pageSize") or b.get("page_size") or 20), site=site)
+    return {"ok": False, "error": f"未知 action: {action}"}

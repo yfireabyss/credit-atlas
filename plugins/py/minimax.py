@@ -22,7 +22,12 @@
 3. ``POST /api/plugins/minimax/probe-cache`` —— 连发两次相同请求，实测缓存命中；
 4. ``POST /api/plugins/minimax/login/start`` / ``/login/poll`` —— 设备码授权（授权后写回凭据池）；
 5. 向核心注册 provider 钩子：``probe`` / ``refresh`` / ``save_credential`` / ``persist_account`` /
-   ``login_start`` / ``login_poll``。
+   ``login_start`` / ``login_poll``；
+6. ``POST /api/plugins/minimax/media``      —— 官方多模态/资源接口总入口（见 minimax_impl/media.py）：
+   视频生成 V2（创建/查询/列表/取消删除/H3-Context-IR/再生成）、图片（文生图/编辑/Context-IR）、
+   语音（T2A 同步/异步、ASR、音色管理/设计/复刻）、文件管理、Admin API；
+7. ``POST /api/plugins/minimax/upload``     —— 文件上传 / 语音识别（JSON base64 或原始二进制）；
+8. ``GET  /api/plugins/minimax/media/file-content`` —— 下载文件内容（二进制流）。
 """
 from __future__ import annotations
 
@@ -42,6 +47,7 @@ import importlib  # noqa: E402
 from minimax_impl import checkin as _mm_checkin  # noqa: E402
 from minimax_impl import collect as _mm_collect  # noqa: E402
 from minimax_impl import login as _mm_login  # noqa: E402
+from minimax_impl import media as _mm_media  # noqa: E402
 from minimax_impl import pool as _mm_pool  # noqa: E402
 from minimax_impl import probe as _mm_probe  # noqa: E402
 from minimax_impl import profile as _mm_profile  # noqa: E402
@@ -53,6 +59,7 @@ from minimax_impl import refresh as _mm_refresh  # noqa: E402
 mm_checkin = importlib.reload(_mm_checkin)
 mm_collect = importlib.reload(_mm_collect)
 mm_login = importlib.reload(_mm_login)
+mm_media = importlib.reload(_mm_media)
 mm_pool = importlib.reload(_mm_pool)
 mm_probe = importlib.reload(_mm_probe)
 mm_profile = importlib.reload(_mm_profile)
@@ -487,6 +494,8 @@ def on_load(ctx):
             "maxCacheBreakpoints": int(cfg.get("maxCacheBreakpoints") or 4),
             "minCacheTokens": int(cfg.get("minCacheTokens") or 1024),
             "apiKeyMasked": _mask(cfg.get("apiKey") or ""),
+            "hasMediaKey": bool(str(cfg.get("apiKey") or "").strip()),
+            "hasAdminKey": bool(str(cfg.get("adminKey") or "").strip()),
             "accounts": mm_login.read_pool_accounts(),
             "docs": {
                 "promptCaching": "https://platform.minimax.cn/docs/api-reference/text-prompt-caching",
@@ -669,6 +678,170 @@ def on_load(ctx):
             except Exception:
                 return None
 
+    def _media_token(body: dict) -> str:
+        """媒体/资源类接口走「按量付费 API Key」域：优先显式传入，其次插件配置 apiKey。"""
+        tok = str((body or {}).get("apiKey") or (body or {}).get("accessToken") or "").strip()
+        if tok:
+            return tok
+        return str(cfg.get("apiKey") or "").strip()
+
+    async def media(request):
+        """媒体生成与官方资源接口总入口：POST /api/plugins/minimax/media {action, ...}。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        body = await _body(request)
+        token = _media_token(body)
+        if not token:
+            return {"ok": False, "error": "缺少按量付费 API Key：请在插件配置 apiKey 中填写（不是 OAuth 的 mmoat_ token）"}
+        action = str(body.get("action") or "")
+        if action.startswith("admin-"):
+            admin_key = str(body.get("adminKey") or cfg.get("adminKey") or "").strip()
+            if not admin_key:
+                return {"ok": False, "error": "Admin 接口需要 Admin Key（不是普通 API Key）：请传 adminKey 或在插件配置 adminKey 填写"}
+            if action == "admin-balance":
+                return await mm_media.admin_balance(admin_key, str(cfg.get("site") or "cn"))
+            if action == "admin-api-keys":
+                return await mm_media.admin_api_keys(admin_key, page=int(body.get("page") or 1),
+                                                     page_size=int(body.get("pageSize") or body.get("page_size") or 20),
+                                                     site=str(cfg.get("site") or "cn"))
+            if action == "admin-api-key-create":
+                return await mm_media.admin_api_key_create(admin_key, body.get("body") or {}, str(cfg.get("site") or "cn"))
+            if action == "admin-api-key-get":
+                return await mm_media.admin_api_key_get(admin_key, str(body.get("apiKeyId") or body.get("api_key_id") or ""), str(cfg.get("site") or "cn"))
+            if action == "admin-api-key-update":
+                return await mm_media.admin_api_key_update(admin_key, str(body.get("apiKeyId") or body.get("api_key_id") or ""), body.get("body") or {}, str(cfg.get("site") or "cn"))
+            if action == "admin-api-key-delete":
+                return await mm_media.admin_api_key_delete(admin_key, str(body.get("apiKeyId") or body.get("api_key_id") or ""), str(cfg.get("site") or "cn"))
+            return {"ok": False, "error": f"未知 admin action: {action}"}
+        # 媒体请求体：去掉 action/apiKey 等控制字段，其余原样透传给官方接口
+        payload = {k: v for k, v in body.items() if k not in ("action", "apiKey", "accessToken", "adminKey")}
+        return await mm_media.dispatch(action, token, payload, str(cfg.get("site") or "cn"))
+
+    def _parse_multipart(raw: bytes, ctype: str) -> tuple[dict, list]:
+        """解析 multipart/form-data（容器没装 python-multipart，用标准库 email 解析）。
+
+        返回 (fields, files)：files = [(filename, bytes, content_type)]。
+        """
+        from email.parser import BytesParser
+        from email.policy import default as _policy
+        head = f"Content-Type: {ctype}\r\n\r\n".encode("utf-8", "ignore")
+        try:
+            msg = BytesParser(policy=_policy).parsebytes(head + raw)
+        except Exception:
+            return {}, []
+        fields: dict = {}
+        files: list = []
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition") or ""
+            filename = part.get_filename()
+            payload = part.get_payload(decode=True) or b""
+            if filename:
+                files.append((filename, payload, part.get_content_type() or "application/octet-stream"))
+            else:
+                try:
+                    fields[name] = payload.decode("utf-8", "replace").strip()
+                except Exception:
+                    fields[name] = ""
+        return fields, files
+
+    async def media_upload(request):
+        """文件上传 / 语音识别 / 图片编辑（multipart）：JSON 传 contentBase64，或原始二进制 + query。
+
+        - multipart/form-data：字段 model/prompt/size... + image[] / image 文件 → 图片编辑（/v1/images/edits）
+          或（kind=file 或带 purpose 时）文件上传
+        - JSON：{kind:"speech-to-text"|"file", contentBase64, filename, ...}
+        - 原始二进制：query filename/purpose/model/language
+        """
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        import base64 as _b64
+        raw = b""
+        try:
+            raw = await request.body()
+        except Exception:
+            raw = b""
+        q = dict(request.query_params)
+        ctype = str(request.headers.get("content-type") or "")
+        site = str(cfg.get("site") or "cn")
+        if "multipart/form-data" in ctype:
+            fields, files = _parse_multipart(raw, ctype)
+            token = str(fields.get("apiKey") or q.get("apiKey") or cfg.get("apiKey") or "").strip()
+            if not token:
+                return {"ok": False, "error": "缺少按量付费 API Key：请在插件配置 apiKey 中填写"}
+            kind = str(fields.get("kind") or q.get("kind") or "").strip()
+            if kind == "image-edit" or (not kind and "prompt" in fields and files):
+                f = {k: v for k, v in fields.items() if k not in ("apiKey", "kind", "adminKey")}
+                return await mm_media.image_edit_multipart(token, fields=f, images=files, site=site)
+            if kind == "speech-to-text":
+                name, content, ftype = files[0] if files else ("audio.mp3", b"", "audio/mpeg")
+                return await mm_media.speech_to_text(
+                    token, filename=name, content=content, content_type=ftype,
+                    model=str(fields.get("model") or "asr-1.0"),
+                    language=str(fields.get("language") or q.get("language") or ""), site=site)
+            name, content, ftype = files[0] if files else ("file.bin", b"", "application/octet-stream")
+            return await mm_media.file_upload(
+                token, filename=name, content=content,
+                purpose=str(fields.get("purpose") or q.get("purpose") or ""),
+                content_type=ftype, site=site)
+        meta: dict = {}
+        if "json" in ctype or (raw[:1] == b"{"):
+            try:
+                meta = json.loads(raw.decode("utf-8")) or {}
+            except Exception:
+                meta = {}
+        else:
+            meta = {"contentBase64": _b64.b64encode(raw).decode("ascii") if raw else "",
+                    "filename": q.get("filename") or "", "purpose": q.get("purpose") or "",
+                    "model": q.get("model") or "", "language": q.get("language") or "",
+                    "contentType": q.get("contentType") or ctype or ""}
+        # 若给了 fileId 则是「取文件内容」而不是上传
+        kind = str(meta.get("kind") or q.get("kind") or "file")
+        token = _media_token(meta) or str(q.get("apiKey") or "")
+        if not token:
+            return {"ok": False, "error": "缺少按量付费 API Key：请在插件配置 apiKey 中填写"}
+        site = str(cfg.get("site") or "cn")
+        if kind == "speech-to-text":
+            b64 = str(meta.get("contentBase64") or "")
+            if b64:
+                try:
+                    content = _b64.b64decode(b64)
+                except Exception:
+                    content = b""
+            else:
+                content = raw if raw and not raw[:1] == b"{" else b""
+            return await mm_media.speech_to_text(
+                token, filename=str(meta.get("filename") or "audio.mp3"), content=content,
+                content_type=str(meta.get("contentType") or "audio/mpeg"),
+                model=str(meta.get("model") or "asr-1.0"),
+                language=str(meta.get("language") or ""), site=site)
+        # 默认：文件上传
+        b64 = str(meta.get("contentBase64") or "")
+        try:
+            content = _b64.b64decode(b64) if b64 else b""
+        except Exception:
+            content = b""
+        return await mm_media.file_upload(
+            token, filename=str(meta.get("filename") or "file.bin"), content=content,
+            purpose=str(meta.get("purpose") or ""),
+            content_type=str(meta.get("contentType") or "application/octet-stream"), site=site)
+
+    async def media_file_content(request):
+        """GET /api/plugins/minimax/media/file-content?file_id=... → 直接回二进制。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        from fastapi.responses import Response as _Resp
+        q = dict(request.query_params)
+        token = str(q.get("apiKey") or cfg.get("apiKey") or "").strip()
+        if not token:
+            return {"ok": False, "error": "缺少按量付费 API Key"}
+        fid = str(q.get("file_id") or q.get("fileId") or "")
+        code, content, ctype = await mm_media.file_content(token, fid, str(cfg.get("site") or "cn"))
+        return _Resp(content=content, status_code=code or 502,
+                     headers={"content-type": ctype or "application/octet-stream"})
+
     if callable(register_route):
         register_route("GET", "/api/plugins/minimax", status)
         register_route("POST", "/api/plugins/minimax/chat", chat)
@@ -679,6 +852,9 @@ def on_load(ctx):
         register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all, auth, request))
         register_route("GET", "/api/plugins/minimax/models", models)
         register_route("POST", "/api/plugins/minimax/count-tokens", count_tokens)
+        register_route("POST", "/api/plugins/minimax/media", media)
+        register_route("POST", "/api/plugins/minimax/upload", media_upload)
+        register_route("GET", "/api/plugins/minimax/media/file-content", media_file_content)
 
     def prepare_account(acc: dict):
         account_id = str(acc.get("accountId") or acc.get("id") or "")
@@ -767,10 +943,11 @@ plugin = {
     "ui": {"region": False, "authCode": False, "manualToken": True,
            "loginHint": "MiniMax 使用 OAuth 设备码授权：打开授权页并输入页面显示的用户码；授权成功后凭据立即写回凭据池，账号状态刷新为可用。"},
     "apiVersion": 1,
-    "description": "MiniMax 直连供应商：Anthropic 兼容端点、显式 cache_control 主动缓存断点、"
-                   "设备码授权、凭据落库、探测与自动续期。",
+    "description": "MiniMax 直连供应商：Anthropic 兼容端点与主动缓存断点、设备码授权、凭据落库、"
+                   "探测/续期/签到/采集，以及官方多模态能力（视频 V2、图片、语音、文件、Admin）。",
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
-                     "checkin", "login", "relay", "refresh", "cache"],
+                     "checkin", "login", "relay", "refresh", "cache",
+                     "media", "audio", "files", "admin"],
     "models": [
         {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7",
          "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
@@ -790,6 +967,7 @@ plugin = {
             "authMode": {"type": "string", "enum": ["apikey", "oauth"], "default": "oauth"},
             "baseUrl": {"type": "string", "default": "https://agent.minimax.cn/mavis/api/v1/llm"},
             "apiKey": {"type": "string", "default": ""},
+            "adminKey": {"type": "string", "default": ""},
             "model": {"type": "string", "default": "MiniMax-M4"},
             "maxTokens": {"type": "integer", "default": 4096, "minimum": 1, "maximum": 200000},
             "cacheMode": {"type": "string", "enum": ["auto", "explicit", "off"], "default": "auto"},
