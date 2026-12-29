@@ -81,3 +81,53 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 仅绑定 t430 的 `192.168.188.11` 与 `192.168.1.5`，不设置公网端口和公网反代。
 以后需要公网时，再单独增加 TLS 反代与访问控制，不把管理端口直接暴露到 `0.0.0.0`。
+
+## 模块边界与数据归属（强制规范）
+
+**两条原则：同类任务用同一个模块执行；同类数据归类存放。**
+
+### 一、核心模块职责（一个功能只有一个实现处）
+
+| 模块 | 只做这件事 | 不得越界 |
+|---|---|---|
+| `api.py` | HTTP 路由注册与参数校验，薄委托 | 不新增业务逻辑实现、不直接拼数据读写 |
+| `accounts.py` | **账号身份与查找的唯一实现**：`find_account` / `find_account_by_any` / `account_identity_keys` / `find_duplicate_accounts` / `deduplicate_accounts` / `grant_account_keys` | 其它模块不得再内联「遍历 accounts 找 id」 |
+| `platform_state.py` | `platform.json` / `users.json` / `apikeys.json` 等 JSON 存储读写（带线程锁） | 其它模块不直接 `open(platform.json)` |
+| `gateway.py` | 统一转发引擎：选号/轮换/冷却/并发/亲和/流式/日志 | 不写平台协议细节（在插件） |
+| `checkins.py` | 签到调度：错峰、历史、`checkin_after_grant` | 不做账号查找逻辑（调 `accounts.py`） |
+| `keepalive.py` | 反代平台会话保活调度（空闲判定、记账） | 不写平台协议（调插件 `keepalive` 钩子） |
+| `account_probe.py` | 探测框架与 `apply_probe` 写回 `healthy/status` | — |
+| `rate_refresh.py` | 费率汇总写回 | — |
+| `model_sync.py` | 插件模型目录自动注册 | — |
+| `collectors.py` | 采集调度与写库（先 balances 后 usage） | — |
+| `protocols.py` | `/v1/messages`、`/v1/responses`、`count_tokens` 协议转换 | 插件不做跨协议转换 |
+| `audio.py` | `/v1/audio/speech`、`/transcriptions` 经 comfifyfleet | — |
+| `security.py` | 鉴权/JWT/PBKDF2/会话/RBAC | — |
+| `plugin_manager.py` | 插件加载、校验、隔离、路由注册 | — |
+| `provider_hub.py` | 插件钩子注册表 | — |
+| `error_log.py` | 统一错误日志读写（`DATA_DIR/logs/`） | — |
+| `store.py` | MySQL 统计查询（dashboard / credits / usage） | — |
+| `db.py` | MySQL 连接与 `query/one/execute` | — |
+| `config.py` | 环境变量设置 | — |
+| `cache_shaping.py` | 提示缓存整形 | — |
+| `deepseek_web_direct.py` | DeepSeek web 协议细节（由插件调用，非网关核心） | — |
+
+### 二、数据归属（一类数据只放一处）
+
+| 数据 | 位置 | 说明 |
+|---|---|---|
+| 账号池 / 模型目录 / 虚拟 Key / 上游 / 签到历史 / 轮换状态 / 模型冻结 | `DATA_DIR/platform.json` | 核心唯一 JSON 存储，经 `platform_state.py` 读写 |
+| 用户 / 权限 / API Key / 会话 | `users.json`、`apikeys.json`、`rbac.json`、`sessions.json`、`auth-settings.json` | 同上 |
+| 凭据（各平台 token / vault / 池） | `DATA_DIR/credentials/`（WorkBuddy vault、`.trae-auth.cn.json`、`.minimax-code-pool.json`、`deepseek-web.json`） | 插件原子写回；核心不存明文 |
+| 错误日志 | `DATA_DIR/logs/core/errors.log`、`DATA_DIR/logs/plugins/<id>/{errors,load-errors}.log` | 见 `PLUGIN_SPEC.md` 第 10 节 |
+| 请求日志 / 用量 / 积分 | MySQL `credit_mcp`（`requests`、`credits_detail`、`balances`、`expire_lots`、`granted_lots`） | 核心 `store.py` / `collectors.py` 写 |
+| 冷却 | `DATA_DIR/account-cooldown.json` | `gateway._save_cool()` |
+| 热点统计 | `DATA_DIR/efficiency.json`、`lot-baseline.json`、`lot-snapshot.json`、`phone-map.json` | 采集/展示缓存 |
+| 去重基准 | `accounts.find_duplicate_accounts` 动态计算，不落盘 | 不存副本 |
+
+### 三、扩展新功能时的自检
+
+1. 这个任务归类到哪个现有模块？已有就放进去，不再新建平行实现。
+2. 这段数据属于上表哪一类？归到该位置，不新开散落文件。
+3. 如果确需新模块，在 `ARCHITECTURE.md` 的本节登记职责与边界，并在 `CONSISTENCY_AUDIT.md` 记一笔。
+4. 任何「遍历 `accounts` 找账号」「打开 `platform.json`」的重复写法，一律改为调用 `accounts.py` / `platform_state.py`。

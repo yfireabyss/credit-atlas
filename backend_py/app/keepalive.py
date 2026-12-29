@@ -111,6 +111,7 @@ async def run_keepalive(account_id: str | None = None, force: bool = False) -> d
     """对长期未用且注册了 keepalive 钩子的账号执行一次保活。"""
     async with _LOCK:
         cfg = _enabled_settings()
+        from . import accounts as _accounts
         data = get_platform()
         accounts = data.get("accounts") or []
         plat_set = keepalive_platforms()

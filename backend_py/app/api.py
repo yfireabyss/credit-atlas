@@ -1903,120 +1903,18 @@ async def v1_alias(rest: str, request: Request):
 
 # ---------- 平台账号与模型管理（Python 全量接口） ----------
 # ---------- 账号身份与重复检测（核心通用 + 插件可按平台扩展） ----------
-def _account_identity_keys(acc: dict) -> set[str]:
-    """账号的稳定身份键集合：同一平台内任一键相同即视为同一账号。
+# ---------- 账号身份与去重：统一实现位于 backend_py/app/accounts.py ----------
+# 这里只做薄委托（保留旧函数名，避免调用点大改）；新代码请直接导入 accounts 模块。
+from . import accounts as _accounts  # noqa: E402
 
-    不同平台身份口径不同，核心统一收集候选键；插件可在 provider_hub 注册
-    ``identity_keys(acc) -> list[str]`` 补充平台专有键（如 WorkBuddy 的 uid、
-    Trae 的 userId、MiniMax 的手机号）。
-    """
-    src = acc if isinstance(acc, dict) else {}
-    keys: set[str] = set()
-    for k in ("accountId", "id", "credentialPhone", "phone", "upstreamId"):
-        v = str(src.get(k) or "").strip()
-        if v and v.lower() not in ("unknown", "none", "null"):
-            keys.add(v)
-    # 账号显示名若是纯手机号（11 位数字）也可作为身份键
-    acct = str(src.get("account") or "").strip()
-    if re.fullmatch(r"1\d{10}", acct):
-        keys.add(acct)
-    plat = str(src.get("platform") or "").strip().lower()
-    hook = provider_hub.get(plat)
-    if hook and callable(hook.get("identity_keys")):
-        try:
-            for v in hook["identity_keys"](src) or []:
-                v = str(v or "").strip()
-                if v and v.lower() not in ("unknown", "none", "null"):
-                    keys.add(v)
-        except Exception as exc:
-            try:
-                from . import error_log as _el
-                _el.error("identity_keys_failed", exc, component="accounts", origin="plugin",
-                          plugin_id=plat, account=acct)
-            except Exception:
-                pass
-    return keys
-
-
-def find_duplicate_accounts(data: dict | None = None) -> list[dict]:
-    """检测同平台重复账号：返回每组重复的详细报告。
-
-    占位账号（present=False 或账号名为 unknown）不参与判定，避免误报历史占位行。
-    """
-    data = data if data is not None else get_platform()
-    groups: dict[tuple[str, str], list[dict]] = {}
-    for acc in data.get("accounts") or []:
-        if not isinstance(acc, dict) or acc.get("present") is False:
-            continue
-        plat = str(acc.get("platform") or "").strip()
-        if not plat or str(acc.get("account") or "").strip().lower() == "unknown":
-            continue
-        for key in _account_identity_keys(acc):
-            groups.setdefault((plat.lower(), key), []).append(acc)
-    seen_pairs: set[tuple] = set()
-    out: list[dict] = []
-    for (plat_l, key), rows in groups.items():
-        if len(rows) < 2:
-            continue
-        ids = tuple(sorted(str(r.get("id") or "") for r in rows))
-        if ids in seen_pairs:
-            continue
-        seen_pairs.add(ids)
-        out.append({"platform": rows[0].get("platform"), "identityKey": key,
-                    "count": len(rows),
-                    "accounts": [{"id": r.get("id"), "account": r.get("account"),
-                                  "accountId": r.get("accountId"), "status": r.get("status"),
-                                  "healthy": r.get("healthy"), "createdAt": r.get("createdAt")} for r in rows]})
-    return out
-
-
-def deduplicate_accounts(data: dict | None = None) -> dict:
-    """合并同平台重复账号：保留最健康/最早/信息最全的一条，其余删除并合并冷却/签到/设备配置。"""
-    data = data if data is not None else get_platform()
-    dups = find_duplicate_accounts(data)
-    removed: list[dict] = []
-    to_remove_ids: set[str] = set()
-    for group in dups:
-        rows = [a for a in (data.get("accounts") or [])
-                if a.get("id") in {x["id"] for x in group["accounts"]}]
-        if len(rows) < 2:
-            continue
-        def rank(a):
-            healthy = 1 if a.get("healthy") and a.get("status") == "active" else 0
-            present = 1 if a.get("present") is not False else 0
-            info = sum(1 for k in ("credentialPhone", "accountId", "device", "expiresAtMs") if a.get(k))
-            # 健康优先 → 信息全优先 → 最早创建优先（createdAt 是 ISO 字符串，按字典序升序即更早）
-            return (healthy, present, info, str(a.get("createdAt") or ""))
-        rows.sort(key=lambda a: (rank(a)[0], rank(a)[1], rank(a)[2]), reverse=True)
-        rows.sort(key=lambda a: str(a.get("createdAt") or ""))  # 稳定排序：同级别保留最早创建
-        keeper = rows[0]
-        for loser in rows[1:]:
-            lid = str(loser.get("id") or "")
-            if not lid or lid in to_remove_ids:
-                continue
-            for k, v in loser.items():
-                if k not in keeper or keeper.get(k) in (None, "", False):
-                    keeper[k] = v
-            to_remove_ids.add(lid)
-            removed.append({"id": lid, "platform": loser.get("platform"),
-                            "account": loser.get("account"), "mergedInto": keeper.get("id")})
-    if to_remove_ids:
-        data["accounts"] = [a for a in (data.get("accounts") or []) if str(a.get("id") or "") not in to_remove_ids]
-        save_platform(data)
-        try:
-            from . import gateway as _gw
-            for rid in to_remove_ids:
-                _gw.reset_cooldowns(rid)
-        except Exception:
-            pass
-    return {"ok": True, "duplicateGroups": len(dups), "removed": removed}
+_account_identity_keys = _accounts.account_identity_keys
+find_duplicate_accounts = _accounts.find_duplicate_accounts
+deduplicate_accounts = _accounts.deduplicate_accounts
+_grant_account_keys = _accounts.grant_account_keys
 
 
 def _find_account(data: dict, aid: str) -> dict | None:
-    for a in data.get("accounts") or []:
-        if str(a.get("id")) == str(aid) or str(a.get("accountId")) == str(aid):
-            return a
-    return None
+    return _accounts.find_account(data, aid)
 
 
 @app.post("/api/platform/accounts/import")
@@ -3510,29 +3408,6 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
     if hook and callable(hook.get("persist_account")):
         return hook["persist_account"](acc)
     return acc
-
-
-def _grant_account_keys(acc: dict, platform: str = "") -> list[str]:
-    """授权返回体 → 命中 platform.json 的账号行 id 列表。
-
-    插件返回的 account 可能只带 uid / nickname（WorkBuddy）、userId / accountName（Trae）、
-    或 accountId（MiniMax），不能只按 id/accountId 找，否则自动签到静默跳过。
-    """
-    src = acc if isinstance(acc, dict) else {}
-    candidates = [str(src.get(k) or "") for k in
-                  ("id", "accountId", "uid", "userId", "account", "nickname", "accountName")]
-    candidates = [c for c in candidates if c]
-    data = get_platform()
-    hits = []
-    for a in data.get("accounts") or []:
-        if not isinstance(a, dict):
-            continue
-        if platform and str(a.get("platform") or "").strip().lower() != str(platform).strip().lower():
-            continue
-        own = [str(a.get(k) or "") for k in ("id", "accountId", "account", "accountIdText")]
-        if any(c in own for c in candidates):
-            hits.append(str(a.get("id") or ""))
-    return [h for h in hits if h]
 
 
 async def _probe_saved_account(platform: str, acc: dict) -> dict:

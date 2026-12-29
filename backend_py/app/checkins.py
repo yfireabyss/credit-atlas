@@ -129,12 +129,11 @@ async def checkin_after_grant(account_id: str, platform: str = "") -> dict | Non
     """
     try:
         data = get_platform()
+        from . import accounts as _accounts
         target = None
         want = str(account_id or "")
-        for a in data.get("accounts") or []:
-            if want and (str(a.get("id")) == want or str(a.get("accountId")) == want):
-                target = a
-                break
+        if want:
+            target = _accounts.find_account(data, want)
         if target is None and platform:
             # 兜底：刚授权时只有 accountId 没拿全，取该平台最近更新的账号
             cands = [a for a in (data.get("accounts") or [])
