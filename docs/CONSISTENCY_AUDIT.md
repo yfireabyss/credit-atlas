@@ -112,3 +112,14 @@
 | 模块职责与数据归属无成文规范 | `ARCHITECTURE.md` 新增「模块边界与数据归属（强制规范）」：21 个核心模块职责表、17 类数据归属表、扩展新功能三问自检 |
 
 待办（下轮）：`platform_state.py` 已统一 JSON 存储读写口；`api.py` 继续按模块拆（settings/models/upstreams/virtual-keys 子路由可拆出，等后续）。
+
+### 架构整改第二批（同轮）
+
+| 整改 | 说明 |
+|---|---|
+| `platform_state.update_platform` | 原子读改写；`keepalive.run_keepalive` 与 `checkins.run_checkins` 原先「读快照→await→整份写回」会把并发写入吃掉，改为逐账号读最新→只改自己那行→写回 |
+| `accounts.accounts_for_platform` | 统一「按平台筛账号」入口，`gateway` 不再内联列表推导 |
+| `platform_state.get_settings` | 统一设置读取入口，`keepalive` 改走它 |
+| `ARCHITECTURE.md`「模块边界与数据归属」 | 21 个核心模块职责表 + 17 类数据归属表 + 扩展新功能自检三问；明确「读→await→写」必须用 `update_platform` |
+
+遗留（后续可继续）：`api.py` 仍 3760 行（254 条路由），已把账号/身份/去重/设置/存储入口外移；路由仍集中在 api.py 属可选拆分项。
