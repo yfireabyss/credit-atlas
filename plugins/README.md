@@ -21,5 +21,7 @@ Python 插件清单（每个均注册 `GET /api/plugins/<id>`）：
 | `py/user_management.py` | `user-management` | 多用户与虚拟 Key 管理 |
 | `py/relay.py` | `relay` | 模型网关转发 |
 | `py/hello_ui.py` | `hello-ui` | 示例插件页（含前端 UI 声明） |
+| `py/deepseek_web.py` | `deepseek-web` | DeepSeek web端供应商插件（provider 能力） |
+| `py/workbuddy.py` | `workbuddy` | WorkBuddy 供应商插件：账号池摘要 / 免费配额 / 直连（provider 能力） |
 
 示例：`py/hello_ui.py` + `ui/hello-ui.js`（后端路由 `GET /api/plugins/hello-ui` + 前端页面「示例插件页」）。
