@@ -61,6 +61,7 @@ services:
       - ./data:/app/data
       - ./release-src:/app/release-src:ro
       - ./plugins:/app/plugins:ro
+      - ./data/plugins:/app/data/plugins:rw
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录

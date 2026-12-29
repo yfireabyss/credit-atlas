@@ -25,6 +25,7 @@ import { Db } from './lib/db.js';
 import { TaskPluginRuntime } from './lib/task-plugin.js';
 import { getLocale, saveLocale, locales } from './lib/i18n.js';
 import { createBillingHooks } from './lib/billing-hooks.js';
+import { PluginManager } from './lib/plugin-manager.js';
 import { checkAndApply, startHotReload, setHotReloadHooks } from './lib/hot-reload.js';
 
 // ---------- 计费 session → 主机·会话名 映射 ----------
@@ -199,38 +200,17 @@ const platform = new PlatformService({
 }).start();
 await platform.ready;
 await store.ready;
-// 热插拔后端插件框架：从 PLUGIN_DIR 加载独立业务插件，路由在运行时注册
-const pluginRoutes = new Map();
+// 热插拔后端插件框架：DSH Cordis 风格清单 + 启停/安装/配置持久化
+const pluginConfigStore = (await import('./lib/plugin-config.js')).pluginConfigStore || new (await import('./lib/plugin-config.js')).PluginConfigStore();
+const pluginManager = new PluginManager({ configStore: pluginConfigStore });
+let pluginRoutes = new Map();
 let pluginManifests = [];
-function registerPluginRoute(method, routePath, handler) {
-  pluginRoutes.set(`${String(method).toUpperCase()} ${routePath}`, handler);
-}
+let pluginErrors = {};
 async function loadBackendPlugins() {
-  const dir = process.env.PLUGIN_DIR || '/app/plugins';
-  const nextRoutes = new Map();
-  const nextManifests = [];
-  const register = (method, routePath, handler) => { nextRoutes.set(`${String(method).toUpperCase()} ${routePath}`, handler); };
-  try {
-    for (const name of fs.readdirSync(dir).filter(n => n.endsWith('.js'))) {
-      try {
-        const mod = await import(path.join(dir, name) + '?v=' + Date.now());
-        const pl = mod.plugin || mod.default || (typeof mod.apply === 'function' ? { id: name.replace(/\.js$/, ''), apply: mod.apply, inject: mod.inject, Config: mod.Config } : null);
-        if (!pl) continue;
-        const id = String(pl.id || name.replace(/\.js$/, ''));
-        if (pl.apiVersion !== undefined && Number(pl.apiVersion) !== 1) throw new Error('apiVersion 仅支持 1');
-        const meta = { id, name: pl.name || pl.meta?.name || id, version: pl.version || '1.0.0', description: pl.description || pl.meta?.description || '', capabilities: Array.isArray(pl.capabilities) ? pl.capabilities : [], apiVersion: 1, routes: [], ui: pl.ui || null };
-        const ctx = { registerRoute: register, platform, auth, cache, store, rbac, taskPlugins, effect: () => () => {}, on: () => () => {}, logger: console };
-        if (typeof pl.apply === 'function') await pl.apply(ctx, {});
-        else if (typeof pl.onLoad === 'function') pl.onLoad(ctx);
-        meta.routes = [...nextRoutes.keys()].filter(k => k.includes(`/api/plugins/${id}`));
-        nextManifests.push(meta);
-        console.log('[plugins] loaded', id);
-      } catch (e) { console.error('[plugins] load failed', name, String(e?.message || e).slice(0, 120)); }
-    }
-  } catch { /* 首次无插件目录 */ }
-  pluginRoutes.clear();
-  for (const [k, v] of nextRoutes) pluginRoutes.set(k, v);
-  pluginManifests = nextManifests;
+  const loaded = await pluginManager.load({ platform, auth, cache, store, rbac, taskPlugins, logger: console });
+  pluginRoutes = loaded.routes;
+  pluginManifests = loaded.manifests;
+  pluginErrors = loaded.errors;
 }
 
 // 生产热加载：在线更新代码后动态 reload 各子系统，避免每次更新重启容器
@@ -651,10 +631,43 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/plugins' && req.method === 'GET') {
-    return sendJson(res, 200, { routes: [...pluginRoutes.keys()], plugins: pluginManifests });
+    return sendJson(res, 200, pluginManager.summary());
   }
   if (p === '/api/ui/plugins' && req.method === 'GET') {
-    return sendJson(res, 200, { plugins: pluginManifests.filter(m => m.ui && m.ui.module).map(m => ({ id: m.id, ...m.ui })) });
+    return sendJson(res, 200, { plugins: pluginManifests.filter(m => m.enabled !== false && m.ui && m.ui.module).map(m => ({ id: m.id, ...m.ui })) });
+  }
+  if (p === '/api/plugins' && req.method === 'POST') {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const b = await readBody(req);
+    try {
+      const r = pluginManager.install(b);
+      if (r.ok) await loadBackendPlugins();
+      return sendJson(res, r.ok ? 200 : 400, r);
+    } catch (e) { return sendJson(res, 400, { error: String(e?.message || e) }); }
+  }
+  let pm = p.match(/^\/api\/plugins\/([^/]+)\/(enable|disable|config)$/);
+  if (pm && req.method === (pm[2] === 'config' ? 'PUT' : 'POST')) {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const pid = decodeURIComponent(pm[1]);
+    const b = await readBody(req);
+    if (pm[2] === 'config') {
+      if (!pluginConfigStore) return sendJson(res, 400, { error: '插件配置存储未启用（PLUGIN_CONFIG_STORE=1）' });
+      const manifest = pluginManifests.find(m => m.id === pid);
+      if (!manifest) return sendJson(res, 404, { error: '插件不存在' });
+      const r = pluginConfigStore.set(pid, manifest.configSchema || { type: 'object', properties: {} }, b.config || {});
+      if (r.ok) await loadBackendPlugins();
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+    const r = pluginManager.setEnabled(pid, pm[2] === 'enable');
+    if (r.ok) await loadBackendPlugins();
+    return sendJson(res, r.ok ? 200 : 400, r);
+  }
+  pm = p.match(/^\/api\/plugins\/([^/]+)$/);
+  if (pm && req.method === 'DELETE') {
+    if (!isAdmin) return sendJson(res, 403, { error: '需要管理员权限' });
+    const r = pluginManager.uninstall(decodeURIComponent(pm[1]));
+    if (r.ok) await loadBackendPlugins();
+    return sendJson(res, r.ok ? 200 : 400, r);
   }
 
   // 自助注册（需管理员开启）
@@ -1579,8 +1592,7 @@ const server = http.createServer(async (req, res) => {
     }
     const uiModule = url.pathname.match(/^\/api\/ui\/plugins\/([a-zA-Z0-9_-]+)\/module$/);
     if (uiModule && req.method === 'GET') {
-      const dir = process.env.PLUGIN_DIR || '/app/plugins';
-      const file = path.join(dir, 'ui', `${uiModule[1]}.js`);
+      const file = pluginManager.uiModulePath(uiModule[1]);
       try { const src = fs.readFileSync(file, 'utf8'); res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }); return res.end(src); }
       catch { return sendJson(res, 404, { error: 'UI 插件模块不存在' }); }
     }
