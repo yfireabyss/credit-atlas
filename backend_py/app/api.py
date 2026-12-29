@@ -3282,6 +3282,29 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
     return acc
 
 
+def _grant_account_keys(acc: dict, platform: str = "") -> list[str]:
+    """授权返回体 → 命中 platform.json 的账号行 id 列表。
+
+    插件返回的 account 可能只带 uid / nickname（WorkBuddy）、userId / accountName（Trae）、
+    或 accountId（MiniMax），不能只按 id/accountId 找，否则自动签到静默跳过。
+    """
+    src = acc if isinstance(acc, dict) else {}
+    candidates = [str(src.get(k) or "") for k in
+                  ("id", "accountId", "uid", "userId", "account", "nickname", "accountName")]
+    candidates = [c for c in candidates if c]
+    data = get_platform()
+    hits = []
+    for a in data.get("accounts") or []:
+        if not isinstance(a, dict):
+            continue
+        if platform and str(a.get("platform") or "").strip().lower() != str(platform).strip().lower():
+            continue
+        own = [str(a.get(k) or "") for k in ("id", "accountId", "account", "accountIdText")]
+        if any(c in own for c in candidates):
+            hits.append(str(a.get("id") or ""))
+    return [h for h in hits if h]
+
+
 async def _probe_saved_account(platform: str, acc: dict) -> dict:
     """登录/导入写入账号后立即做一次只读探测，把真实 healthy/status 写回账号记录。
 
@@ -3294,16 +3317,9 @@ async def _probe_saved_account(platform: str, acc: dict) -> dict:
     if aid:
         target = _find_account(data, aid)
     if target is None:
-        account_id = str(acc.get("accountId") or "")
-        acct = str(acc.get("account") or "")
-        for a in data.get("accounts") or []:
-            if str(a.get("platform") or "") != platform:
-                continue
-            if account_id and str(a.get("accountId") or "") == account_id:
-                target = a
-                break
-            if acct and str(a.get("account") or "") == acct:
-                target = a
+        for hit_id in _grant_account_keys(acc, platform):
+            target = _find_account(data, hit_id)
+            if target is not None:
                 break
     if target is None:
         return {}
@@ -3415,9 +3431,14 @@ async def api_account_login_poll(login_id: str, request: Request):
             probed = {}
         if probed:
             result["account"] = {**acct, **probed}
-        # 授权（新增或重新授权）成功后立即签到一次
+        # 授权（新增或重新授权）成功后立即签到一次。
+        # 插件返回体可能只有 uid/nickname（WorkBuddy）或 userId/accountName（Trae）：
+        # 先按这些字段定位刚落库的账号行，再执行签到，否则会静默跳过。
         try:
-            await _checkins.checkin_after_grant(str(acct.get("id") or acct.get("accountId") or ""), platform)
+            hits = _grant_account_keys(acct, platform)
+            ck = await _checkins.checkin_after_grant(hits[0] if hits else "", platform)
+            if ck:
+                result["checkin"] = {"ok": bool(ck.get("ok")), "results": ck.get("results") or []}
         except Exception:
             pass
     return result

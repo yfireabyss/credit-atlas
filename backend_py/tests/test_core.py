@@ -237,3 +237,15 @@ def test_core_decides_due_accounts_by_12h_or_1h():
     assert {"a1", "a2", "a4", "a6"}.isdisjoint(ids)
     all_due = api._due_account_ids(data, force=True).get("workbuddy", set())
     assert {"a1", "a2", "a3", "a4", "a5"}.issubset(all_due) and "a6" not in all_due
+
+
+def test_grant_account_keys_resolves_uid_and_nickname(monkeypatch):
+    from app import api
+    store = {"accounts": [
+        {"id": "wb-row-1", "platform": "WorkBuddy", "accountId": "47ab76f1-34a5-4686-9612-fc6f4642945a",
+         "account": "186****9231"},
+        {"id": "tr-row-1", "platform": "Trae", "accountId": "14711909784412", "account": "用户019933"},
+    ]}
+    monkeypatch.setattr(api, "get_platform", lambda: store)
+    assert api._grant_account_keys({"uid": "47ab76f1-34a5-4686-9612-fc6f4642945a", "nickname": "186****9231"}, "WorkBuddy") == ["wb-row-1"]
+    assert api._grant_account_keys({"userId": "14711909784412", "accountName": "用户019933"}, "Trae") == ["tr-row-1"]
