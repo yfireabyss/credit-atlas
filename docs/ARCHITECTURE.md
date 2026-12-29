@@ -1,6 +1,6 @@
 # Credit Atlas 平台架构
 
-> 本文描述当前部署架构（2.0-py 起：后端 Python 3.12 + FastAPI + PyMySQL；两平台 WorkBuddy / Trae，移除 MiniMax 平台支持与外部凭据同步）。
+> 本文描述当前部署架构（2.0-py 起：后端 Python 3.12 + FastAPI + PyMySQL；供应商全部插件化：WorkBuddy / Trae / MiniMax / DeepSeek web；无外部凭据同步）。
 
 ## 边界
 
@@ -59,7 +59,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 - `POST /v1/chat/completions`、`POST /v1/responses`：OpenAI 格式转发，支持 SSE/流式响应。
 - `POST /v1/messages`、`POST /v1/messages/count_tokens`：Anthropic Messages 格式，请求转换为 OpenAI 形状后复用同一套模型调度与账号轮换，响应/流式事件转换回 Anthropic 形状。
 - 虚拟 Key 校验：`sha256(secret).hexdigest()` 与 `platform.json` 中 `virtualKeys[].hash` 以 `hmac.compare_digest` 比对，且 `enabled != false` 且无 `revokedAt`；未带 Key 返回 401。
-- 模型调度：平台模型目录（WorkBuddy / Trae 绑定）→ 按模型轮换策略与账号轮换策略选号 → WorkBuddy 可走账号直连，其它走配置的聚合网关/上游。
+- 模型调度：平台模型目录（WorkBuddy / Trae / MiniMax / DeepSeek web 绑定）→ 核心通用转发引擎 `_relay_provider` 按模型轮换策略与账号轮换策略选号（账号排序/冷却/并发信号量/会话-账号亲和/流式保活），平台插件只提供协议级 attempt；其它走配置的聚合网关/上游。
 - 只在响应正文尚未交付时切换上游；流式响应一旦开始，不拼接第二个上游。
 - 请求正文只用于当次转发，不写日志；请求记录只保存模型、状态、时延和 token 数到 `requests` 表。
 - 转发 Key 为 `cp_...`，只存 SHA-256，明文只在创建时展示一次。
@@ -74,7 +74,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 历史兼容
 
-- MiniMax 平台支持已整体移除；统计层统一过滤历史 `MiniMax` 行，旧数据不再进入任何统计。
+- MiniMax 平台由 `plugins/py/minimax.py` 插件重新接入（Anthropic 兼容 + 显式缓存断点）；统计层保留历史 `MiniMax` 行兼容。
 - 已移除外部凭据同步模块 `lib/sync.js` 及 `CRED_SYNC_URL` / `CRED_SYNC_TOKEN` / `ALLOW_SELF_REFRESH` 配置。
 
 ## 部署

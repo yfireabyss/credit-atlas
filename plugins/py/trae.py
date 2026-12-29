@@ -45,7 +45,7 @@ def _admin_guard(auth, request):
 
 def on_load(ctx):
     from trae_impl import (relay as relay_mod, login as login_mod, checkin as checkin_mod,
-                           probe as probe_mod, rates as rates_mod)
+                           probe as probe_mod, rates as rates_mod, collect as collect_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     try:
@@ -114,6 +114,8 @@ def on_load(ctx):
         "checkin": checkin_mod.checkin_trae,
         "probe": probe_mod.probe_trae,
         "fetch_rates": rates_mod.fetch_trae_rates,
+        "collect_usage": collect_mod.collect_usage,
+        "collect_balances": collect_mod.collect_balances,
     }
     reg = _get(ctx, "register_provider")
     hub = _get(ctx, "provider_hub")

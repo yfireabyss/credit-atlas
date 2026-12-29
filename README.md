@@ -66,7 +66,7 @@ docker build -t credit-atlas:test .
 | 访问地址 | http://192.168.188.11:3100/ （**仅 192.168 内网**，Tailscale/外网不可达） |
 | 登录 | 用户名密码 `fireabyss` / 见 `.env` 的 `ADMIN_PASS` |
 | 凭据目录 | `~/.dsh/credentials/`（容器内 `/app/credentials`，可写） |
-| 数据目录 | `~/credit-mcp/data/`（SQLite + users.json + apikeys.json + audit.log） |
+| 数据目录 | `~/credit-mcp/data/`（platform.json / users.json / apikeys.json / plugin-manager.json 等运行时 JSON；用量与请求记录在 MySQL） |
 
 ### OpenAI 兼容调用
 
@@ -109,7 +109,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 | 项 | 串行版 | 并发版 |
 |---|---:|---:|
 | 全量采集一轮 | ~82 秒 | **15–19 秒** |
-| SQLite 写入 | — | ~90 ms |
+| MySQL 批量写入 | — | ~90 ms |
 | 数据量 | — | ~14300 行 / 21–24 账号余额 |
 
 → 轮询间隔 **10 分钟**（`POLL_MS=600000`），余量充足。
@@ -208,7 +208,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - `expire_lots` — 尚未到期的积分包明细（用于到期预警与即将到期）
 - `granted_lots` — 额度发放明细
 - `poll_log` — 轮询历史
-- `requests`（`data/platform.sqlite`）— 网关请求记录（模型、状态、时延、token，不保存 prompt）
+- `requests`（MySQL）— 网关请求记录（模型、状态、时延、token，不保存 prompt）
 
 ## 运维
 
