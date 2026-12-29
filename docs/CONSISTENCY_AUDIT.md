@@ -99,3 +99,16 @@
 | DeepSeek web端 | 0 | 1 |
 
 机制说明见 `PLUGIN_SPEC.md` 第 11 节：核心通用身份键 + 插件 `identity_keys` 钩子，接口 `GET/POST /api/platform/accounts/duplicates{/merge}`，导入前防重。
+
+## 七、系统架构审视：「同类任务同一个模块，同类数据归类存放」（2026-12-30）
+
+盘点发现并整改：
+
+| 违规项 | 整改 |
+|---|---|
+| `api.py` 3885 行，账号身份键/查找/去重/授权定位混在路由文件里 | 抽出 `accounts.py`：`find_account` / `find_account_by_any` / `account_identity_keys` / `find_duplicate_accounts` / `deduplicate_accounts` / `grant_account_keys` / `accounts_for_platform`；api.py 只做薄委托 |
+| `checkins.py` 自写「遍历 accounts 找 id」 | 改调 `accounts.find_account` |
+| `gateway.py` 内联 `[a for a in accounts if platform==...]` | 改调 `accounts.accounts_for_platform` |
+| 模块职责与数据归属无成文规范 | `ARCHITECTURE.md` 新增「模块边界与数据归属（强制规范）」：21 个核心模块职责表、17 类数据归属表、扩展新功能三问自检 |
+
+待办（下轮）：`platform_state.py` 已统一 JSON 存储读写口；`api.py` 继续按模块拆（settings/models/upstreams/virtual-keys 子路由可拆出，等后续）。
