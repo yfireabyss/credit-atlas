@@ -79,3 +79,23 @@
 3. 修正 `minimax.py` 中 `_core("error_log").error` 的笔误。
 
 结论：四插件均符合现行规范。
+
+## 六、账号重复检测机制上线与线上去重（2026-12-30）
+
+线上检测到 1 组重复（合并前）：
+- WorkBuddy `04d37153-c6ac-44a0-8466-b3bf59625bf9`（152****0795）2 条：`6d01af3b26…`（2026-12-28 创建）与 `e8dc0a53e5…`（2026-12-29 22:49 创建）
+
+执行 `POST /api/platform/accounts/duplicates/merge`：
+- 保留 `6d01af3b26e50f7d8c8ad8a660fb50ea7b4a5317c05916d51024a01cfb14968b`（最早创建、健康状态最好）
+- 移除 `e8dc0a53e557ac9d6ba8ecf2bfc4c67b6ca8d49fa18df32b27ce740f1359ed4e`
+- 合并后账号行 29 → 28，`GET /api/platform/accounts/duplicates` 返回 `count=0`
+
+去重后各平台真实账号数（与授权记录一致）：
+| 平台 | 占位行 | 真实账号数 |
+|---|---|---|
+| WorkBuddy | 1（unknown 历史占位） | **11** |
+| Trae | 1（unknown 历史占位） | **8** |
+| MiniMax | 1（MiniMax- 过期占位） | **5** |
+| DeepSeek web端 | 0 | 1 |
+
+机制说明见 `PLUGIN_SPEC.md` 第 11 节：核心通用身份键 + 插件 `identity_keys` 钩子，接口 `GET/POST /api/platform/accounts/duplicates{/merge}`，导入前防重。
