@@ -367,7 +367,8 @@ async def backfill_labels(site: str = "cn") -> dict:
 
 #: platform.json 账号行里需要保留的用户可编辑字段（同步时不能被覆盖掉）
 _KEEP_FIELDS = ("enabled", "priority", "weight", "checkin", "checkinEnabled",
-                "rotation", "note", "accountModelFreeze")
+                "rotation", "note", "accountModelFreeze",
+                "healthy", "status", "lastProbeAt", "lastProbeError", "expiringSoon", "lastError")
 
 
 def sync_accounts() -> dict:

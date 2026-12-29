@@ -441,7 +441,7 @@ function phoneRow(a,label){
     +'<code class="phone-row-value">'+esc(ph)+'</code>'
     +phoneCopyTextBtn(a)+'</div>';
 }
-function healthBadge(a){if(!a.enabled)return '<span class="badge">已停用</span>';if(a.healthy===true)return '<span class="badge ok">健康</span>';if(a.healthy===false)return '<span class="badge bad">异常</span>';return '<span class="badge warn">'+esc(a.status||'待检测')+'</span>'}
+function healthBadge(a){if(!a.enabled)return '<span class="badge">已停用</span>';if(a.healthy===true&&a.lastProbeAt)return '<span class="badge ok">健康</span>';if(a.healthy===false)return '<span class="badge bad">异常</span>';if(a.healthy===true&&!a.lastProbeAt)return '<span class="badge warn">待检测</span>';return '<span class="badge warn">'+esc(a.status||'待检测')+'</span>'}
 function empty(title,text,name){return '<div class="empty"><div class="empty-icon">'+icon(name||'inbox')+'</div><b>'+esc(title)+'</b><p>'+esc(text)+'</p></div>'}
 function errorBox(err){return '<div class="card error-box"><h3>数据加载失败</h3><p>'+esc(err.message||err)+'</p><button class="btn" data-action="refresh-view">'+icon('refresh')+'重新加载</button></div>'}
 function loading(){return '<div class="loading-page"><div class="skeleton loading-title"></div><div class="kpi-grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div><div class="skeleton" style="height:330px"></div></div>'}

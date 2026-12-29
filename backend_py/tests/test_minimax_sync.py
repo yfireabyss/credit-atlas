@@ -120,3 +120,28 @@ def test_sync_keeps_other_platform_accounts(sandbox):
     platforms = [a.get("platform") for a in _platform()["accounts"]]
     assert "WorkBuddy" in platforms
     assert platforms.count("MiniMax") == 1
+
+
+def test_sync_keeps_previous_healthy_and_status(sandbox):
+    """重新授权后 sync_accounts 重建全部 MiniMax 行时，不能把别家的异常状态冲成健康。"""
+    data = _platform()
+    data["accounts"].extend([
+        {"id": "mm-bad", "platform": "MiniMax", "account": "18653762913",
+         "accountId": "acc_bad", "present": True, "enabled": True,
+         "healthy": False, "status": "invalid", "lastProbeAt": "2026-12-29T00:00:00.000Z",
+         "lastProbeError": "鉴权失败 HTTP 401"},
+        {"id": "mm-other", "platform": "MiniMax", "account": "15263730795",
+         "accountId": "acc_other", "present": True, "enabled": True,
+         "healthy": False, "status": "invalid", "lastProbeAt": "2026-12-29T00:00:00.000Z",
+         "lastProbeError": "鉴权失败 HTTP 401"},
+    ])
+    open(os.environ["PLATFORM_FILE"], "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
+    mm_pool.upsert({"id": "acc_bad", "label": "18653762913"}, {"accessToken": "mmoat_1"})
+    mm_pool.upsert({"id": "acc_other", "label": "15263730795"}, {"accessToken": "mmoat_2"})
+    mm_login.sync_accounts()
+
+    by_id = {r["accountId"]: r for r in _mm_rows()}
+    assert by_id["acc_bad"]["healthy"] is False and by_id["acc_bad"]["status"] == "invalid"
+    assert by_id["acc_other"]["healthy"] is False and by_id["acc_other"]["status"] == "invalid"
+    assert by_id["acc_bad"]["lastProbeAt"] == "2026-12-29T00:00:00.000Z"
+    assert by_id["acc_bad"]["lastProbeError"] == "鉴权失败 HTTP 401"

@@ -1644,6 +1644,15 @@ async def api_platform_account_import(request: Request):
         if isinstance(res, dict) and res.get("ok") is False:
             return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
     save_platform(data)
+    # 导入成功后立即探测一次，新账号不会停在「健康 + 尚未检测」的假状态
+    try:
+        target = _find_account(data, aid)
+        if target is not None:
+            probe_res = await _account_probe.probe_account(target)
+            _account_probe.apply_probe(target, probe_res)
+            save_platform(data)
+    except Exception:
+        pass
     return {"ok": True, "id": aid, "platform": platform}
 
 
@@ -2512,6 +2521,41 @@ def _persist_login_account(platform: str, acc: dict) -> dict:
     return acc
 
 
+async def _probe_saved_account(platform: str, acc: dict) -> dict:
+    """登录/导入写入账号后立即做一次只读探测，把真实 healthy/status 写回账号记录。
+
+    旧 Node 版 importAccount 后也会 probeOne；不做这一步的话，新账号会被默认
+    healthy=True 一直显示「健康」，直到下一次手动「全部检测」才暴露真实状态。
+    """
+    data = get_platform()
+    target = None
+    aid = str(acc.get("id") or "")
+    if aid:
+        target = _find_account(data, aid)
+    if target is None:
+        account_id = str(acc.get("accountId") or "")
+        acct = str(acc.get("account") or "")
+        for a in data.get("accounts") or []:
+            if str(a.get("platform") or "") != platform:
+                continue
+            if account_id and str(a.get("accountId") or "") == account_id:
+                target = a
+                break
+            if acct and str(a.get("account") or "") == acct:
+                target = a
+                break
+    if target is None:
+        return {}
+    try:
+        res = await _account_probe.probe_account(target)
+        _account_probe.apply_probe(target, res)
+        save_platform(data)
+    except Exception:
+        return {}
+    return {"healthy": target.get("healthy"), "status": target.get("status"),
+            "lastProbeAt": target.get("lastProbeAt"), "lastProbeError": target.get("lastProbeError")}
+
+
 async def _plugin_login_poll(login_id: str) -> dict | None:
     """插件自持授权会话的轮询（设备码等，核心不存会话状态）。
 
@@ -2598,6 +2642,18 @@ async def api_account_login_poll(login_id: str, request: Request):
             result["account"] = {**acc, **saved}
         except Exception as exc:
             return {"state": "error", "error": f"授权成功但保存账号失败：{str(exc)[:120]}"}
+    if result.get("state") == "done" and result.get("account"):
+        acct = result["account"]
+        platform = str(acct.get("platform") or "")
+        if not platform:
+            info = _account_login.get_login(login_id) or {}
+            platform = str(info.get("platform") or "")
+        try:
+            probed = await _probe_saved_account(platform, acct)
+        except Exception:
+            probed = {}
+        if probed:
+            result["account"] = {**acct, **probed}
     return result
 
 
