@@ -318,8 +318,14 @@ class PluginManager:
         pid = str(plugin_id or "")
         if not ID_RE.fullmatch(pid):
             return None
-        for directory in (self.user_dir, self.builtin_dir):
-            path = directory / "ui" / f"{pid}.js"
+        candidates = [self.user_dir / "ui", self.builtin_dir / "ui"]
+        # 内置 Python 插件位于 plugins/py/，前端 UI 模块与旧版共用 plugins/ui/
+        try:
+            candidates.append(self.builtin_dir.parent / "ui")
+        except Exception:
+            pass
+        for directory in candidates:
+            path = directory / f"{pid}.js"
             if path.is_file() and path.stat().st_size > 0:
                 return str(path)
         return None

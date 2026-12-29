@@ -1,0 +1,287 @@
+"""WorkBuddy 直连适配器（Python 版）：读取 vault 凭据直连官方 /v2/chat/completions。"""
+from __future__ import annotations
+import copy, hashlib, json, os, time, uuid
+from typing import Any, AsyncIterator
+import httpx
+
+CN_CHAT_BASE = "https://copilot.tencent.com"
+CN_BILLING_BASE = "https://www.codebuddy.cn"
+CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+APP_VERSION = "5.8.3"
+DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
+FALLBACK_SYSTEM_PROMPT = "You are a helpful assistant."
+
+CHANNEL_BANNED_OPENINGS = [
+    "you are an ai agent powered by deepseek harness",
+    "you are claude code, anthropic's official cli for claude",
+]
+CHANNEL_NEUTRAL_HEAD = "You are a helpful assistant."
+
+
+def uuidv7(now_ms: int | None = None) -> str:
+    now_ms = int(now_ms or time.time() * 1000)
+    b = bytearray(os.urandom(16))
+    for i in range(6):
+        b[i] = (now_ms >> (8 * (5 - i))) & 0xFF
+    b[6] = (b[6] & 0x0F) | 0x70
+    b[8] = (b[8] & 0x3F) | 0x80
+    return b.hex()
+
+
+def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
+    for f in [os.path.join(cred_dir or "", ".workbuddy-device.json"), os.path.join(data_dir or "", ".workbuddy-device.json")]:
+        if not f or not os.path.isfile(f):
+            continue
+        try:
+            doc = json.load(open(f, encoding="utf-8"))
+            salt = str(doc.get("salt") or "")
+            if doc.get("version") == 1 and len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
+                return salt
+        except Exception:
+            pass
+    return None
+
+
+def derive_device_id(uid: str, purpose: str, salt: str) -> str:
+    if not uid or not salt:
+        return ""
+    return hashlib.sha256(f"{DEVICE_NAMESPACE}\0{salt}\0{purpose}\0{uid}".encode("utf-8")).hexdigest()[:36]
+
+
+def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
+    directory = os.path.join(cred_dir, "workbuddy-vault/cn")
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(".json")]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            doc = json.load(open(os.path.join(directory, name), encoding="utf-8"))
+            if str((doc.get("account") or {}).get("uid") or "") == str(account_id) or str(doc.get("accountId") or "") == str(account_id):
+                return {"doc": doc, "file": os.path.join(directory, name)}
+        except Exception:
+            continue
+    return None
+
+
+def _region(domain: str) -> str:
+    return "global" if ".workbuddy.ai" in str(domain or "") else "cn"
+
+
+def chat_base(doc: dict) -> str:
+    return "https://www.workbuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else CN_CHAT_BASE
+
+
+def _origin(doc: dict) -> str:
+    return "https://www.workbuddy.ai" if _region((doc.get("auth") or {}).get("domain")) == "global" else CN_BILLING_BASE
+
+
+def _neutralize(text: str) -> str:
+    out = str(text)
+    opening = out.lstrip().lower()
+    if any(opening.startswith(p) for p in CHANNEL_BANNED_OPENINGS):
+        out = CHANNEL_NEUTRAL_HEAD + "\n\n" + out
+    return out
+
+
+def prepare_body(parsed_body: dict) -> dict:
+    obj = copy.deepcopy(parsed_body or {})
+    obj["stream"] = True
+    msgs = obj.get("messages")
+    if isinstance(msgs, list):
+        for m in msgs:
+            if isinstance(m, dict) and m.get("role") == "developer":
+                m["role"] = "system"
+        if not msgs or str((msgs[0] or {}).get("role") or "").lower() != "system":
+            msgs.insert(0, {"role": "system", "content": FALLBACK_SYSTEM_PROMPT})
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("role") or "").lower() in ("system", "assistant"):
+                if isinstance(m.get("content"), str):
+                    m["content"] = _neutralize(m["content"])
+                elif isinstance(m.get("content"), list):
+                    for part in m["content"]:
+                        if isinstance(part, dict) and isinstance(part.get("text"), str):
+                            part["text"] = _neutralize(part["text"])
+    obj.pop("model", None)
+    return obj
+
+
+def _stable_conversation_id(body_json: str) -> str | None:
+    try:
+        parsed = json.loads(body_json)
+    except Exception:
+        return None
+    model = parsed.get("model") if isinstance(parsed, dict) else ""
+    msgs = parsed.get("messages") if isinstance(parsed, dict) else None
+    if not model or not isinstance(msgs, list):
+        return None
+    system_key = None
+    first_user = None
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") == "system" and system_key is None:
+            system_key = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
+        if m.get("role") == "user" and first_user is None:
+            text = m.get("content") if isinstance(m.get("content"), str) else str(m.get("content") or "")
+            if not text.lstrip().startswith(("Time sampled while preparing turn", "Current runtime context.", "<system-reminder>")):
+                first_user = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
+    if not system_key or not first_user or system_key in ('""', "[]", "{}", "null"):
+        return None
+    digest = hashlib.sha256(json.dumps(["credit-atlas-stable-conversation-id/v1", model, system_key, first_user], ensure_ascii=False).encode()).hexdigest()
+    chars = list(digest[:32])
+    chars[12] = "4"
+    chars[16] = "89ab"[int(chars[16], 16) % 4]
+    return f"{''.join(chars[:8])}-{''.join(chars[8:12])}-{''.join(chars[12:16])}-{''.join(chars[16:20])}-{''.join(chars[20:32])}"
+
+
+def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = None) -> dict:
+    uid = str((doc.get("account") or {}).get("uid") or "")
+    conversation_id = stable_conversation_id or uuidv7()
+    conversation_request_id = uuidv7()
+    message_id = uuidv7()
+    base = chat_base(doc)
+    auth = doc.get("auth") or {}
+    headers = {
+        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "User-Agent": CLIENT_UA,
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CodeBuddy-Request": "1",
+        "Accept-Language": "zh-CN",
+        "Origin": _origin(doc),
+        "Referer": _origin(doc) + "/",
+        "X-Private-Data": "true",
+        "X-Product": "WorkBuddy",
+        "X-Agent-Purpose": "conversation",
+        "X-IDE-Name": "WorkBuddy",
+        "X-IDE-Type": "WorkBuddy",
+        "X-IDE-Version": APP_VERSION,
+        "X-No-Enterprise-Id": "1",
+        "X-No-Department-Info": "1",
+        "X-Machine-ID": derive_device_id(uid, "machine", salt),
+        "X-Session-ID": derive_device_id(uid, "session", salt),
+        "X-Conversation-ID": conversation_id,
+        "X-Conversation-Request-ID": conversation_request_id,
+        "X-Root-Request-ID": conversation_request_id,
+        "X-Conversation-Message-ID": message_id,
+    }
+    if uid:
+        headers["X-User-Id"] = uid
+    else:
+        headers["X-No-User-Id"] = "1"
+    if auth.get("domain"):
+        headers["X-Domain"] = auth["domain"]
+    return {k: v for k, v in headers.items() if v not in ("", None)}
+
+
+def parse_error(text: str) -> dict:
+    try:
+        j = json.loads(text)
+        return {"code": j.get("code") if "code" in j else (j.get("error") or {}).get("code"),
+                "message": str(j.get("msg") or j.get("message") or (j.get("error") or {}).get("message") or text)[:300]}
+    except Exception:
+        return {"code": None, "message": str(text or "")[:300]}
+
+
+async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, timeout_ms: int = 120000) -> AsyncIterator[dict]:
+    """逐条产出 OpenAI 形态 chunk（含 usage / finish_reason / tool_calls），失败抛出 RuntimeError。"""
+    body_json = json.dumps({**prepare_body(parsed_body), "model": model_id}, ensure_ascii=False)
+    stable_id = _stable_conversation_id(body_json)
+    headers = build_headers(doc, salt, stable_id)
+    url = chat_base(doc) + "/v2/chat/completions"
+    timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream("POST", url, headers=headers, content=body_json.encode("utf-8")) as resp:
+            if resp.status_code >= 400:
+                text = (await resp.aread()).decode("utf-8", "replace")
+                raise RuntimeError(f"WorkBuddy HTTP {resp.status_code} · {parse_error(text).get('message')}")
+            buffer = ""
+            async for raw in resp.aiter_bytes():
+                buffer += raw.decode("utf-8", "replace")
+                lines = buffer.split("\n")
+                buffer = lines.pop() or ""
+                for line in lines:
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(payload)
+                    except Exception:
+                        continue
+                    yield _openai_chunk(chunk, model_id)
+            for line in buffer.split("\n"):
+                line = line.strip()
+                if line.startswith("data:"):
+                    payload = line[5:].strip()
+                    if payload and payload != "[DONE]":
+                        try:
+                            yield _openai_chunk(json.loads(payload), model_id)
+                        except Exception:
+                            pass
+
+
+def _openai_chunk(chunk: dict, model_id: str) -> dict:
+    choice = (chunk.get("choices") or [None])[0] if isinstance(chunk.get("choices"), list) else None
+    if not choice:
+        return {}
+    delta = choice.get("delta") or choice.get("message") or {}
+    out_delta = {}
+    for k in ("role", "content", "reasoning_content", "tool_calls"):
+        if delta.get(k) not in (None, "", []):
+            out_delta[k] = delta[k]
+    out = {
+        "id": chunk.get("id") or "chatcmpl",
+        "object": "chat.completion.chunk",
+        "created": chunk.get("created") or int(time.time()),
+        "model": model_id,
+        "choices": [{"index": 0, "delta": out_delta, "finish_reason": choice.get("finish_reason")}],
+    }
+    if chunk.get("usage"):
+        u = chunk["usage"]
+        out["usage"] = {"prompt_tokens": u.get("prompt_tokens", 0), "completion_tokens": u.get("completion_tokens", 0), "total_tokens": u.get("total_tokens", 0)}
+    return out
+
+
+async def chat_complete(doc: dict, salt: str, model_id: str, parsed_body: dict, timeout_ms: int = 120000) -> tuple[dict, dict]:
+    content, reasoning, tool_calls, usage, finish, cid = "", "", {}, {}, None, "chatcmpl"
+    async for chunk in chat_direct(doc, salt, model_id, parsed_body, timeout_ms):
+        if not chunk:
+            continue
+        cid = chunk.get("id") or cid
+        ch = chunk["choices"][0]
+        if ch.get("finish_reason"):
+            finish = ch["finish_reason"]
+        d = ch.get("delta") or {}
+        if isinstance(d.get("content"), str):
+            content += d["content"]
+        if isinstance(d.get("reasoning_content"), str):
+            reasoning += d["reasoning_content"]
+        if isinstance(d.get("tool_calls"), list):
+            for tc in d["tool_calls"]:
+                idx = tc.get("index", 0)
+                cur = tool_calls.setdefault(idx, {"id": tc.get("id", ""), "type": tc.get("type", "function"), "function": {"name": "", "arguments": ""}})
+                if tc.get("id"): cur["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"): cur["function"]["name"] += fn["name"]
+                if fn.get("arguments"): cur["function"]["arguments"] += fn["arguments"]
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+    msg = {"role": "assistant", "content": content}
+    if reasoning: msg["reasoning_content"] = reasoning
+    if tool_calls: msg["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+    result = {
+        "id": cid or f"chatcmpl-{uuid.uuid4().hex[:16]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model_id,
+        "choices": [{"index": 0, "message": msg, "finish_reason": finish or "stop"}],
+        "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+    return result, (usage or {})

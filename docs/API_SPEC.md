@@ -1,7 +1,8 @@
 # Credit Atlas 后端 API 规范（OpenAPI 3.0 摘要）
 
 > 机器可读版本：[`docs/openapi.yaml`](openapi.yaml)（可导入 Swagger UI / Apifox / Postman）。
-> 基础地址：浏览器访问前端容器 `http://<host>:18080` 时使用同源相对路径（前端反代 `/api`、`/v1`、`/mcp`）；直连后端 `http://<host>:3100`。
+> 后端栈：**Python 3.12 + FastAPI + PyMySQL**（`backend_py/app/api.py`，镜像 `credit-mcp:2.0-py`）；接口路径与既有控制台完全一致。
+> 基础地址：浏览器访问前端容器 `http://<host>:18080` 时使用同源相对路径（前端反代 `/api`、`/v1`、`/mcp`）；直连后端 `http://<host>:3100`。根路径与 `/v1` 双前缀兼容。
 
 ## 1. 通用约定
 
@@ -110,7 +111,7 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/plugins` | admin | `{routes:[...], plugins:[{id,name,version,apiVersion,capabilities,description,ui}]}` |
+| GET | `/api/plugins` | admin | `{routes:[...], plugins:[{id,name,version,apiVersion,capabilities,description,ui}], errors, slots}`；Python 插件由 `plugin_manager` 运行时加载 |
 | GET | `/api/ui/plugins` | 已认证 | 前端可挂载的 UI 插件元数据（`id,title,description,module,icon`） |
 | GET | `/api/ui/plugins/{id}/module` | 公开静态 | 返回 `plugins/ui/<id>.js` 浏览器 ES Module |
 | GET | `/api/plugins/{id}` 等 | 按插件约定 | 各插件状态接口（见 PLUGIN_SPEC.md） |

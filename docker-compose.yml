@@ -1,7 +1,9 @@
 services:
   credit-mcp:
-    build: .
-    image: credit-mcp:1.0
+    build:
+      context: .
+      dockerfile: backend_py/Dockerfile
+    image: credit-mcp:2.0-py
     container_name: credit-mcp
     restart: unless-stopped
     # 提高文件描述符上限（默认 1024 → 4096），支持更多并发 TCP 连接与 SSE 流
@@ -30,14 +32,15 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.188.11:3100}
       HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:18080}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:18080}
-      PLUGIN_DIR: /app/plugins
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
+      PLUGIN_DIR: /app/plugins/py
+      USER_PLUGIN_DIR: /app/data/plugins
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
       TRAE_POOL: /app/data/credentials/.trae-auth.cn.json
       MM_POOL: /app/data/credentials/.minimax-code-pool.json

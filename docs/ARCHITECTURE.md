@@ -1,29 +1,43 @@
 # Credit Atlas 平台架构
 
-> 本文描述当前部署架构（2026-12-28 起：两平台 WorkBuddy / Trae，移除 MiniMax 平台支持与外部凭据同步）。
+> 本文描述当前部署架构（2.0-py 起：后端 Python 3.12 + FastAPI + PyMySQL；两平台 WorkBuddy / Trae，移除 MiniMax 平台支持与外部凭据同步）。
 
 ## 边界
 
 服务保留原有积分采集与 MCP，新增账号控制面和 OpenAI 兼容网关。管理控制台、
-账号凭据、定时任务、转发网关在同一进程内运行，使用独立 SQLite 表和 JSON 配置，
-避免迁移现有 `usage.sqlite` 时丢失账单历史。
+账号凭据、定时任务、转发网关在同一后端容器内运行，使用既有 MySQL `credit_mcp` 表、
+`/app/data/platform.json` 与 `/app/data/users.json` 持久化，不重建或覆盖线上数据。
 
 ```text
 账号密码控制台 ─┐
-MCP / REST ─────┼─ 管理鉴权（PBKDF2 会话 / 管理 API Key）
+MCP / REST ─────┼─ 管理鉴权（Python security：JWT + PBKDF2 + Refresh Cookie）
                 │
-OpenAI 客户端 ───┴─ relay 虚拟 Key（独立哈希、限额、预算）
+OpenAI 客户端 ───┴─ relay 虚拟 Key（platform.json.virtualKeys，sha256 比对）
                          │
                          ▼
                   路由与故障切换
                          │
             ┌────────────┼────────────┐
             ▼            ▼            ▼
-       外部 OpenAI      OFM       OmniRoute / 其它兼容网关
+       外部 OpenAI     OFM       OmniRoute / 其它兼容网关
             │
             ▼
  WorkBuddy / Trae 凭据目录（明文永不进 API）
 ```
+
+## 容器与进程边界
+
+| 容器 | 技术栈 | 端口 | 职责 |
+|---|---|---|---|
+| `credit-mcp` | Python 3.12 + FastAPI + PyMySQL | 3100 | 管理 API、插件、网关、MCP；`uvicorn app.main:app` |
+| `credit-frontend` | Python 静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `lib/console.js`，反代 `/api`、`/v1`、`/mcp` |
+| `credit-mysql` | MySQL 8.4 | 内部 `3306` | `credit_mcp` 业务库 |
+
+- 入口文件：`backend_py/app/main.py`；API 装配：`backend_py/app/api.py`；
+  认证与安全：`backend_py/app/security.py`；插件管理：`backend_py/app/plugin_manager.py`；
+  数据兼容：`backend_py/app/platform_state.py`；网关：`backend_py/app/gateway.py`；统计：`backend_py/app/store.py`。
+- 根路径 `/api` 与 `/v1` 双前缀等价；前端反代保留同源相对路径。
+- 容器间按 Compose 服务名 DNS 寻址：`MYSQL_HOST=mysql`、`API_TARGET=http://credit-mcp:3100`。
 
 ## 账号与凭据（单写入者）
 
@@ -41,12 +55,13 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 ## 网关
 
 - 固定对外供应商名称：**Credit Atlas**（模型列表 `owned_by` 与接入文档一致）。
-- `GET /v1/models`：优先返回已暴露的合并模型目录与三档自动模式；未暴露任何目录模型时回退为聚合健康上游的模型清单。
+- `GET /v1/models`（及 `/models`）：校验虚拟 Key 后返回已暴露的合并模型目录与三档自动模式。
 - `POST /v1/chat/completions`、`POST /v1/responses`：OpenAI 格式转发，支持 SSE/流式响应。
 - `POST /v1/messages`、`POST /v1/messages/count_tokens`：Anthropic Messages 格式，请求转换为 OpenAI 形状后复用同一套模型调度与账号轮换，响应/流式事件转换回 Anthropic 形状。
+- 虚拟 Key 校验：`sha256(secret).hexdigest()` 与 `platform.json` 中 `virtualKeys[].hash` 以 `hmac.compare_digest` 比对，且 `enabled != false` 且无 `revokedAt`；未带 Key 返回 401。
 - 模型调度：平台模型目录（WorkBuddy / Trae 绑定）→ 按模型轮换策略与账号轮换策略选号 → WorkBuddy 可走账号直连，其它走配置的聚合网关/上游。
 - 只在响应正文尚未交付时切换上游；流式响应一旦开始，不拼接第二个上游。
-- 请求正文只用于当次转发，不写日志；请求记录只保存模型、状态、时延和 token 数。
+- 请求正文只用于当次转发，不写日志；请求记录只保存模型、状态、时延和 token 数到 `requests` 表。
 - 转发 Key 为 `cp_...`，只存 SHA-256，明文只在创建时展示一次。
 
 ## 控制台
@@ -57,7 +72,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 历史兼容
 
-- MiniMax 平台支持已整体移除；`lib/store.js` 在读取与写入层统一过滤历史 `MiniMax` 行，旧数据不再进入任何统计。
+- MiniMax 平台支持已整体移除；统计层统一过滤历史 `MiniMax` 行，旧数据不再进入任何统计。
 - 已移除外部凭据同步模块 `lib/sync.js` 及 `CRED_SYNC_URL` / `CRED_SYNC_TOKEN` / `ALLOW_SELF_REFRESH` 配置。
 
 ## 部署
