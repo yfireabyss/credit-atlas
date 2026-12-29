@@ -390,7 +390,12 @@ _TOOL_PROMPT_TAIL = """
 如果不需要调用工具，直接正常回答即可。"""
 
 
-def _render_tools_prompt(tools: list) -> str:
+# 工具清单的字符预算。网页端 prompt 过长时上游会「200 但 content 为空」——
+# 实测 380 个工具原样渲染成 JSON Schema ≈ 49.6 万字符时必然空响应，压到 8~9 万字符内正常。
+_TOOL_PROMPT_BUDGET = 90000
+
+
+def _render_tools_prompt_full(tools: list) -> str:
     lines = [_TOOL_PROMPT_HEAD]
     for t in tools or []:
         if not isinstance(t, dict):
@@ -405,6 +410,67 @@ def _render_tools_prompt(tools: list) -> str:
         if params is not None:
             lines.append("  参数(JSON Schema): " + json.dumps(params, ensure_ascii=False))
     return "\n".join(lines) + _TOOL_PROMPT_TAIL
+
+
+def _short_schema(node, depth: int = 0, max_depth: int = 2) -> str:
+    """把 JSON Schema 压成一行类型签名：{city:string, days?:integer[], unit?:celsius|fahrenheit}"""
+    if not isinstance(node, dict):
+        return "any"
+    t = node.get("type")
+    if isinstance(t, list):
+        t = "|".join(str(x) for x in t if x) or "any"
+    enum = node.get("enum")
+    if isinstance(enum, list) and enum:
+        v = "|".join(str(x) for x in enum[:6])
+        if len(v) <= 60:
+            return v
+        return str(t or "enum")
+    if t == "array" or "items" in node:
+        return _short_schema(node.get("items") or {}, depth + 1, max_depth) + "[]"
+    props = node.get("properties")
+    if isinstance(props, dict) and props:
+        if depth >= max_depth:
+            return "{…}"
+        req = set(node.get("required") or [])
+        parts = [k + ("" if k in req else "?") + ":" + _short_schema(v, depth + 1, max_depth)
+                 for k, v in props.items()]
+        return "{" + ", ".join(parts) + "}"
+    return str(t or "any")
+
+
+def _render_tools_compact(tools: list, desc_cap: int, max_depth: int) -> str:
+    lines = [_TOOL_PROMPT_HEAD]
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        desc = " ".join(str(fn.get("description") or "").split())[:desc_cap] if desc_cap else ""
+        sig = _short_schema(fn.get("parameters") or {}, 0, max_depth)
+        lines.append(f"- {name}({sig})" + ((": " + desc) if desc else ""))
+    return "\n".join(lines) + _TOOL_PROMPT_TAIL
+
+
+def _render_tools_prompt(tools: list) -> str:
+    """渲染工具清单。超过预算时逐级压缩（描述截断 → 类型签名 → 丢掉参数细节）。
+
+    网页端没有原生 tools 字段，工具靠 prompt 注入；不做预算会在工具多时整段被上游吞掉。
+    """
+    full = _render_tools_prompt_full(tools)
+    if len(full) <= _TOOL_PROMPT_BUDGET:
+        return full
+    out = full
+    for desc_cap, max_depth in ((200, 3), (160, 2), (120, 2), (80, 2), (60, 2), (40, 2), (0, 2), (0, 1), (0, 0)):
+        out = _render_tools_compact(tools, desc_cap, max_depth)
+        if len(out) <= _TOOL_PROMPT_BUDGET:
+            return out
+    # 最省一档仍超预算：按行截断并说明省略了多少个工具（宁可少给工具也不能让整段失效）
+    cut = out[: max(0, _TOOL_PROMPT_BUDGET - 200)].rsplit("\n", 1)[0]
+    kept = cut.count("\n- ")
+    total = sum(1 for t in (tools or []) if isinstance(t, dict))
+    return cut + f"\n（其余 {max(0, total - kept)} 个工具因清单过长省略）" + _TOOL_PROMPT_TAIL
 
 
 def _inject_tools(prompt: str, tools: list) -> str:
@@ -620,6 +686,8 @@ async def chat_complete(credential: dict, model_id: str, body: dict, timeout_ms:
         if isinstance(d.get("reasoning_content"), str):
             reasoning += d["reasoning_content"]
     prompt = _prompt_of(body)
+    if isinstance(body.get("tools"), list) and body.get("tools"):
+        prompt = _inject_tools(prompt, body["tools"])
     pin = max(1, len(prompt) // 3)
     pout = max(1, len(content + reasoning) // 3)
     usage = {"prompt_tokens": pin, "completion_tokens": pout, "total_tokens": pin + pout}
@@ -634,5 +702,7 @@ async def chat_complete(credential: dict, model_id: str, body: dict, timeout_ms:
             finish = "tool_calls"
     if reasoning:
         message["reasoning_content"] = reasoning
+    if not content and not reasoning and not message.get("tool_calls"):
+        raise DeepSeekWebError("上游返回空内容（prompt 过长被截断？）", status=502, kind="other")
     return {"id": cid, "object": "chat.completion", "created": created, "model": model_id,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}, usage

@@ -257,3 +257,31 @@ def test_save_credential_and_probe_hooks(monkeypatch):
 
     provider_hub.register("deepseek-web", {"platform": "DeepSeek web端", "probe": relay.probe})
     assert provider_hub.get("deepseek-web") is provider_hub.get("DeepSeek web端")
+
+
+def test_tool_prompt_budget_compresses_many_tools():
+    """工具多时渲染要压到预算内：380 个工具按 JSON Schema 原文渲染 ~49 万字符会被网页端吞掉。"""
+    tools = [{"type": "function", "function": {
+        "name": f"tool_{i}", "description": "x" * 800,
+        "parameters": {"type": "object", "required": ["a"],
+                       "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}}}}
+        for i in range(380)]
+    s = dsw._render_tools_prompt(tools)
+    assert len(s) <= dsw._TOOL_PROMPT_BUDGET + 500
+    assert "tool_0({a:string, b?:integer})" in s
+    # 工具少时保持完整 schema（不误伤小清单）
+    few = [{"type": "function", "function": {
+        "name": "get_weather", "description": "查天气",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]
+    full = dsw._render_tools_prompt(few)
+    assert "参数(JSON Schema)" in full or "get_weather" in full
+
+
+def test_short_schema_shapes():
+    node = {"type": "object", "required": ["city"],
+            "properties": {"city": {"type": "string"},
+                           "days": {"type": "array", "items": {"type": "integer"}},
+                           "unit": {"enum": ["c", "f"]},
+                           "opts": {"type": "object", "properties": {"x": {"type": "string"}}}}}
+    assert dsw._short_schema(node) == "{city:string, days?:integer[], unit?:c|f, opts?:{x?:string}}"
+    assert dsw._short_schema(node, 0, 1) == "{city:string, days?:integer[], unit?:c|f, opts?:{…}}"
