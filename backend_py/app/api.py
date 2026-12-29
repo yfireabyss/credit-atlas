@@ -23,13 +23,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 
 from .config import settings
 from .db import db
-from .gateway import RelayError, relay_chat
+from .gateway import RelayError, relay_chat, auto_library, _auto_candidates as _auto_candidates_fn, _load_catalog
 from .platform_state import (
     find_virtual_key,
     get_auth_settings,
     get_platform,
     get_users,
     save_auth_settings,
+    save_platform,
     users_public,
 )
 from .store import balances, credits_detail, dashboard, expiring, monitor_snapshot, usage_query
@@ -680,6 +681,84 @@ async def api_platform_checkins(request: Request):
     rows = [c for c in (get_platform().get("checkins") or []) if not account_id or str(c.get("accountId")) == account_id]
     rows = sorted(rows, key=lambda x: str(x.get("startedAt") or ""), reverse=True)[:limit]
     return {"data": rows}
+
+
+AUTO_MODE_META = [
+    ("auto-free", "免费优先", "按用户自定义模型库顺序尝试，默认优先 0 倍率免费模型"),
+    ("auto-speed", "速度优先", "按用户自定义模型库顺序尝试，默认优先低费率 Flash 模型"),
+    ("auto-performance", "性能优先", "按用户自定义模型库顺序尝试，默认优先高倍率模型"),
+]
+
+
+@app.get("/api/platform/auto-modes")
+@app.get("/v1/api/platform/auto-modes")
+async def api_platform_auto_modes(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    data = get_platform()
+    settings_map = data.get("settings") or {}
+    library = auto_library(data)
+    modes = []
+    for mid, name, desc in AUTO_MODE_META:
+        setting_key = {"auto-free": "autoModeFreeEnabled", "auto-speed": "autoModeSpeedEnabled", "auto-performance": "autoModePerformanceEnabled"}[mid]
+        enabled = settings_map.get("autoModesEnabled", True) is not False and settings_map.get(setting_key, True) is not False
+        cands = []
+        for ent in _auto_candidates_fn(mid):
+            cands.append({"id": f"{ent['id']}-{'wb' if ent.get('platform') == 'workbuddy' else ent.get('platform')}",
+                          "catalogId": ent.get("id"), "platform": ent.get("platform")})
+        modes.append({"id": mid, "mode": mid.split("-", 1)[1], "name": name, "description": desc, "enabled": enabled,
+                      "library": library.get(mid, []), "candidates": [c["id"] for c in cands][:8],
+                      "candidateDetails": cands, "candidateCount": len(cands)})
+    return {"modes": modes, "library": library,
+            "settings": {"autoModesEnabled": settings_map.get("autoModesEnabled", True) is not False,
+                         "autoModeMaxAttempts": int(settings_map.get("autoModeMaxAttempts") or 8)}}
+
+
+@app.put("/api/platform/auto-modes/library")
+@app.put("/v1/api/platform/auto-modes/library")
+async def api_platform_auto_modes_library(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    current = dict(auto_library(data))
+    for mid in ("auto-free", "auto-speed", "auto-performance"):
+        vals = body.get(mid)
+        if isinstance(vals, str):
+            vals = [x.strip() for x in vals.replace("\n", ",").split(",") if x.strip()]
+        if isinstance(vals, list):
+            cleaned, seen = [], set()
+            for v in vals:
+                v = str(v).strip()
+                if v and v not in seen:
+                    seen.add(v)
+                    cleaned.append(v)
+            current[mid] = cleaned
+    data["autoModeLibrary"] = current
+    save_platform(data)
+    return {"ok": True, "library": current}
+
+
+@app.get("/api/platform/auto-modes/available")
+@app.get("/v1/api/platform/auto-modes/available")
+async def api_platform_auto_modes_available(request: Request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    items = []
+    for e in _platform_models():
+        if not e.get("exposed"):
+            continue
+        for p, b in (e.get("bindings") or {}).items():
+            if not isinstance(b, dict) or b.get("enabled", True) is False:
+                continue
+            tag = "wb" if p == "workbuddy" else ("trae" if p == "trae" else str(p))
+            rate = b.get("creditMultiplier")
+            items.append({"id": f"{e.get('id')}-{tag}", "catalogId": e.get("id"), "name": e.get("name") or e.get("id"),
+                          "platform": p, "rate": float(rate) if isinstance(rate, (int, float)) else None})
+    return {"models": items}
 
 
 @app.get("/api/platform/settings")

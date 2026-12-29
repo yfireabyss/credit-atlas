@@ -117,38 +117,51 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
         raise
 
 
+AUTO_DEFAULT_ORDER = {
+    "auto-free": ["hy4.1-flash", "hy4flash-free"],
+    "auto-speed": ["deepseek-v4.1-flash", "glm-5.3-flash"],
+    "auto-performance": ["kimi-k3.1-pro-highspeed", "kimi-k3.1-pro"],
+}
+
+
+def auto_library(data: dict | None = None) -> dict:
+    """读取用户自定义的三个自动档模型库；未配置时回退默认候选。"""
+    data = data or get_platform()
+    cfg = data.get("autoModeLibrary") or {}
+    out = {}
+    for aid in ("auto-free", "auto-speed", "auto-performance"):
+        vals = cfg.get(aid)
+        if isinstance(vals, list) and any(str(v).strip() for v in vals):
+            out[aid] = [str(v).strip() for v in vals if str(v).strip()]
+        else:
+            out[aid] = list(AUTO_DEFAULT_ORDER[aid])
+    return out
+
+
 def _auto_candidates(model: str) -> list[dict]:
-    """自动模式候选：免费优先取 0 倍率，速度优先按费率升序，性能优先按费率降序；Trae 优先尝试。"""
+    """自动档候选：优先使用用户在 autoModeLibrary 中自定义的顺序，逐个尝试直到成功。"""
     data = get_platform()
-    models = data.get("models") or {}
-    entries = models.get("entries", []) if isinstance(models, dict) else []
-    cache = _load_catalog()
-    cands: list[tuple[float, dict]] = []
-    for e in entries:
-        if not isinstance(e, dict) or not e.get("exposed") or not e.get("id"):
-            continue
-        bindings = e.get("bindings") or {}
-        rates = [float(b.get("creditMultiplier") or 0) for p, b in bindings.items() if b.get("enabled", True) is not False]
-        if not rates:
-            continue
-        rate = min(rates)
-        if model == "auto-free" and rate != 0:
-            continue
-        for p in ("trae", "workbuddy"):
-            if p in bindings and bindings[p].get("enabled", True) is not False:
-                tag = "trae" if p == "trae" else "wb"
-                ent = cache.get(f"{e['id']}-{tag}")
-                if ent:
-                    cands.append((rate, ent))
-    if model == "auto-free":
-        cands.sort(key=lambda x: x[0])
-    elif model == "auto-speed":
-        cands.sort(key=lambda x: x[0])
-    elif model == "auto-performance":
-        cands.sort(key=lambda x: -x[0])
-    else:
+    library = auto_library(data)
+    if model not in library:
         return []
-    return [c for _, c in cands]
+    cache = _load_catalog()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for raw in library[model]:
+        rid = str(raw).strip()
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        entry = cache.get(rid)
+        if entry:
+            out.append(entry)
+            continue
+        # 允许填写目录基础 ID，自动尝试其所有已启用平台绑定
+        for p, tag in (("trae", "trae"), ("workbuddy", "wb")):
+            ent = cache.get(f"{rid}-{tag}")
+            if ent:
+                out.append(ent)
+    return out
 
 
 def _load_catalog() -> dict:
@@ -200,16 +213,53 @@ async def _relay_workbuddy(request: Request, vkey: dict, entry: dict, model: str
             continue
         try:
             if body.get("stream"):
+                # 先拿到第一个真实 chunk 再开始向客户端发送，确保账号失败/限流时能无损切换到下一个账号
+                agen = workbuddy_direct.chat_direct(found["doc"], salt, model_id, body)
+                first = None
+                try:
+                    async for c in agen:
+                        if c:
+                            first = c
+                            break
+                    if first is None:
+                        raise RuntimeError("WorkBuddy 流为空")
+                except Exception as e:
+                    try: await agen.aclose()
+                    except Exception: pass
+                    last_err = str(e)[:300]
+                    continue
                 async def gen():
+                    saw_finish = False
+                    cid = first.get("id") or "chatcmpl"
                     try:
-                        async for chunk in workbuddy_direct.chat_direct(found["doc"], salt, model_id, body):
-                            if chunk:
-                                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                        yield "data: [DONE]\n\n"
+                        if first.get("choices", [{}])[0].get("finish_reason"):
+                            saw_finish = True
+                        yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
+                        async for chunk in agen:
+                            if not chunk:
+                                continue
+                            if chunk.get("choices", [{}])[0].get("finish_reason"):
+                                saw_finish = True
+                            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                    except Exception:
+                        pass
                     finally:
+                        if not saw_finish:
+                            tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                            try:
+                                yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
+                            except Exception:
+                                pass
+                        try:
+                            yield "data: [DONE]\n\n"
+                        except Exception:
+                            pass
                         log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
                 return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
             result, usage = await workbuddy_direct.chat_complete(found["doc"], salt, model_id, body, int(settings.default_web_timeout_ms))
+            if not (result.get("choices") or [{}])[0].get("message"):
+                raise RuntimeError("WorkBuddy 返回空消息")
             log_request(vkey.get("id"), "workbuddy", model, 200, int((time.monotonic()-started)*1000),
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
             return result
