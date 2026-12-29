@@ -1221,6 +1221,24 @@ async def api_platform_account_import(request: Request):
                "account": {"uid": account_id, "nickname": account}}
         safe_id = account_id.replace("/", "_") or aid[:16]
         json.dump(doc, open(os.path.join(vdir, f"{safe_id}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    elif platform.lower() in ("deepseek-web", "deepseek web端"):
+        # DeepSeek web 端：凭据池 data/credentials/deepseek-web.json（明文 token 只落凭据文件）
+        try:
+            from . import deepseek_web_direct as _dsw
+            accounts_pool = _dsw.read_credentials()
+            new_id = account_id or account or aid[:16]
+            for a in accounts_pool:
+                if str(a.get("id")) == str(new_id) or a.get("label") == account:
+                    a["accessToken"] = token
+                    if body.get("deviceId"):
+                        a["deviceId"] = str(body["deviceId"])
+                    break
+            else:
+                accounts_pool.append({"id": new_id, "label": account or new_id, "accessToken": token,
+                                      "deviceId": str(body.get("deviceId") or "")})
+            _dsw.write_credentials(accounts_pool)
+        except Exception as exc:
+            return _err(f"写入 DeepSeek web端 凭据失败: {str(exc)[:120]}", 500)
     save_platform(data)
     return {"ok": True, "id": aid, "platform": platform}
 
@@ -1283,6 +1301,23 @@ async def api_platform_account_probe(account_id: str, request: Request):
     acc = _find_account(data, account_id)
     if not acc:
         return _err("账号不存在", 404)
+    plat = str(acc.get("platform") or "").strip().lower()
+    if plat in ("deepseek-web", "deepseek web端"):
+        # DeepSeek web 端：调用 /api/v0/users/current 真实校验 userToken
+        try:
+            from . import deepseek_web_direct as _dsw
+            pool = _dsw.read_credentials()
+            hit = next((c for c in pool if str(c.get("id")) == str(acc.get("accountId")) or c.get("label") == acc.get("account")), None) or (pool[0] if pool else None)
+            if not hit:
+                return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "invalid", "message": "缺少 DeepSeek web端 凭据"}
+            good = await _dsw.verify(hit)
+            if not good:
+                return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "invalid", "message": "DeepSeek web端 token 已失效，请重新授权"}
+            acc.update({"healthy": True, "status": "active", "lastError": ""})
+            save_platform(data)
+            return {"ok": True, "accountId": acc.get("id"), "healthy": True, "status": "active", "message": "账号可用"}
+        except Exception as exc:
+            return {"ok": False, "accountId": acc.get("id"), "healthy": False, "status": "error", "message": str(exc)[:200]}
     ok = acc.get("healthy") is True and acc.get("present") is not False
     return {"ok": ok, "accountId": acc.get("id"), "healthy": ok, "status": acc.get("status") or ("active" if ok else "invalid"),
             "message": acc.get("lastError") or ("账号可用" if ok else "账号状态异常")}

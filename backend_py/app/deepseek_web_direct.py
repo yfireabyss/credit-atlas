@@ -174,8 +174,9 @@ def solve_challenge(challenge: dict) -> str:
     w["add_sp"](store, 16)
     if not status:
         raise DeepSeekWebError("PoW 求解失败", kind="other")
+    answer = int(value) if float(value).is_integer() else value
     payload = {"algorithm": algo, "challenge": challenge.get("challenge"), "salt": challenge.get("salt"),
-               "answer": value, "signature": challenge.get("signature"),
+               "answer": answer, "signature": challenge.get("signature"),
                "target_path": challenge.get("target_path") or "/api/v0/chat/completion"}
     return base64.b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
 
@@ -213,7 +214,7 @@ async def _post_json(client: httpx.AsyncClient, credential: dict, path: str, bod
 async def verify(credential: dict, timeout_ms: int = 15000) -> bool:
     """校验 userToken 是否有效（只读 /api/v0/users/current）。"""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=timeout_ms / 1000.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_ms / 1000.0, connect=10.0)) as client:
             r = await client.get(API + "/api/v0/users/current", headers=_auth_headers(credential))
             j = r.json()
             return bool(r.status_code == 200 and j.get("code") == 0 and (j.get("data") or {}).get("biz_data", {}).get("token"))
@@ -234,29 +235,80 @@ def _prompt_of(body: dict) -> str:
     return ""
 
 
-def _delta_of(ev: dict) -> dict | None:
-    """从 2026 SSE 事件提取 {content} 或 {reasoning_content}。"""
-    data = ev.get("data")
-    if not data or data == "[DONE]":
-        return None
-    try:
-        chunk = json.loads(data)
-    except Exception:
-        return None
+def _new_stream_state() -> dict:
+    """2026 SSE 状态机：fragments 按 index 对齐，APPEND 增量。"""
+    return {"fragments": [], "thinking_enabled": False}
+
+
+def _apply_full_fragments(state: dict, frags: list, out: list) -> None:
+    """snapshot / 全量 fragments 列表：与已有状态对账，只发新增部分。"""
+    for i, f in enumerate(frags):
+        if not isinstance(f, dict):
+            continue
+        typ = str(f.get("type") or "")
+        content = f.get("content") or ""
+        if i < len(state["fragments"]):
+            old = state["fragments"][i]
+            oldc = old.get("content") or ""
+            delta = content[len(oldc):] if content.startswith(oldc) else ("" if content == oldc else content)
+            state["fragments"][i] = {"type": typ or old.get("type") or "", "content": content}
+        else:
+            state["fragments"].append({"type": typ, "content": content})
+            delta = content
+        if delta:
+            out.append({"reasoning_content": delta} if typ == "THINK" else {"content": delta})
+
+
+def _advance_stream(state: dict, chunk: dict) -> list:
+    """处理一个 SSE data JSON，返回增量 delta 列表（content / reasoning_content）。"""
+    out: list = []
     if not isinstance(chunk, dict):
-        return None
+        return out
     if chunk.get("code") is not None and chunk.get("code") != 0:
         raise _classify(chunk, 502)
-    resp = (chunk.get("v") or {}).get("response") if isinstance(chunk.get("v"), dict) else None
-    if not isinstance(resp, dict):
-        return None
-    frags = resp.get("fragments")
-    if not isinstance(frags, list) or not frags:
-        return None
-    content = "".join((f or {}).get("content") or "" for f in frags)
-    if not content:
-        return None
-    return {"reasoning_content": content} if resp.get("thinking_enabled") is True else {"content": content}
+    v = chunk.get("v")
+    # 1) 初始 snapshot：{"v": {"response": {"fragments": [...], "thinking_enabled": bool}}}
+    if isinstance(v, dict) and isinstance(v.get("response"), dict):
+        resp = v["response"]
+        if resp.get("thinking_enabled") is not None:
+            state["thinking_enabled"] = bool(resp.get("thinking_enabled"))
+        _apply_full_fragments(state, resp.get("fragments") or [], out)
+        return out
+    # 2) 全量 fragments：{"p":"response/fragments","v":[...]}
+    if chunk.get("p") == "response/fragments" and isinstance(v, list):
+        _apply_full_fragments(state, v, out)
+        return out
+    # 2.5) 纯续写：{"v":"瑟"}（无 p，追加到最后一个片段）
+    if "p" not in chunk and isinstance(v, str) and v:
+        if state["fragments"]:
+            frag = state["fragments"][-1]
+            frag["content"] = (frag.get("content") or "") + v
+            out.append({"reasoning_content": v} if frag.get("type") == "THINK" else {"content": v})
+        else:
+            out.append({"content": v})
+        return out
+    # 3) 增量：{"p":"response/fragments/-1/content","o":"APPEND","v":" text"}
+    pname = chunk.get("p")
+    if isinstance(pname, str) and pname.endswith("/content") and isinstance(v, str) and v:
+        parts = pname.split("/")
+        try:
+            idx = int(parts[-2])
+        except Exception:
+            idx = -1
+        if idx < 0:
+            idx = len(state["fragments"]) + idx
+        if 0 <= idx < len(state["fragments"]):
+            frag = state["fragments"][idx]
+            if chunk.get("o") == "SET":
+                oldc = frag.get("content") or ""
+                frag["content"] = v
+                delta = v[len(oldc):] if v.startswith(oldc) else v
+            else:
+                frag["content"] = (frag.get("content") or "") + v
+                delta = v
+            if delta:
+                out.append({"reasoning_content": delta} if frag.get("type") == "THINK" else {"content": delta})
+    return out
 
 
 async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: int = 45000) -> AsyncIterator[dict]:
@@ -283,6 +335,7 @@ async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: i
                                               "x-ds-pow-response": pow_header})
         cid = f"{sid}@2"
         created = int(time.time())
+        state = _new_stream_state()
         async with client.stream("POST", API + "/api/v0/chat/completion", headers=headers, json=payload) as resp:
             ct = resp.headers.get("content-type", "")
             if resp.status_code >= 400 or "text/event-stream" not in ct:
@@ -300,17 +353,19 @@ async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: i
                             event_name = line[6:].strip()
                         elif line.startswith("data:"):
                             data_lines.append(line[5:].lstrip())
-                    if event_name == "close":
+                    if event_name == "close" or not data_lines:
                         continue
-                    delta = _delta_of({"data": "\n".join(data_lines)}) if data_lines else None
-                    if not delta:
+                    try:
+                        chunk = json.loads("\n".join(data_lines))
+                    except Exception:
                         continue
-                    if not sent_role:
-                        sent_role = True
+                    for delta in _advance_stream(state, chunk):
+                        if not sent_role:
+                            sent_role = True
+                            yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
+                                   "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]}
                         yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
-                               "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]}
-                    yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
-                           "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+                               "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
 
 
 async def chat_complete(credential: dict, model_id: str, body: dict, timeout_ms: int = 45000) -> tuple[dict, dict]:
