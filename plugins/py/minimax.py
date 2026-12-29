@@ -63,13 +63,13 @@ SITES = {
     "cn": {
         "id": "cn",
         "accountHost": "https://account.minimax.cn",
-        "anthropicBase": "https://api.minimax.cn/anthropic",
+        "anthropicBase": "https://agent.minimax.cn/mavis/api/v1/llm",
         "openaiBase": "https://api.minimax.cn/v1",
     },
     "global": {
         "id": "global",
         "accountHost": "https://account.minimax.io",
-        "anthropicBase": "https://api.minimax.io/anthropic",
+        "anthropicBase": "https://agent.minimax.io/mavis/api/v1/llm",
         "openaiBase": "https://api.minimax.io/v1",
     },
 }
@@ -277,6 +277,9 @@ def to_anthropic_payload(body: dict, cfg: dict) -> dict:
         choice = body.get("tool_choice")
         if isinstance(choice, str) and choice in ("auto", "required"):
             payload["tool_choice"] = {"type": "any"} if choice == "required" else {"type": "auto"}
+    # MiniMax-M3.1 必须显式声明 adaptive thinking，否则上游直接 400。
+    if str(payload.get("model") or "").upper().startswith("MINIMAX-M3.1"):
+        payload["thinking"] = {"type": "adaptive"}
     for key in ("temperature", "top_p"):
         if body.get(key) is not None:
             payload[key] = body[key]
@@ -316,21 +319,31 @@ def _count_breakpoints(payload: dict) -> int:
 # 上游调用
 # ---------------------------------------------------------------------------
 def _headers(cfg: dict, token: str) -> dict:
-    headers = {"content-type": "application/json", "accept": "application/json",
-               "anthropic-version": ANTHROPIC_VERSION}
+    headers = {"content-type": "application/json", "accept": "application/json"}
     tok = str(token or "")
-    # mmoat_ 前缀是 OAuth access token，必须走 Bearer；显式 oauth 模式同理，其余才用 API Key。
-    if tok.startswith("mmoat_") or str(cfg.get("authMode") or "apikey").lower() == "oauth":
+    oauth = tok.startswith("mmoat_") or str(cfg.get("authMode") or "apikey").lower() == "oauth"
+    # MiniMax Code 推理端点只认 Authorization: Bearer；传统 API Key 端点才用 x-api-key。
+    if oauth:
         headers["authorization"] = f"Bearer {tok}"
     else:
         headers["x-api-key"] = tok
+        headers["anthropic-version"] = ANTHROPIC_VERSION
+    if str(_site(cfg).get("id") or "") == "global":
+        headers["X-Forwarded-For"] = "8.8.8.8"
     return headers
 
 
 async def _call_anthropic(cfg: dict, token: str, payload: dict) -> tuple[int, dict]:
     site = _site(cfg)
-    base = str(cfg.get("baseUrl") or site["anthropicBase"]).rstrip("/")
-    url = f"{base}/v1/messages"
+    base = str(cfg.get("baseUrl") or "").rstrip("/")
+    if not base or base in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic"):
+        base = site["anthropicBase"]
+    if base.endswith("/v1/messages"):
+        url = base
+    elif base.endswith("/v1"):
+        url = base + "/messages"
+    else:
+        url = base + "/v1/messages"
     timeout = float(cfg.get("timeoutMs") or 120000) / 1000.0
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, headers=_headers(cfg, token), json=payload)
@@ -441,7 +454,7 @@ def on_load(ctx):
             "platform": "minimax",
             "name": "MiniMax",
             "site": site["id"],
-            "baseUrl": str(cfg.get("baseUrl") or site["anthropicBase"]),
+            "baseUrl": (lambda b: site["anthropicBase"] if (not b or b in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic")) else b)(str(cfg.get("baseUrl") or "").rstrip("/")),
             "authMode": str(cfg.get("authMode") or "apikey"),
             "model": str(cfg.get("model") or "MiniMax-M4"),
             "cacheMode": str(cfg.get("cacheMode") or "auto"),
@@ -707,7 +720,7 @@ plugin = {
         "properties": {
             "site": {"type": "string", "enum": ["cn", "global"], "default": "cn"},
             "authMode": {"type": "string", "enum": ["apikey", "oauth"], "default": "oauth"},
-            "baseUrl": {"type": "string", "default": "https://api.minimax.cn/anthropic"},
+            "baseUrl": {"type": "string", "default": "https://agent.minimax.cn/mavis/api/v1/llm"},
             "apiKey": {"type": "string", "default": ""},
             "model": {"type": "string", "default": "MiniMax-M4"},
             "maxTokens": {"type": "integer", "default": 4096, "minimum": 1, "maximum": 200000},

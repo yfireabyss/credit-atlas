@@ -114,3 +114,14 @@ def test_minimax_oauth_token_uses_bearer_header():
     assert "x-api-key" not in mod._headers({"authMode": "apikey"}, "mmoat_abc")
     assert mod._headers({"authMode": "apikey"}, "sk-api-key")["x-api-key"] == "sk-api-key"
     assert mod._headers({"authMode": "oauth"}, "other-token")["authorization"] == "Bearer other-token"
+
+
+def test_minimax_code_endpoint_headers_and_m31_thinking():
+    mod = _load()
+    h = mod._headers({"site": "cn", "authMode": "apikey"}, "mmoat_tok")
+    assert h["authorization"] == "Bearer mmoat_tok" and "x-api-key" not in h and "anthropic-version" not in h
+    p31 = mod.to_anthropic_payload({"model": "MiniMax-M3.1-Flash", "messages": [{"role": "user", "content": "hi"}]}, {"model": "MiniMax-M3.1-Flash"})
+    assert p31["thinking"] == {"type": "adaptive"}
+    p3 = mod.to_anthropic_payload({"model": "MiniMax-M3", "messages": [{"role": "user", "content": "hi"}]}, {"model": "MiniMax-M3"})
+    assert "thinking" not in p3
+    assert mod._site({"site": "cn"})["anthropicBase"] == "https://agent.minimax.cn/mavis/api/v1/llm"
