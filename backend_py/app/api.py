@@ -1150,9 +1150,57 @@ async def api_platform_overview(request: Request):
     if err:
         return err
     data = get_platform()
+    accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
+
+    # 账号统计（旧版返回结构：前端 renderOverview 读 accounts.total/healthy/enabled/byPlatform）
+    by_platform = {}
+    for a in accounts:
+        row = by_platform.setdefault(a.get("platform") or "未知", {"platform": a.get("platform") or "未知", "total": 0, "healthy": 0, "enabled": 0})
+        row["total"] += 1
+        if a.get("healthy") is True:
+            row["healthy"] += 1
+        if a.get("enabled") is not False:
+            row["enabled"] += 1
+    now_ms = int(time.time() * 1000)
+    expiring7d = sum(1 for a in accounts if 0 < int(a.get("expiresAtMs") or 0) - now_ms <= 7 * 86400000)
+    expired = sum(1 for a in accounts if 0 < int(a.get("expiresAtMs") or 0) <= now_ms)
+
+    # 今日签到统计（北京时区日期）
+    day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    today_checkins = [c for c in (data.get("checkins") or []) if str(c.get("finishedAt") or c.get("startedAt") or "").startswith(day)]
+    ok_status = {"claimed", "success", "ok", "成功", "成功领取"}
+    claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
+    by_account = {}
+    for c in claimed_list:
+        k = f"{c.get('platform') or ''}|{c.get('accountId') or c.get('account') or ''}"
+        by_account[k] = max(by_account.get(k) or 0, float(c.get("credit") or 0))
+
+    # 24h 网关请求统计
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    row24 = db.one("SELECT COUNT(*) AS count, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) AS ok FROM requests WHERE created_at >= %s", (since,)) or {}
+    cnt24 = int(row24.get("count") or 0)
+    ok24 = int(row24.get("ok") or 0)
+    upstreams = data.get("upstreams") or []
+
     return {"settings": data.get("settings") or {},
-            "accounts": data.get("accounts") or [],
-            "upstreams": data.get("upstreams") or [],
+            "accounts": {"total": len(accounts),
+                         "healthy": sum(1 for a in accounts if a.get("healthy") is True),
+                         "enabled": sum(1 for a in accounts if a.get("enabled") is not False),
+                         "expiring7d": expiring7d,
+                         "expired": expired,
+                         "byPlatform": list(by_platform.values())},
+            "checkins": {"today": len(today_checkins),
+                         "claimed": len(claimed_list),
+                         "already": sum(1 for c in today_checkins if c.get("status") == "already"),
+                         "failed": sum(1 for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"),
+                         "successAccounts": len(by_account),
+                         "gainedToday": round(sum(by_account.values()), 2)},
+            "gateway": {"requests24h": cnt24,
+                        "successRate": round(ok24 / cnt24 * 1000) / 10 if cnt24 else 100,
+                        "activeUpstreams": sum(1 for u in upstreams if u.get("enabled") is not False and u.get("status") == "healthy"),
+                        "upstreams": upstreams,
+                        "requests": db.query("SELECT id, key_id, provider, model, status, latency_ms, input_tokens, output_tokens, owner, error, created_at FROM requests ORDER BY id DESC LIMIT 8")},
+            "upstreams": upstreams,
             "virtualKeys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
             "recentCheckins": (data.get("checkins") or [])[:20],
             "syncErrors": data.get("syncErrors") or []}
@@ -1325,6 +1373,10 @@ def _model_item(entry: dict, platform: str, tag: str) -> dict:
         item["input"] = list(inp)
     if b.get("creditMultiplier") is not None:
         item["credit_multiplier"] = float(b["creditMultiplier"])
+    if "tools" in b:
+        item["tools"] = bool(b.get("tools"))
+        item["supports_tools"] = bool(b.get("tools"))
+        item["capabilities"] = (["tools"] if b.get("tools") else []) + (["vision"] if isinstance(b.get("input"), list) and "image" in b.get("input") else [])
     item.update(_reasoning_fields(entry, platform))
     return item
 
