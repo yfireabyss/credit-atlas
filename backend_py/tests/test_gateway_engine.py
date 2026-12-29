@@ -183,7 +183,10 @@ def test_relay_provider_plan_gate_all_accounts_clear_error(monkeypatch):
     gateway._ACCOUNT_COOLDOWN.clear()
 
     async def complete(handle, model_id, body, timeout_ms):
-        raise RuntimeError('Trae agent-v3 流内错误：{"code": 4023, "message": "model qwen-3.5 is unavailable for current mode"}')
+        if handle == "b1":
+            raise RuntimeError('Trae agent-v3 流内错误：{"code": 4023, "message": "model qwen-3.5 is unavailable for current mode"}')
+        # 失效凭据的 401 噪声不能盖过模型级错误
+        raise RuntimeError("Trae HTTP 401 · code=1001 not able to authenticate")
 
     hook = {"platform": "Trae", "stream_attempt": lambda *a: None, "complete_attempt": complete,
             "prepare_account": lambda acc: acc["id"]}
@@ -197,7 +200,8 @@ def test_relay_provider_plan_gate_all_accounts_clear_error(monkeypatch):
         assert exc.status == 400
         assert exc.code == "model_unavailable"
     assert gateway._ACCOUNT_COOLDOWN.get("b1", 0) <= gateway.time.time()
-    assert gateway._ACCOUNT_COOLDOWN.get("b2", 0) <= gateway.time.time()
+    # b2 是 401 凭据被拒 → 属于账号故障，应被冷却
+    assert gateway._ACCOUNT_COOLDOWN.get("b2", 0) > gateway.time.time()
     # 失败请求也要能落库：path 必须是关键字参数（不能顶到 input_tokens）
     assert captured["kwargs"].get("path") == "/v1/chat/completions"
     assert captured["args"][3] == 400

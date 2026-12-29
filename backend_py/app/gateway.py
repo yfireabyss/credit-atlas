@@ -293,7 +293,7 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
             return j
     except RelayError:
         log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000),
-                    path=path, error=err, owner=vkey.get("owner"))
+                    0, 0, path=path, error=err, owner=vkey.get("owner"))
         raise
 
 
@@ -429,6 +429,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     timeout_ms = _stream_timeout_ms()
     model_id = entry.get("upstreamModel") or model
     last_err = f"没有可用的 {hook.get('platform') or platform_id} 账号"
+    gate_err = ""  # 模型级门禁（套餐/模型不可用）优先于后续账号的 401 等噪声，用于最终对外提示
     for acc in accounts:
         aid = str(acc.get("id") or acc.get("accountId") or "")
         try:
@@ -461,6 +462,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     try: await agen.aclose()
                     except Exception: pass
                     last_err = str(e)[:300]
+                    if _upstream_gate_code(str(e)) is not None:
+                        gate_err = str(e)[:300]
                     if got_slot:
                         try: slot.release()
                         except Exception: pass
@@ -545,6 +548,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
             if _upstream_gate_code(msg) is None:
                 _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
+            else:
+                gate_err = msg[:300]
             if "429" in msg:
                 try:
                     _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
@@ -562,9 +567,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 try: gslot.release()
                 except Exception: pass
             continue
-    st, pub_msg, pub_code = _public_upstream_error(last_err)
+    final_err = gate_err or last_err
+    st, pub_msg, pub_code = _public_upstream_error(final_err)
     log_request(vkey.get("id"), platform_id, model, st, int((time.monotonic()-started)*1000),
-                path=path, error=last_err, owner=vkey.get("owner"))
+                0, 0, path=path, error=final_err, owner=vkey.get("owner"))
     raise RelayError(st, pub_msg, pub_code)
 
 
