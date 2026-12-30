@@ -217,3 +217,22 @@
 | 文档 | ARCHITECTURE 模块表删掉 `deepseek_web_direct.py` 行；`deepseek_web.py` 文档串更新 |
 
 验证：231 passed，`guard.sh PASS`（路由 128 条）；`direct._asset_path()` 解析到 `plugins/py/deepseek_web_assets/sha3_wasm_bg.7b9ca65ddd.wasm`；全局 grep `deepseek_web_direct` 无残留引用。
+
+## 十一、三供应商插件按新规范整改：platform.json 原子写回 + 插件不越界写状态 + core 白名单（2026-12-30）
+
+按 PLUGIN_SPEC 第 8 节（核心与插件职责边界）与 ARCHITECTURE 第五节（模块间调用接口）逐条对照其余三个插件，整改如下：
+
+| 违规点 | 位置 | 整改 |
+|---|---|---|
+| `get_platform()` 快照 → 改完 → `save_platform(data)` 整份覆盖 | `trae_impl/refresh.py._sync_platform_accounts`、`workbuddy_impl/refresh.py._sync_platform_accounts` | 改 `platform_state.update_platform(mutate)` 原子读改写；账号筛选改调 `accounts.accounts_for_platform` |
+| 同上整份覆盖 | `trae_impl/login.py.persist_account`、`workbuddy_impl/login.py.persist_account` | 改 `update_platform` 内做 existing/append 判断，全在锁里 |
+| 同上整份覆盖（4 处） | `minimax_impl/login.py`：`persist_account` / `save_credential` / `backfill_labels` / `sync_accounts` | 改 `update_platform`；`backfill_labels` 每账号一次原子改；`sync_accounts` 在锁内重建 MiniMax 行并按 `_KEEP_FIELDS` 继承 |
+| 同上整份覆盖（2 处） | `workbuddy_impl/free_quota.py`：`note_free_model_window` / `free_quota_tick` | 改 `update_platform`；`free_quota_tick` 只回填本轮 `touched` 的 key，不再整份覆盖 `freeQuotaWindows` |
+| 插件自写 `healthy/status` | `minimax.py::probe_all`（backfill 后调用） | 删除写回，只保留只读探测 `probe_all_public`；状态写回交给核心 `account_probe.apply_probe` |
+| `core("db")`（不在白名单） | `minimax_impl/collect.py::collect_usage` | 改为 `on_load` 时 `ctx.db` 注入 `collect.set_db(db)`，删除 `core("db")` 依赖 |
+| 静默 `except: pass` | `trae_impl/refresh.py`、`workbuddy_impl/refresh.py`、`workbuddy_impl/free_quota.py` 的平台写回 | 补 `_log_error` → `error_log.error(..., plugin_id=..., origin="plugin")` |
+
+新增守卫测试 `backend_py/tests/test_plugin_conformance.py`（3 个用例）把三条硬线固化：
+插件目录不得出现 `save_platform(`、不得直接赋 `["healthy"]`/`["status"]`、`core("...")` 只能取白名单七个模块。
+
+验证：234 passed，`guard.sh PASS`（路由 128 条）。

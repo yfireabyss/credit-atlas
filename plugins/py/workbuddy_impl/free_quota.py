@@ -43,22 +43,25 @@ def note_free_model_window(account_id: str, platform: str, model_id: str, bindin
     if rate != 0:
         return
     ps = core("platform_state")
-    data = ps.get_platform()
-    wins = data.get("freeQuotaWindows")
-    if not isinstance(wins, dict):
-        wins = {}
-        data["freeQuotaWindows"] = wins
     key = f"{account_id}|{model_id}"
     now = _now_ms()
-    w = wins.get(key) if isinstance(wins.get(key), dict) else {"accountId": account_id, "platform": "workbuddy", "modelId": model_id}
-    if reset_at_ms and float(reset_at_ms) > now:
-        w["nextAt"] = int(float(reset_at_ms)) + 60_000
-    else:
-        w["startedAt"] = now
-        w["nextAt"] = now + 24 * 3600 * 1000 + 60_000
-    w["updatedAt"] = _iso_now()
-    wins[key] = w
-    ps.save_platform(data)
+
+    def _mut(data):
+        wins = data.get("freeQuotaWindows")
+        if not isinstance(wins, dict):
+            wins = {}
+            data["freeQuotaWindows"] = wins
+        w = wins.get(key) if isinstance(wins.get(key), dict) else {"accountId": account_id, "platform": "workbuddy", "modelId": model_id}
+        if reset_at_ms and float(reset_at_ms) > now:
+            w["nextAt"] = int(float(reset_at_ms)) + 60_000
+        else:
+            w["startedAt"] = now
+            w["nextAt"] = now + 24 * 3600 * 1000 + 60_000
+        w["updatedAt"] = _iso_now()
+        wins[key] = w
+        return True
+
+    ps.update_platform(_mut)
 
 
 async def free_quota_tick() -> dict:
@@ -70,6 +73,7 @@ async def free_quota_tick() -> dict:
         return {"checked": 0, "activated": 0}
     now = _now_ms()
     checked = activated = 0
+    touched: dict[str, dict] = {}
     for key, w in list(wins.items()):
         if not isinstance(w, dict):
             continue
@@ -81,17 +85,17 @@ async def free_quota_tick() -> dict:
         try:
             from . import direct as wb
             settings = core("config").settings
-            data = ps.get_platform()
-            acc = next((a for a in (data.get("accounts") or [])
-                        if str(a.get("id")) == str(w.get("accountId")) or str(a.get("accountId")) == str(w.get("accountId"))), None)
+            acc = _accounts_mod().find_account_by_any(ps.get_platform(), str(w.get("accountId") or ""))
             if not acc:
                 w["nextAt"] = now + 3600_000
+                touched[key] = w
                 continue
             found = wb.read_vault_document(settings.cred_dir, acc.get("accountId") or "")
             salt = wb.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
             if not found or not salt:
                 w["lastResult"] = "no vault/salt"
                 w["nextAt"] = now + 600_000
+                touched[key] = w
                 continue
             model_id = str(w.get("modelId") or "")
             try:
@@ -110,11 +114,34 @@ async def free_quota_tick() -> dict:
                 w["lastResult"] = msg[:160]
                 reset_ts = _parse_reset(msg)
                 w["nextAt"] = (reset_ts + 60_000) if reset_ts else (now + 30 * 60 * 1000)
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_free_quota_tick_failed", exc, key=key)
             w["nextAt"] = now + 30 * 60 * 1000
         finally:
             _BUSY.discard(key)
-    data = ps.get_platform()
-    data["freeQuotaWindows"] = wins
-    ps.save_platform(data)
+            touched[key] = w
+
+    def _mut(d):
+        cur = d.get("freeQuotaWindows")
+        if not isinstance(cur, dict):
+            cur = {}
+            d["freeQuotaWindows"] = cur
+        for k, v in touched.items():
+            cur[k] = v
+        return True
+
+    ps.update_platform(_mut)
     return {"checked": checked, "activated": activated}
+
+
+def _accounts_mod():
+    return core("accounts")
+
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
+    except Exception:
+        pass

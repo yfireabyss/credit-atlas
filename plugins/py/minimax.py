@@ -475,6 +475,11 @@ def on_load(ctx):
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     cfg = _config(ctx)
+    # PLUGIN_SPEC：插件拿核心能力优先用 ctx 注入（ctx.db），不额外 core import
+    try:
+        mm_collect.set_db(_get(ctx, "db"))
+    except Exception:
+        pass
 
     def status(request):
         try:
@@ -634,23 +639,12 @@ def on_load(ctx):
         denied = _admin_guard(auth, request)
         if denied:
             return denied
-        result = await mm_login.backfill_labels(str(cfg.get("site") or "cn"))
-        # 同步后重新探测，让状态与真实凭据一致（过期号显示 invalid、有效号显示 active）
-        probed = await probe_all()
-        result["probed"] = probed
-        return result
+        # 探测与 healthy/status 写回由核心 /api/platform/accounts/probe（account_probe.apply_probe）负责，
+        # 插件不自行改账号状态（PLUGIN_SPEC 第 8 节）。
+        return await mm_login.backfill_labels(str(cfg.get("site") or "cn"))
 
-    async def models(request):
-        """官方模型目录（GET mavis/api/v1/models）。"""
-        denied = _admin_guard(auth, request)
-        if denied:
-            return denied
-        return await mm_collect.fetch_models()
-
-    async def probe_all():
-        """按凭据池逐个只读探测（membership_info），回写平台账号状态。"""
-        ps = _platform_state()
-        data = ps.get_platform() if ps else {}
+    async def probe_all_public():
+        """按凭据池逐个只读探测（membership_info）；不写 healthy/status（写回由核心 apply_probe）。"""
         rows = []
         for entry in mm_pool.accounts():
             cred = entry.get("credential") or {}
@@ -661,30 +655,14 @@ def on_load(ctx):
                 continue
             res = await mm_probe.probe_minimax({"accountId": entry.get("id"), "account": label})
             rows.append({"account": label, "ok": res.get("ok"), "error": res.get("error") or ""})
-            if ps is not None:
-                for row in data.get("accounts") or []:
-                    if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
-                        continue
-                    if str(row.get("accountId")) != str(entry.get("id")):
-                        continue
-                    row["healthy"] = bool(res.get("ok"))
-                    row["status"] = "active" if res.get("ok") else str(res.get("status") or "error")
-                    row["lastProbeAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-                    row["lastProbeError"] = str(res.get("error") or "")
-        if ps is not None:
-            ps.save_platform(data)
         return rows
 
-    def _platform_state():
-        try:
-            from app import platform_state as ps
-            return ps
-        except ImportError:
-            try:
-                from backend_py.app import platform_state as ps
-                return ps
-            except Exception:
-                return None
+    async def models(request):
+        """官方模型目录（GET mavis/api/v1/models）。"""
+        denied = _admin_guard(auth, request)
+        if denied:
+            return denied
+        return await mm_collect.fetch_models()
 
     def _media_token(body: dict) -> str:
         """媒体/资源类接口走「按量付费 API Key」域：优先显式传入，其次插件配置 apiKey。"""
@@ -856,10 +834,10 @@ def on_load(ctx):
         register_route("GET", "/api/plugins/minimax", status)
         register_route("POST", "/api/plugins/minimax/chat", chat)
         register_route("POST", "/api/plugins/minimax/probe-cache", probe_cache)
+        register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all_public, auth, request))
         register_route("POST", "/api/plugins/minimax/login/start", login_start)
         register_route("POST", "/api/plugins/minimax/login/poll", login_poll)
         register_route("POST", "/api/plugins/minimax/backfill-labels", backfill)
-        register_route("POST", "/api/plugins/minimax/probe-all", lambda request: _guard(probe_all, auth, request))
         register_route("GET", "/api/plugins/minimax/models", models)
         register_route("POST", "/api/plugins/minimax/count-tokens", count_tokens)
         register_route("POST", "/api/plugins/minimax/media", media)

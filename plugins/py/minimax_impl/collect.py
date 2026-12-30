@@ -39,6 +39,16 @@ AGENT_HOST_CN = "https://agent.minimax.cn"
 AGENT_HOST_GLOBAL = "https://agent.minimax.io"
 _CST = timezone(timedelta(hours=8))
 
+# 核心在 on_load 时通过 ctx.db 注入的连接池（PLUGIN_SPEC：插件用 ctx 提供的能力，不额外 core import）
+_DB = None
+
+
+def set_db(db) -> None:
+    """由插件 on_load 注入 ctx.db（核心 db 对象）。"""
+    global _DB
+    _DB = db
+
+
 
 def _host(site: bool = False) -> str:
     return AGENT_HOST_GLOBAL if site else AGENT_HOST_CN
@@ -233,10 +243,8 @@ async def collect_usage(days: int = 30) -> dict:
     插件的 ``collect_balances`` 先写入本轮 balances / granted_lots，
     核心再调 ``collect_usage``，所以这里读到的就是刚写入的快照。
     """
-    try:
-        from ._core import core
-        dbo = core("db").db
-    except Exception:
+    dbo = _DB  # 由 on_load 经 ctx.db 注入（PLUGIN_SPEC：插件不额外 core import 白名单外模块）
+    if dbo is None:
         return {"rows": [], "errors": ["db 不可用，无法推导余额差分"]}
 
     today = datetime.now(_CST).strftime("%Y-%m-%d")

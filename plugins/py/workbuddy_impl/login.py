@@ -99,8 +99,6 @@ def persist_account(acc: dict) -> dict:
     """授权成功后把 WorkBuddy 账号写入 vault 凭据文件与 platform.json。"""
     ps = core("platform_state")
     settings = core("config").settings
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     now = int(time.time() * 1000)
     uid = str(acc.get("uid") or acc.get("accountId") or "")
     nickname = str(acc.get("nickname") or acc.get("account") or uid)
@@ -118,10 +116,14 @@ def persist_account(acc: dict) -> dict:
              "present": True, "enabled": True, "healthy": True, "status": "active",
              "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
-    existing = next((a for a in accounts if str(a.get("id")) == aid), None)
-    if existing:
-        existing.update({k: v for k, v in entry.items() if k != "createdAt"})
-    else:
-        accounts.append(entry)
-    ps.save_platform(data)
+    def _mut(data):
+        accounts = data.setdefault("accounts", [])
+        existing = next((a for a in accounts if str(a.get("id")) == aid), None)
+        if existing:
+            existing.update({k: v for k, v in entry.items() if k != "createdAt"})
+        else:
+            accounts.append(entry)
+        return True
+
+    ps.update_platform(_mut)
     return {"platform": "WorkBuddy", "account": nickname, "accountId": uid, "id": aid}

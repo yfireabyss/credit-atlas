@@ -131,20 +131,35 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
 
 
 def _sync_platform_accounts(name: str, token: str, expires_at_ms: int) -> None:
-    """把新凭据的到期时间同步回 platform.json 的账号行并清除凭据吊销标记；healthy/status 由核心探测写回。"""
+    """把新凭据的到期时间同步回 platform.json 的账号行并清除凭据吊销标记；healthy/status 由核心探测写回。
+
+    走 platform_state.update_platform 原子读改写（ARCHITECTURE：不得用旧快照整份覆盖），
+    账号定位走 accounts.accounts_for_platform（不内联遍历 accounts）。
+    """
     try:
         ps = core("platform_state")
-        data = ps.get_platform()
-        changed = False
-        for a in data.get("accounts") or []:
-            if str(a.get("platform") or "").lower() != "trae":
-                continue
-            if str(a.get("account") or "") != name:
-                continue
-            a["expiresAtMs"] = expires_at_ms
-            a.pop("refreshRevoked", None)
-            changed = True
-        if changed:
-            ps.save_platform(data)
+        accounts = core("accounts")
+
+        def _mut(data):
+            changed = False
+            for a in accounts.accounts_for_platform(data, "Trae"):
+                if str(a.get("account") or "") != name:
+                    continue
+                a["expiresAtMs"] = expires_at_ms
+                a.pop("refreshRevoked", None)
+                a.pop("refreshRevokedAt", None)
+                changed = True
+            return changed
+
+        ps.update_platform(_mut)
+    except Exception as exc:
+        _log_error("trae_refresh_platform_sync_failed", exc, account=name)
+
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="trae", plugin_id="trae",
+                                origin="plugin", **context)
     except Exception:
         pass

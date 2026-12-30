@@ -195,8 +195,6 @@ def persist_account(acc: dict) -> dict:
     重复账号，旧行还会因为凭据过期变成 present=false 的孤儿。
     """
     ps = core("platform_state")
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     now = int(time.time() * 1000)
 
     label = str(acc.get("account") or acc.get("label") or acc.get("accountId") or "").strip()
@@ -228,28 +226,32 @@ def persist_account(acc: dict) -> dict:
         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
                     "lastStatus": "never", "lastError": ""},
     }
-    # 先按 accountId 找（同一账号的稳定身份），再按账号行 id 找
-    existing = next((a for a in accounts
-                     if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                     and str(a.get("accountId")) == pool_id),
-                    None)
-    if existing is None:
+    def _mut(data):
+        accounts = data.setdefault("accounts", [])
+        # 先按 accountId 找（同一账号的稳定身份），再按账号行 id 找
         existing = next((a for a in accounts
                          if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                         and str(a.get("id")) == aid),
+                         and str(a.get("accountId")) == pool_id),
                         None)
-    if existing is None:
-        # 同名但 accountId 不同（历史遗留的重复账号）→ 就地合并，不新增行
-        existing = next((a for a in accounts
-                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                         and str(a.get("account") or "") == label and label),
-                        None)
-    if existing:
-        existing.update({k: v for k, v in record.items() if k != "createdAt"})
-    else:
-        record["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-        accounts.append(record)
-    ps.save_platform(data)
+        if existing is None:
+            existing = next((a for a in accounts
+                             if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
+                             and str(a.get("id")) == aid),
+                            None)
+        if existing is None:
+            # 同名但 accountId 不同（历史遗留的重复账号）→ 就地合并，不新增行
+            existing = next((a for a in accounts
+                             if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
+                             and str(a.get("account") or "") == label and label),
+                            None)
+        if existing:
+            existing.update({k: v for k, v in record.items() if k != "createdAt"})
+        else:
+            record["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            accounts.append(record)
+        return True
+
+    ps.update_platform(_mut)
     # 同号旧记录（凭据已过期）与新记录可能并存 → 立即去重，让控制台只留一条
     sync_accounts()
     return {"platform": "MiniMax", "account": label, "accountId": pool_id, "id": aid}
@@ -267,8 +269,6 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
     entry = pool.upsert({"id": account_id, "label": account}, credential)
     pool_id = str(entry.get("id") or account_id)
     ps = core("platform_state")
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     row_id = hashlib.sha256(f"MiniMax:{pool_id}/{account}/{pool.POOL_NAME}".encode()).hexdigest()
     record = {
         "id": row_id,
@@ -286,15 +286,19 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
                     "lastStatus": "never", "lastError": ""},
     }
-    existing = next((a for a in accounts
-                     if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                     and (str(a.get("id")) == row_id or str(a.get("accountId")) == pool_id)),
-                    None)
-    if existing:
-        existing.update({k: v for k, v in record.items() if k != "createdAt"})
-    else:
-        accounts.append(record)
-    ps.save_platform(data)
+    def _mut(data):
+        accounts = data.setdefault("accounts", [])
+        existing = next((a for a in accounts
+                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
+                         and (str(a.get("id")) == row_id or str(a.get("accountId")) == pool_id)),
+                        None)
+        if existing:
+            existing.update({k: v for k, v in record.items() if k != "createdAt"})
+        else:
+            accounts.append(record)
+        return True
+
+    ps.update_platform(_mut)
     return {"ok": True, "account": record["account"], "accountId": pool_id, "id": row_id}
 
 
@@ -324,8 +328,6 @@ async def backfill_labels(site: str = "cn") -> dict:
     返回 {"ok", "checked", "updated", "failed", "items": [...]}。
     """
     ps = core("platform_state")
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     items: list[dict] = []
     updated = failed = 0
 
@@ -346,20 +348,23 @@ async def backfill_labels(site: str = "cn") -> dict:
         new_label = display_name(phone, str(info.get("name") or ""), str(info.get("userId") or ""))
         # 凭据池回写（保持原 id）
         pool.upsert({"id": entry.get("id"), "label": new_label}, {})
-        # platform.json 账号行同步改名，并清掉同名的旧行
-        for row in accounts:
-            if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
-                continue
-            if str(row.get("accountId")) != str(entry.get("id")):
-                continue
-            row["account"] = new_label
-            row["id"] = hashlib.sha256(
-                f"MiniMax:{row.get('accountId')}/{new_label}/{pool.POOL_NAME}".encode()).hexdigest()
-            row["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        # platform.json 账号行同步改名（每账号一次原子读改写，避免 await 后用旧快照覆盖）
+        def _mut(d, _eid=str(entry.get("id")), _label=new_label):
+            for row in d.get("accounts") or []:
+                if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
+                    continue
+                if str(row.get("accountId")) != _eid:
+                    continue
+                row["account"] = _label
+                row["id"] = hashlib.sha256(
+                    f"MiniMax:{row.get('accountId')}/{_label}/{pool.POOL_NAME}".encode()).hexdigest()
+                row["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            return True
+
+        ps.update_platform(_mut)
         updated += 1
         items.append({"id": entry.get("id"), "label": new_label, "ok": True, "error": ""})
 
-    ps.save_platform(data)
     sync = sync_accounts()
     return {"ok": True, "checked": len(items), "updated": updated, "failed": failed,
             "items": items, "sync": sync}
@@ -388,8 +393,6 @@ def sync_accounts() -> dict:
     4. 凭据池里已不存在的 MiniMax 行直接删除（不再留 present=false 的孤儿）。
     """
     ps = core("platform_state")
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     file_rel = pool.POOL_NAME
 
     # ── 1. 按 label 分组去重 ──────────────────────────────────────────
@@ -422,53 +425,61 @@ def sync_accounts() -> dict:
 
     pool.write_pool({"schemaVersion": 1, "enabled": True, "accounts": merged})
 
-    # ── 2. platform.json 账号行重建 ───────────────────────────────────
-    old_rows = {}
-    for row in accounts:
-        if isinstance(row, dict) and str(row.get("platform")) == "MiniMax":
-            old_rows[str(row.get("accountId"))] = row
+    # ── 2. platform.json 账号行重建（原子读改写，只改 MiniMax 行） ──
+    stats: dict[str, int] = {}
 
-    new_rows: list[dict] = []
-    for entry in merged:
-        pool_id = str(entry.get("id") or "")
-        label = str(entry.get("label") or pool_id)
-        cred = entry.get("credential") or {}
-        aid = hashlib.sha256(f"MiniMax:{pool_id}/{label}/{file_rel}".encode()).hexdigest()
-        # 旧行按 accountId 找；accountId 变了（合并后换了赢家）就按 label 找，
-        # 这样用户在控制台改过的优先级/开关不会因为一次重新授权而丢失。
-        previous = old_rows.get(pool_id) or {}
-        if not previous:
-            previous = next((r for r in old_rows.values()
-                             if str(r.get("account") or "") == label), {})
-        record = {
-            "id": aid,
-            "platform": "MiniMax",
-            "account": label,
-            "accountId": pool_id,
-            "file": file_rel,
-            "present": True,
-            "enabled": True,
-            "healthy": True,
-            "status": "active",
-            "expiresAtMs": cred.get("expiresAtMs"),
-            "refreshable": bool(cred.get("refreshToken")),
-            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-            "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
-                        "lastStatus": "never", "lastError": ""},
-        }
-        for key in _KEEP_FIELDS:
-            if key in previous:
-                record[key] = previous[key]
-        if "createdAt" in previous:
-            record["createdAt"] = previous["createdAt"]
-        new_rows.append(record)
+    def _mut(data):
+        accounts = data.setdefault("accounts", [])
+        old_rows = {}
+        for row in accounts:
+            if isinstance(row, dict) and str(row.get("platform")) == "MiniMax":
+                old_rows[str(row.get("accountId"))] = row
 
-    kept = [a for a in accounts
-            if not (isinstance(a, dict) and str(a.get("platform")) == "MiniMax")]
-    data["accounts"] = kept + new_rows
-    ps.save_platform(data)
-    return {"ok": True, "poolAccounts": len(merged), "platformRows": len(new_rows),
-            "removedRows": len(old_rows) - len(new_rows)}
+        new_rows: list[dict] = []
+        for entry in merged:
+            pool_id = str(entry.get("id") or "")
+            label = str(entry.get("label") or pool_id)
+            cred = entry.get("credential") or {}
+            aid = hashlib.sha256(f"MiniMax:{pool_id}/{label}/{file_rel}".encode()).hexdigest()
+            # 旧行按 accountId 找；accountId 变了（合并后换了赢家）就按 label 找，
+            # 这样用户在控制台改过的优先级/开关不会因为一次重新授权而丢失。
+            previous = old_rows.get(pool_id) or {}
+            if not previous:
+                previous = next((r for r in old_rows.values()
+                                 if str(r.get("account") or "") == label), {})
+            record = {
+                "id": aid,
+                "platform": "MiniMax",
+                "account": label,
+                "accountId": pool_id,
+                "file": file_rel,
+                "present": True,
+                "enabled": True,
+                "healthy": True,
+                "status": "active",
+                "expiresAtMs": cred.get("expiresAtMs"),
+                "refreshable": bool(cred.get("refreshToken")),
+                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
+                            "lastStatus": "never", "lastError": ""},
+            }
+            for key in _KEEP_FIELDS:
+                if key in previous:
+                    record[key] = previous[key]
+            if "createdAt" in previous:
+                record["createdAt"] = previous["createdAt"]
+            new_rows.append(record)
+
+        kept = [a for a in accounts
+                if not (isinstance(a, dict) and str(a.get("platform")) == "MiniMax")]
+        data["accounts"] = kept + new_rows
+        stats["platformRows"] = len(new_rows)
+        stats["removedRows"] = len(old_rows) - len(new_rows)
+        return True
+
+    ps.update_platform(_mut)
+    return {"ok": True, "poolAccounts": len(merged), "platformRows": stats.get("platformRows", 0),
+            "removedRows": stats.get("removedRows", 0)}
 
 
 _ = os  # 保留 os 引用（路径拼接在 pool 中统一处理）

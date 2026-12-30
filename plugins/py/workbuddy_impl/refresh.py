@@ -125,21 +125,33 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
 
 
 def _sync_platform_accounts(doc: dict, nickname: str, expires_at_ms: int) -> None:
+    """到期时间写回 platform.json 账号行（原子读改写）；healthy/status 由核心探测写回。"""
     try:
         ps = core("platform_state")
-        data = ps.get_platform()
-        changed = False
+        accounts = core("accounts")
         uid = str((doc.get("account") or {}).get("uid") or "")
-        for a in data.get("accounts") or []:
-            if str(a.get("platform") or "").lower() != "workbuddy":
-                continue
-            if str(a.get("account") or "") != nickname and (not uid or str(a.get("accountId") or "") != uid):
-                continue
-            if expires_at_ms:
-                a["expiresAtMs"] = expires_at_ms
-            a.pop("refreshRevoked", None)
-            changed = True
-        if changed:
-            ps.save_platform(data)
+
+        def _mut(data):
+            changed = False
+            for a in accounts.accounts_for_platform(data, "WorkBuddy"):
+                if str(a.get("account") or "") != nickname and (not uid or str(a.get("accountId") or "") != uid):
+                    continue
+                if expires_at_ms:
+                    a["expiresAtMs"] = expires_at_ms
+                a.pop("refreshRevoked", None)
+                a.pop("refreshRevokedAt", None)
+                changed = True
+            return changed
+
+        ps.update_platform(_mut)
+    except Exception as exc:
+        _log_error("workbuddy_refresh_platform_sync_failed", exc, account=nickname)
+
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
     except Exception:
         pass

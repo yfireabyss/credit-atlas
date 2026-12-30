@@ -272,8 +272,6 @@ def persist_account(acc: dict) -> dict:
     import hashlib
     ps = core("platform_state")
     settings = core("config").settings
-    data = ps.get_platform()
-    accounts = data.setdefault("accounts", [])
     uid = str(acc.get("userId") or acc.get("accountId") or "")
     name = str(acc.get("accountName") or acc.get("account") or uid)
     pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
@@ -300,12 +298,16 @@ def persist_account(acc: dict) -> dict:
              "present": True, "enabled": True, "healthy": True, "status": "active",
              "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
-    existing = next((a for a in accounts if str(a.get("id")) == aid), None)
-    if existing:
-        existing.update({k: v for k, v in entry.items() if k != "createdAt"})
-    else:
-        accounts.append(entry)
-    ps.save_platform(data)
+    def _mut(data):
+        accounts = data.setdefault("accounts", [])
+        existing = next((a for a in accounts if str(a.get("id")) == aid), None)
+        if existing:
+            existing.update({k: v for k, v in entry.items() if k != "createdAt"})
+        else:
+            accounts.append(entry)
+        return True
+
+    ps.update_platform(_mut)
     return {"platform": "Trae", "account": name, "accountId": uid, "id": aid}
 
 
