@@ -92,6 +92,7 @@ services:
       TZ: Asia/Shanghai
       PORT: "8080"
       API_TARGET: http://credit-atlas-mcp:3100
+      FRONTEND_LOG: /var/log/credit-atlas/frontend.log
       # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
     ports:
       - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-18080}:8080"
@@ -100,6 +101,7 @@ services:
       # 改宿主 frontend/console.html 即刻生效（server.py 每次请求都 read_bytes()），
       # 不重建镜像、不重启容器。挂目录而非单文件，避免宿主替换 inode 后容器读到旧文件。
       - ./frontend:/app:ro
+      - ./data/logs/frontend:/var/log/credit-atlas:rw
     depends_on:
       - credit-atlas-mcp
   credit-atlas-mysql:
@@ -112,7 +114,7 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-allowed-packet=512M
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-allowed-packet=512M --log-error=/var/lib/mysql/mysqld-error.log --slow_query_log=1 --slow_query_log_file=/var/lib/mysql/slow.log --long_query_time=2
     volumes:
       - ${MYSQL_DATA_DIR:-./mysql-data}:/var/lib/mysql
 

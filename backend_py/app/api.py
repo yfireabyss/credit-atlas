@@ -77,9 +77,31 @@ def _release_scheduler_lock() -> None:
         _SCHED_LOCK_FD = None
 
 
+def _install_file_logging() -> None:
+    """把后端访问/应用日志持久化到 DATA_DIR/logs/service.log（容器重建后不丢）。"""
+    try:
+        import logging
+        from logging.handlers import RotatingFileHandler
+        log_dir = os.path.join(settings.data_dir, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        path = os.path.join(log_dir, "service.log")
+        for lg in (logging.getLogger(), logging.getLogger("uvicorn"),
+                   logging.getLogger("uvicorn.access"), logging.getLogger("uvicorn.error")):
+            if any(getattr(h, "_credit_atlas_file", False) for h in lg.handlers):
+                continue
+            handler = RotatingFileHandler(path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s",
+                                                   "%Y-%m-%d %H:%M:%S"))
+            handler._credit_atlas_file = True
+            lg.addHandler(handler)
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK
+    _install_file_logging()
     if PluginManager is not None:
         try:
             PLUGIN_MANAGER = PluginManager(

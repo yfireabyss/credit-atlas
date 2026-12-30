@@ -8,6 +8,7 @@
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,19 @@ from pathlib import Path
 PORT = int(os.environ.get("PORT", "8080"))
 API_TARGET = (os.environ.get("API_TARGET") or "http://credit-atlas-mcp:3100").rstrip("/")
 PAGE_FILE = Path(__file__).resolve().with_name("console.html")
+LOG_PATH = os.environ.get("FRONTEND_LOG") or ""
+
+
+def _log_line(text: str) -> None:
+    """把前端代理日志追加到持久化文件（容器重建后不丢）；未配置 FRONTEND_LOG 时仅走 stderr。"""
+    if not LOG_PATH:
+        return
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH) or ".", exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + text + "\n")
+    except Exception:
+        pass
 
 PROXY_PREFIXES = (
     "/api", "/v1", "/mcp", "/models", "/chat/completions", "/responses",
@@ -62,7 +76,9 @@ class FrontendHandler(BaseHTTPRequestHandler):
     server_version = "credit-atlas-frontend-py/1.0"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[frontend] " + (fmt % args) + "\n")
+        line = "[frontend] " + (fmt % args)
+        sys.stderr.write(line + "\n")
+        _log_line(line)
 
     def _send_json(self, status: int, payload: dict):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -175,6 +191,7 @@ def main():
     server = ThreadingHTTPServer(("0.0.0.0", PORT), FrontendHandler)
     server.daemon_threads = True
     print(f"credit-atlas-frontend listening on :{PORT}, proxy -> {API_TARGET}", flush=True)
+    _log_line(f"credit-atlas-frontend listening on :{PORT}, proxy -> {API_TARGET}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
