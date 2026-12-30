@@ -117,7 +117,6 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | `store.py` | MySQL 统计查询（dashboard / credits / usage） | — |
 | `db.py` | MySQL 连接与 `query/one/execute` | — |
 | `config.py` | 环境变量设置 | — |
-| `cache_shaping.py` | 提示缓存整形 | — |
 | `device.py` | 设备身份：`_device_salt` / `_expand_hmac` / `_numeric_device_id` / `_derive_device_identity` / `_apply_device` | api.py 只做路由与参数校验 |
 
 ### 二、数据归属（一类数据只放一处）

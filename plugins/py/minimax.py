@@ -2,16 +2,17 @@
 
 官方端点（platform.minimax.cn/docs）
 ------------------------------------
-- Anthropic 兼容：``https://api.minimax.cn/anthropic``（支持显式 ``cache_control`` 主动缓存）
-- OpenAI 兼容：    ``https://api.minimax.cn/v1``（自动缓存，无需显式断点）
-- 账号 OAuth（MiniMax Code 设备码）：
-  ``https://account.minimax.cn/oauth2/device/code`` → ``https://account.minimax.cn/oauth2/token``
+- Anthropic 兼容（按量付费 API Key）：``https://api.minimax.cn/anthropic``，``x-api-key`` 鉴权
+- Anthropic 推理（OAuth 设备码，``mmoat_``）：``https://agent.minimax.cn/mavis/api/v1/llm``，Bearer 鉴权
+- OpenAI 兼容：``https://api.minimax.cn/v1``
+- 账号 OAuth：``https://account.minimax.cn/oauth2/device/code`` → ``https://account.minimax.cn/oauth2/token``
 
-缓存口径（官方《Prompt 缓存》《Anthropic 主动缓存》）
----------------------------------------------------
-- 自动缓存：前缀顺序固定为「系统提示词 → 工具定义 → 历史对话」，任一段内容变化即失效；
-- 主动缓存：``cache_control={"type":"ephemeral"}``，最多 4 个断点，TTL 5 分钟（命中即刷新），
-  命中读价 0.1×、写入 1.25×，断点覆盖该断点之前的全部内容；
+缓存口径（官方《Prompt 缓存》，2026-12-30 文档更新后口径）
+---------------------------------------------------------
+- **自动被动缓存**：无需显式断点，前缀顺序固定为「系统提示词 → 工具定义 → 历史对话」，
+  任一段内容变化即失效；``cache_control`` 字段仍可声明（Anthropic 兼容字段，当前统一按自动被动缓存处理）；
+- 计费只有两档：新增输入 token 按输入价，**缓存命中 token 按「缓存读取」价**（无单独写入倍率）；
+  价格页：M4 输入 5.00 / 缓存读 0.30，M4-Highspeed 10.00 / 0.60，M3.1-Flash 1.00 / 0.10（元/百万 tokens）；
 - 命中 token：Anthropic 兼容 ``usage.cache_read_input_tokens``；
   OpenAI 兼容 ``usage.prompt_tokens_details.cached_tokens``。
 
@@ -44,6 +45,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import importlib  # noqa: E402
+from minimax_impl import cache_shaping as _mm_cache_shaping  # noqa: E402
+from minimax_impl._core import core as _core  # noqa: E402  # 统一错误日志等核心能力
 from minimax_impl import checkin as _mm_checkin  # noqa: E402
 from minimax_impl import collect as _mm_collect  # noqa: E402
 from minimax_impl import login as _mm_login  # noqa: E402
@@ -56,6 +59,7 @@ from minimax_impl import refresh as _mm_refresh  # noqa: E402
 # ⚠️ 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，
 # 直接 import 会拿到旧代码（表现为「改了插件文件但线上行为没变」）。
 # 这里强制 reload，保证热重载真的加载到最新实现。
+mm_cache_shaping = importlib.reload(_mm_cache_shaping)
 mm_checkin = importlib.reload(_mm_checkin)
 mm_collect = importlib.reload(_mm_collect)
 mm_login = importlib.reload(_mm_login)
@@ -75,12 +79,14 @@ SITES = {
         "id": "cn",
         "accountHost": "https://account.minimax.cn",
         "anthropicBase": "https://agent.minimax.cn/mavis/api/v1/llm",
+        "anthropicKeyBase": "https://api.minimax.cn/anthropic",
         "openaiBase": "https://api.minimax.cn/v1",
     },
     "global": {
         "id": "global",
         "accountHost": "https://account.minimax.io",
         "anthropicBase": "https://agent.minimax.io/mavis/api/v1/llm",
+        "anthropicKeyBase": "https://api.minimax.io/anthropic",
         "openaiBase": "https://api.minimax.io/v1",
     },
 }
@@ -101,12 +107,12 @@ def _config(ctx) -> dict:
 
 
 def _cache_shaping():
-    """按容器（app）与仓库本机（backend_py.app）两种布局导入核心模块。"""
-    try:
-        from app import cache_shaping  # 容器内：/app/app
-    except ImportError:
-        from backend_py.app import cache_shaping
-    return cache_shaping
+    """Prompt 缓存整形（前缀断点 / usage 归一）——已归位到插件目录 minimax_impl/cache_shaping.py。
+
+    PLUGIN_SPEC 第 8 节：平台专有协议逻辑不进核心；这份整形只服务 MiniMax 的 Anthropic
+    兼容协议，因此随插件走，不再 core import 白名单外的模块。
+    """
+    return mm_cache_shaping
 
 
 def _admin_guard(auth, request):
@@ -344,11 +350,31 @@ def _headers(cfg: dict, token: str) -> dict:
     return headers
 
 
-async def _call_anthropic(cfg: dict, token: str, payload: dict) -> tuple[int, dict]:
+def _is_oauth_token(cfg: dict, token: str) -> bool:
+    """OAuth 设备码令牌（mmoat_）或显式 oauth 模式 → 只能打 agent 推理端点（Bearer）。"""
+    return str(token or "").startswith("mmoat_") or str(cfg.get("authMode") or "").lower() == "oauth"
+
+
+def _anthropic_base(cfg: dict, token: str) -> str:
+    """按凭据类型选 Anthropic 兼容端点（官方两个端点鉴权方式不同，混用会 401）。
+
+    - OAuth（``mmoat_``，MiniMax Code 设备码授权）→ ``agent.minimax.cn/mavis/api/v1/llm``，Bearer；
+    - 按量付费 API Key（``sk-``）→ ``api.minimax.cn/anthropic``，``x-api-key`` + anthropic-version。
+    """
     site = _site(cfg)
     base = str(cfg.get("baseUrl") or "").rstrip("/")
-    if not base or base in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic"):
-        base = site["anthropicBase"]
+    oauth = _is_oauth_token(cfg, token)
+    if oauth:
+        if not base or "api.minimax" in base or base.endswith("/anthropic"):
+            base = site["anthropicBase"]
+    else:
+        if not base or "mavis/api" in base or base.endswith("/api/v1/llm"):
+            base = site["anthropicKeyBase"]
+    return base
+
+
+async def _call_anthropic(cfg: dict, token: str, payload: dict) -> tuple[int, dict]:
+    base = _anthropic_base(cfg, token)
     if base.endswith("/v1/messages"):
         url = base
     elif base.endswith("/v1"):
@@ -368,10 +394,7 @@ async def _call_anthropic(cfg: dict, token: str, payload: dict) -> tuple[int, di
 
 async def _call_count_tokens(cfg: dict, token: str, payload: dict) -> tuple[int, dict]:
     """官方 Token 计数：``POST {base}/v1/messages/count_tokens``（实测 200 ``{"input_tokens":199}``）。"""
-    site = _site(cfg)
-    base = str(cfg.get("baseUrl") or "").rstrip("/")
-    if not base or base in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic"):
-        base = site["anthropicBase"]
+    base = _anthropic_base(cfg, token)
     if base.endswith("/v1/messages"):
         url = base + "/count_tokens"
     elif base.endswith("/v1"):
@@ -500,7 +523,7 @@ def on_load(ctx):
             "platform": "minimax",
             "name": "MiniMax",
             "site": site["id"],
-            "baseUrl": (lambda b: site["anthropicBase"] if (not b or b in ("https://api.minimax.cn/anthropic", "https://api.minimax.io/anthropic")) else b)(str(cfg.get("baseUrl") or "").rstrip("/")),
+            "baseUrl": _anthropic_base(cfg, str(cfg.get("apiKey") or "")),
             "authMode": str(cfg.get("authMode") or "apikey"),
             "model": str(cfg.get("model") or "MiniMax-M4"),
             "cacheMode": str(cfg.get("cacheMode") or "auto"),
@@ -889,6 +912,33 @@ def on_load(ctx):
                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}
         return gen()
 
+    async def _hook_count_tokens(body: dict, entry: dict) -> dict:
+        """官方 token 计数钩子（PLUGIN_SPEC 8.3）：返回 {input_tokens}。
+
+        用插件配置的 apiKey（按量付费 Key）走官方 ``/anthropic/v1/messages/count_tokens``；
+        失败时返回空 dict，让核心回退本地估算。
+        """
+        token = str(cfg.get("apiKey") or "").strip()
+        if not token:
+            return {}
+        payload = to_anthropic_payload(body or {}, cfg)
+        payload.pop("stream", None)
+        payload.pop("thinking", None)
+        try:
+            status_code, data = await _call_count_tokens(cfg, token, payload)
+        except Exception as exc:
+            try:
+                _core("error_log").error("minimax_count_tokens_failed", exc, component="minimax",
+                                         plugin_id="minimax", origin="plugin")
+            except Exception:
+                pass
+            return {}
+        if status_code != 200 or not isinstance(data, dict):
+            return {}
+        if data.get("input_tokens") is None:
+            return {}
+        return {"input_tokens": int(data.get("input_tokens") or 0)}
+
     # 向核心注册供应商能力：转发 attempt / 探测 / 续期 / 凭据落盘 / 授权登录
     hooks = {
         "platform": "MiniMax",
@@ -908,6 +958,8 @@ def on_load(ctx):
         "login_start": lambda *a, **k: mm_login.start_login(str(cfg.get("site") or "cn")),
         "login_poll": lambda *a, **k: mm_login.poll_login(str((a[0] if a else k.get("loginId") or "")), str(cfg.get("site") or "cn")),
         "login_get": mm_login.get_session_info,
+        # PLUGIN_SPEC 8.3：核心 /v1/messages/count_tokens 优先调本钩子（官方 token 计数）
+        "count_tokens": _hook_count_tokens,
     }
     reg = _get(ctx, "register_provider")
     hub = _get(ctx, "provider_hub")
@@ -938,16 +990,23 @@ plugin = {
                      "checkin", "login", "relay", "refresh", "cache",
                      "media", "audio", "files", "admin"],
     "models": [
-        {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7",
-         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+        # 能力按官方《模型对比》(guides/text-models-matrix, 2026-12-30)：M4 / M3.1-Flash / M3 均为 1M 上下文、
+        # 输入含视频；默认输出 128K（最大 256K / 512K 见各条）。思考档位：M4 / M3.1-Flash 强制 adaptive、
+        # effort 五档（默认 max）；M3 可开关、不支持深度调节。
         {"id": "minimax-m3", "name": "MiniMax-M3", "modelId": "MiniMax-M3",
-         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+         "contextWindow": 1000000, "maxTokens": 524288, "input": ["text", "image", "video"], "tools": True},
         {"id": "minimax-m3.1-flash", "name": "MiniMax-M3.1-Flash", "modelId": "MiniMax-M3.1-Flash",
-         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+         "contextWindow": 1000000, "maxTokens": 524288, "input": ["text", "image", "video"], "tools": True,
+         "reasoning": {"supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                        "defaultEffort": "max", "canDisableThinking": False, "allowOff": False}},
         {"id": "minimax-m4", "name": "MiniMax-M4", "modelId": "MiniMax-M4",
-         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+         "contextWindow": 1000000, "maxTokens": 262144, "input": ["text", "image", "video"], "tools": True,
+         "reasoning": {"supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                        "defaultEffort": "max", "canDisableThinking": False, "allowOff": False}},
         {"id": "minimax-m4-highspeed", "name": "MiniMax-M4-Highspeed", "modelId": "MiniMax-M4-Highspeed",
-         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
+         "contextWindow": 1000000, "maxTokens": 262144, "input": ["text", "image", "video"], "tools": True,
+         "reasoning": {"supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                        "defaultEffort": "max", "canDisableThinking": False, "allowOff": False}},
     ],
     "configSchema": {
         "type": "object",

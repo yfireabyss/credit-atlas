@@ -125,3 +125,41 @@ def test_minimax_code_endpoint_headers_and_m31_thinking():
     p3 = mod.to_anthropic_payload({"model": "MiniMax-M3", "messages": [{"role": "user", "content": "hi"}]}, {"model": "MiniMax-M3"})
     assert "thinking" not in p3
     assert mod._site({"site": "cn"})["anthropicBase"] == "https://agent.minimax.cn/mavis/api/v1/llm"
+
+
+def test_anthropic_base_follows_token_type():
+    """OAuth(mmoat_)→agent 端点(Bearer)；按量付费 sk- → api 端点(x-api-key)。混用会 401。"""
+    mod = _load()
+    oauth_cfg = {"site": "cn", "authMode": "apikey", "baseUrl": ""}
+    key_cfg = {"site": "cn", "authMode": "apikey", "baseUrl": ""}
+    assert mod._anthropic_base(oauth_cfg, "mmoat_tok") == "https://agent.minimax.cn/mavis/api/v1/llm"
+    assert mod._anthropic_base(key_cfg, "sk-cp-xxx") == "https://api.minimax.cn/anthropic"
+    # 旧配置里写死的 api.minimax.cn/anthropic（apikey 时代）遇到 oauth token 要改回 agent 端点
+    assert mod._anthropic_base({"site": "cn", "baseUrl": "https://api.minimax.cn/anthropic"}, "mmoat_t") == \
+        "https://agent.minimax.cn/mavis/api/v1/llm"
+    # 反向：写死的 agent 端点遇到 sk- 要改回 api 端点
+    assert mod._anthropic_base(
+        {"site": "cn", "baseUrl": "https://agent.minimax.cn/mavis/api/v1/llm"}, "sk-x") == \
+        "https://api.minimax.cn/anthropic"
+    # 自定义 baseUrl 且不冲突时原样保留
+    assert mod._anthropic_base({"site": "cn", "baseUrl": "https://my-proxy.local/v1"}, "sk-x") == \
+        "https://my-proxy.local/v1"
+
+
+def test_count_tokens_hook_registered_and_returns_input_tokens(monkeypatch):
+    mod = _load()
+    captured = {}
+
+    async def fake_ct(cfg, token, payload):
+        captured["token"] = token
+        return 200, {"input_tokens": 199}
+
+    monkeypatch.setattr(mod, "_call_count_tokens", fake_ct)
+    box = {}
+    mod.on_load({"register_route": lambda *a, **k: None, "auth": None,
+                 "config": {"apiKey": "sk-cfg", "site": "cn"},
+                 "register_provider": lambda pid, h: box.update({"id": pid, "hooks": h})})
+    fn = box["hooks"]["count_tokens"]
+    out = asyncio.run(fn({"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}, {}))
+    assert out == {"input_tokens": 199}
+    assert captured["token"] == "sk-cfg"
