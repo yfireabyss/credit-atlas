@@ -1,0 +1,153 @@
+# 部署与更新
+
+本服务采用「版本化发布 + 源码指纹校验 + 健康闸门」的部署方式，杜绝「只传了部分文件导致
+线上 ImportError / 重启循环」这类事故。
+
+## 版本号
+
+- 唯一来源：仓库根 `VERSION`（当前 `0.2.1`）。
+- 构建时注入 `APP_VERSION` / `APP_COMMIT` / `APP_BUILD_TIME`（见 `backend_py/Dockerfile` 与 `docker-compose.yml`）。
+- `GET /health` 返回 `version` / `commit` / `buildTime` / `manifestFiles`；`GET /api/system/version` 返回同一组信息。
+- 改代码后必须运行 `python3 scripts/gen_manifest.py` 重新生成 `deploy/manifest.json`，否则指纹校验会失败（这是刻意设计：防止「源码改了但清单是旧的」）。
+
+## 源码指纹
+
+`deploy/manifest.json` 记录 126 个源码文件的 sha256（`backend_py/app`、`plugins`、`frontend`、`scripts`、`VERSION`）。
+
+```bash
+python3 scripts/gen_manifest.py            # 生成
+python3 scripts/gen_manifest.py --verify   # 校验（0=通过）
+```
+
+校验失败会列出 `missing` / `mismatch` / `extra`，部署脚本据此拒绝继续。
+
+## 一键部署（首次）
+
+```bash
+git clone <repo> credit-atlas && cd credit-atlas
+./scripts/install.sh
+```
+
+做的事：校验指纹 → 生成缺失的 `.env`（随机 `ADMIN_PASS` / `JWT_SECRET` / MySQL 密码）→ 建 `data/` 目录 →
+`docker compose up -d --build` → 轮询 `/health` 核对版本号。
+
+幂等：已有 `.env` 与 `data/` 不会被覆盖，可重复执行。
+
+## 手动更新
+
+```bash
+./scripts/update.sh --check          # 只检查是否有新版本
+./scripts/update.sh                  # 更新到 GitHub 最新 Release
+./scripts/update.sh --version 0.2.2  # 更新到指定版本
+./scripts/update.sh --source ./dist  # 用本地发布包（离线）
+```
+
+流程：查最新 Release → 下载发布资产并校验 `SHA256SUMS` → 校验包内源码指纹 → 备份当前代码到
+`.update-backups/<时间戳>-<旧版本>/` → 原子替换源码 → 重建镜像启动 → 轮询 `/health` 核对版本号。
+
+**失败自动回滚**：构建失败或 120 秒内新版本未就绪，自动恢复备份并重建旧版本。
+
+**不会碰的数据**（更新路径不包含）：`data/`、`data/credentials/`、`.env`、MySQL 数据卷、`mysql-data/`。
+更新只改 `backend_py/`、`frontend/`、`plugins/`、`scripts/`、`deploy/` 与 `VERSION` 等源码文件。
+
+## 在控制台检测更新
+
+登录控制台 →「系统设置 → 版本与更新」：显示当前版本、提交与指纹文件数，点「检测更新」调用
+`GET /api/system/update/check`，有新版时展示 Release 说明。检测只读，不执行安装。
+
+后端接口（管理员）：
+
+- `GET /api/system/version` — 当前版本
+- `GET /api/system/update/check?force=1` — 对比发布仓库最新 Release
+- `GET /api/system/changelog` — `CHANGELOG.md` 摘要
+
+发布仓库默认 `yfireabyss/credit-atlas`，可用环境变量 `UPDATE_REPO=owner/name` 覆盖；
+GitHub 匿名接口有速率限制，可设 `UPDATE_GITHUB_TOKEN` 提高额度（只读）。
+
+## 发布新版本（维护者）
+
+1. 更新 `VERSION`（如 `0.2.2`）与 `CHANGELOG.md` 顶部条目；
+2. `python3 scripts/gen_manifest.py`；
+3. `bash scripts/guard.sh`；
+4. 提交推送后打 tag：
+
+```bash
+git tag v0.2.2 && git push origin v0.2.2
+```
+
+`.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →
+打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
+
+## 版本号与提交编号
+
+**版本号只在发版时更新**：`VERSION` 只在打 `vX.Y.Z` tag 发布 Release 时改动。其余改动不动版本号、
+不打 tag、不建 Release，改用「发布版本 + 提交码」命名，形如 `0.2.6.5805fd5`。
+
+| 载体 | 内容 | 谁写 |
+|---|---|---|
+| `VERSION` | 发布版号（`0.2.6`） | 仅发版时改 |
+| `COMMIT` | 当前部署内容的提交号 | `update.sh` 部署成功后写；发布包由 `release.yml` 写入 |
+| `/health` 的 `version` / `build` / `commit` | 发布版号 / 开发版标识 / 提交号 | `app/version.py` 读取 |
+
+判定规则：
+
+- **版本号不同** → 正常升级；
+- **版本号相同、提交编号不同** → 也要更新（内容变了，只是没发版）；
+- **版本号与提交编号都相同** → `update.sh` 直接退出，不做无谓重建。
+
+### 两条部署通道
+
+```bash
+./scripts/update.sh --check              # 只看有没有新版本 / 同版本新提交
+./scripts/update.sh --version 0.2.6       # 发布通道：拉发布版（tag 对应的 Release 资产）
+./scripts/update.sh --ref main            # 开发通道：部署分支最新提交（版本号不变）
+```
+
+`--ref` 走 GitHub 分支 tarball，**提交号取自 tarball 顶层目录名**（`yfireabyss-credit-atlas-<提交码>`），
+API `commits/<ref>` 仅作兜底（匿名接口常被限流）；取到的提交号写入 `COMMIT`，容器据此回报新内容。
+未发布的改动就是这样上线的，
+不需要为每次改动发一个 Release。输出形如：
+
+```
+[update] 目标：0.2.6.5805fd5｜当前：0.2.6.33065f5
+[update] 更新完成：0.2.6.33065f5 → 0.2.6.5805fd5 ✔
+```
+
+## 构建缓存（更新快慢的关键）
+
+更新时 `update.sh` 会在部署机上执行 `docker compose up -d --build`。**构建耗时几乎全部来自
+镜像里 `apt-get install` + `playwright install --with-deps chromium` 这一层**（约 100MB / 111 个包）。
+Docker 按层缓存：只要这一层的**指令文本一字不变**，命中缓存后整次重建约 **1～2 秒**。
+
+### 什么会让缓存失效（导致又跑一遍几十分钟的 apt 下载）
+
+| 改动 | 后果 |
+|---|---|
+| 改 `backend_py/Dockerfile` 里 apt 源那一行（如换镜像源） | 该层缓存作废 → 重下 ~100MB |
+| 改 `backend_py/requirements.txt` | pip 层缓存作废 → 重新装依赖（apt 层仍在） |
+| 改 `_token_crypto.py`（crypto-builder 阶段） | 只重编 `.so`，不影响 apt 层 |
+| `docker builder prune` / 磁盘压力清理缓存 | 全部作废 |
+
+> **规约**：镜像源一经选定不要再改。当前固定为 `mirrors.aliyun.com`
+> （tuna 对 t430 的 debian pool 会 403，官方源在 t430 只有 ~270KB/s）。
+> 真要换源，就把换源当作一次「重建成本」提前安排。
+
+### 怎么确认缓存还在命中
+
+```bash
+cd /home/fireabyss/credit-mcp
+docker compose build credit-pool-service-mcp 2>&1 | grep -E "CACHED|apt-get update"
+# 期望：apt 那层输出 CACHED，整次构建 1～2 秒
+```
+
+## 部署事故的根因与防治
+
+事故：部署目录只更新了部分文件（`platform_settings.py` 新版导入了 `platform_catalog`，但
+`model_catalog.py` 等仍是旧版）→ 容器启动 `ImportError` → 重启循环。
+
+| 根因 | 防治 |
+|---|---|
+| 无版本标识，无法判断线上是哪个版本 | `VERSION` + `/health` 回报版本与提交 |
+| 无文件完整性概念，部分更新无人发现 | `deploy/manifest.json` sha256 指纹，校验失败拒绝部署 |
+| 无健康闸门，坏部署静默留下 | `install.sh` / `update.sh` 轮询 `/health` 核对版本，失败回滚 |
+| 手工 scp 单文件绕过发布流程 | 统一走 `scripts/update.sh` 或 Release 资产 |

@@ -1,0 +1,112 @@
+name: release
+
+# 打 tag（v*）即发布：跑守卫 → 打包源码存档与 SHA256SUMS → 创建 GitHub Release（带更新说明）
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install -r backend_py/requirements.txt pytest httpx
+
+      - name: 校验版本号与 tag 一致
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          file="$(head -1 VERSION | tr -d '[:space:]')"
+          if [ "$tag" != "$file" ]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 VERSION ($file) 不一致"
+            exit 1
+          fi
+
+      - name: 校验源码指纹
+        run: python3 scripts/gen_manifest.py --verify
+
+      - name: 运行守卫（语法/导入/OpenAPI/硬编码 IP/单测/前端接口覆盖）
+        run: bash scripts/guard.sh
+
+      - name: 编译令牌加密模块（发行版只带 .so，不带源码）
+        run: |
+          pip install cython
+          cd backend_py/app
+          python -m cython -3 _token_crypto.py -o _token_crypto.c
+          gcc -shared -fPIC -O2 -I$(python -c "import sysconfig;print(sysconfig.get_paths()['include'])") \
+              _token_crypto.c -o _token_crypto.cpython-312-x86_64-linux-gnu.so
+          rm -f _token_crypto.c
+
+      - name: 打包发布资产
+        run: |
+          set -euo pipefail
+          ver="$(head -1 VERSION | tr -d '[:space:]')"
+          name="credit-atlas-${ver}.tar.gz"
+          mkdir -p dist
+          # 版本号只在发版时变化；包内带提交编号，便于同版本下区分内容差异
+          printf '%s\n' "$(git rev-parse HEAD)" > COMMIT
+          # 发布包 = 运行所需源码与部署材料（不含 data/、凭据、测试缓存、大型无关文件）
+          # 加密实现源码不进发行包（发行版只带镜像里编译好的 .so）
+          tar --exclude-vcs \
+              --exclude='__pycache__' --exclude='*.pyc' \
+              --exclude='_token_crypto.py' \
+              --exclude='.tmp' --exclude='data' --exclude='node_modules' \
+              --exclude='dist' --exclude='.pytest_cache' \
+              -czf "dist/${name}" \
+              VERSION CHANGELOG.md LICENSE README.md COMMIT \
+              deploy scripts backend_py plugins frontend \
+              Dockerfile docker-compose.yml .env.example DEPLOY.md docs
+          (cd dist && sha256sum "${name}" > SHA256SUMS)
+          echo "ASSET=dist/${name}" >> "$GITHUB_ENV"
+
+      - name: 生成更新说明
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          # 从 CHANGELOG.md 抽当前版本小节的条目
+          python3 - "$ver" > release-notes.md <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          # 小节标题形如 "## [0.2.1] - 2026-12-30" 或 "## 0.2.1"
+          m = re.search(r"^##\s+\[?v?" + re.escape(ver) + r"\]?.*$", text, re.M)
+          if not m:
+              print(f"# v{ver}\n")
+              print("详见 CHANGELOG.md。")
+              sys.exit(0)
+          rest = text[m.start():]
+          nxt = re.search(r"^##\s+", rest[len(m.group(0)):], re.M)
+          body = rest[: len(m.group(0)) + nxt.start()] if nxt else rest
+          print(body.strip())
+          PY
+          [ -s release-notes.md ] || echo "请查看 CHANGELOG.md" > release-notes.md
+          # 附上提交编号：同版本号下靠它区分不同内容
+          printf '\n提交编号：%s\n' "$(git rev-parse --short HEAD)" >> release-notes.md
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # 同一 tag 重跑：更新说明与资产（幂等，不报 already exists）
+            gh release edit "$GITHUB_REF_NAME" \
+              --title "Credit Atlas ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" "dist/SHA256SUMS" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "$ASSET" "dist/SHA256SUMS" \
+              --title "Credit Atlas ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md
+          fi
