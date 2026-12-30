@@ -472,6 +472,30 @@ function closeModal(){var root=$('#modal-root');root.innerHTML='';document.body.
 function modal(opts){var root=$('#modal-root');root.innerHTML='<div class="modal-layer"><section class="modal '+(opts.wide?'wide':'')+'" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><div class="modal-title"><h3 id="modal-title">'+esc(opts.title)+'</h3>'+(opts.subtitle?'<p>'+esc(opts.subtitle)+'</p>':'')+'</div><button type="button" class="icon-btn" data-modal-close aria-label="关闭弹窗">'+icon('close')+'</button></div>'+opts.body+'</section></div>';document.body.style.overflow='hidden';var layer=root.firstElementChild;layer.addEventListener('click',function(e){if(e.target===layer||e.target.closest('[data-modal-close]'))closeModal()});setTimeout(function(){var f=root.querySelector('input:not([type=checkbox]):not([type=radio]),select,textarea,button');if(f)f.focus()},40);return layer}
 function formModal(opts){var body='<form id="modal-form" novalidate><div class="modal-body">'+opts.fields+'</div><div class="form-actions"><button type="button" class="btn subtle" data-modal-close>取消</button><button type="submit" class="btn primary">'+esc(opts.submitLabel||'保存')+'</button></div></form>';var layer=modal({title:opts.title,subtitle:opts.subtitle,body:body,wide:opts.wide});var form=$('#modal-form',layer);form.addEventListener('submit',async function(e){e.preventDefault();if(!form.reportValidity())return;var btn=form.querySelector('[type=submit]');try{await perform(btn,function(){return opts.onSubmit(form)})}catch(err){/* perform 已显示具体错误，保留表单供修正 */}});return form}
 function confirmModal(opts){var layer=modal({title:opts.title,subtitle:opts.subtitle,body:'<div class="modal-body"><div class="confirm-icon">'+icon('warning')+'</div><p class="confirm-text">'+esc(opts.text)+'</p></div><div class="form-actions"><button class="btn subtle" data-modal-close>取消</button><button id="confirm-submit" class="btn '+(opts.danger===false?'primary':'danger')+'">'+esc(opts.confirmLabel||'确认')+'</button></div>'});$('#confirm-submit',layer).addEventListener('click',async function(e){try{await perform(e.currentTarget,opts.onConfirm)}catch(err){}})}
+function confirmReauthorizeTyping(){
+  // 重新授权前的二次确认：必须输入「确认」二字并点击「确定」按钮才会继续。
+  return new Promise(function(resolve){
+    var done=false;
+    var finish=function(v){if(done)return;done=true;resolve(v)};
+    var layer=modal({title:'重新授权 · 二次确认',subtitle:'请完成输入确认后再继续',
+      body:'<div class="modal-body"><div class="confirm-icon">'+icon('warning')+'</div>'
+        +'<p class="confirm-text">你正在对该账号执行「重新授权」：完成授权后将以新令牌覆盖原凭据并刷新到期时间。请输入 <b style="display:inline;margin:0;color:var(--text)">确认</b> 两个字，再点击「确定」按钮继续。</p>'
+        +'<div class="field" style="margin-top:12px"><label for="reauth-confirm-text">请输入「确认」</label>'
+        +'<input id="reauth-confirm-text" type="text" autocomplete="off" placeholder="请输入：确认" maxlength="16"></div></div>'
+        +'<div class="form-actions"><button type="button" class="btn subtle" data-modal-close>取消</button>'
+        +'<button type="button" id="reauth-confirm-submit" class="btn danger" disabled>确定</button></div>'});
+    var inp=layer.querySelector('#reauth-confirm-text'),okBtn=layer.querySelector('#reauth-confirm-submit');
+    var sync=function(){okBtn.disabled=(inp.value.trim()!=='确认')};
+    inp.addEventListener('input',sync);sync();
+    inp.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();if(!okBtn.disabled)okBtn.click()}});
+    okBtn.addEventListener('click',function(){
+      if(inp.value.trim()!=='确认'){toast('请输入「确认」二字','确认文字不匹配，不会继续。','warn');return}
+      finish(true);closeModal();
+    });
+    var obs=new MutationObserver(function(){if(!document.body.contains(layer)){obs.disconnect();finish(false)}});
+    obs.observe(document.getElementById('modal-root'),{childList:true});
+  });
+}
 function pathId(id){return encodeURIComponent(String(id))}
 function accountById(id){return cache.accounts.find(function(a){return String(a.id)===String(id)})}
 function upstreamById(id){return cache.upstreams.find(function(a){return String(a.id)===String(id)})}
@@ -1215,6 +1239,7 @@ function mcpKeysTable(list){
 async function openReauthorizeModal(accountId){
   var acc=accountById(accountId);
   if(!acc){toast('账号不存在','请刷新后重试','error');return}
+  if(!(await confirmReauthorizeTyping()))return;
   // 「手机号 + 密码」平台（DeepSeek web 端）：先收集密码，再由后台无头浏览器登录
   var accPlat=providerOf(acc.platform);
   if(accPlat&&accPlat.ui&&accPlat.ui.passwordLogin){await openPasswordReauthorizeModal(acc);return}

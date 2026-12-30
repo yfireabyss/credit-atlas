@@ -87,3 +87,16 @@ def test_python_plugins_on_load_registers_expected_route():
         assert isinstance(result, dict), path.name
         assert result.get("ok") is True, path.name
         assert result.get("plugin") == mod.plugin["id"], path.name
+
+
+def test_reauthorize_requires_typed_confirmation():
+    """重新授权必须先二次确认：输入「确认」二字并点击确定按钮后才继续。"""
+    html = (FRONTEND / "console.html").read_text(encoding="utf-8")
+    assert "function confirmReauthorizeTyping" in html
+    # 入口在 openReauthorizeModal 中先调用确认，未确认直接返回
+    idx = html.index("async function openReauthorizeModal")
+    assert "confirmReauthorizeTyping()" in html[idx:idx + 400]
+    # 确认弹窗：按钮初始 disabled，只有输入恰为「确认」才启用
+    assert "id=\"reauth-confirm-submit\"" in html
+    assert "okBtn.disabled=(inp.value.trim()!=='确认')" in html
+    assert "if(inp.value.trim()!=='确认')" in html
