@@ -42,11 +42,20 @@ def test_quota_exhausted_429_is_balance_not_rate_limit():
 
 
 def test_single_model_401_is_model_scope_not_account_invalid():
-    """单个模型被网关拒 401：只把该模型标不可用，不得把整个账号弄成 invalid。"""
-    msg = "WorkBuddy HTTP 401 · <html><head><title>401 Authorization Required</title></head></html>"
+    """单个模型权限类 401：只把该模型标不可用，不得把整个账号弄成 invalid。"""
+    msg = "HTTP 401 model access forbidden"
     assert av.classify_failure(msg) == "auth"
     assert av.auth_is_account_scope(msg) is False
     assert av.auth_is_account_scope("HTTP 401 Unauthorized invalid token") is True
+
+
+def test_apisix_gateway_html_401_is_account_scope():
+    """网关层 401 HTML（401 Authorization Required）是凭据级失效：整号失效，不只是单个模型。"""
+    msg = "WorkBuddy HTTP 401 · <html><head><title>401 Authorization Required</title></head></html>"
+    assert av.classify_failure(msg) == "auth"
+    assert av.auth_is_account_scope(msg) is True
+    st, text, code = gateway._public_upstream_error(msg)
+    assert st == 503 and code == "upstream_auth_invalid" and "重新授权" in text
 
 
 def test_balance_account_scope_blocks_paid_but_not_free():

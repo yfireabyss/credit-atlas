@@ -38,17 +38,8 @@ async def probe_workbuddy(acc: dict) -> dict:
     except Exception as exc:
         return {"ok": False, "status": "error", "error": f"探测失败：{str(exc)[:120]}"}
     if r.status_code in (401, 403):
-        # 计费/签到接口（www.codebuddy.cn）可能对 CLI 凭据返回网关级 401（APISIX HTML），
-        # 但真正用于模型调用的 copilot 接口仍然可用。用只读、免费的 /v2/chat/busy 复核：
-        # 复核成功即账号有效，避免把整批可用账号误标成 invalid 导致模型「无可轮换账号」503。
-        try:
-            res = await _busy.busy_levels(doc, ["hy4.1-flash"])
-            if res.get("ok"):
-                return {"ok": True, "status": "active", "error": ""}
-            if res.get("status") in (401, 403):
-                return {"ok": False, "status": "invalid", "error": f"鉴权失败 HTTP {res.get('status')}"}
-        except Exception:
-            pass
+        # 注意：不能用 /v2/chat/busy 复核——该端点不校验 Authorization（垃圾 token 也返回 ok）。
+        # 计费/签到接口与 chat 接口的 401/403（APISIX HTML）就是凭据被上游拒绝，判 invalid。
         return {"ok": False, "status": "invalid", "error": f"鉴权失败 HTTP {r.status_code}"}
     if r.status_code >= 400:
         return {"ok": False, "status": "error", "error": f"状态查询失败 HTTP {r.status_code}"}
