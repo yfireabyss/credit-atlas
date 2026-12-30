@@ -115,22 +115,33 @@ async def api_account_login_poll(login_id: str, request: Request):
         if not platform:
             info = _account_login.get_login(login_id) or {}
             platform = str(info.get("platform") or "")
+        # 授权后的立即探活 / 立即签到：各有一个开关。
+        # 为什么需要：授权完成的同一秒内，探活与签到会先后两次打同一个 billing 端点
+        # （checkin 链路第一步就是再查一遍签到状态），随后真正的对话请求接上，
+        # 在上游看来是一段「刚登录就连打」的序列。需要纯净对照（新号登录后先不发任何
+        # 请求，直接对话）时，把这两项关掉即可。
         try:
-            probed = await _probe_saved_account(platform, acct)
+            _st = get_platform().get("settings") or {}
         except Exception:
-            probed = {}
-        if probed:
-            result["account"] = {**acct, **probed}
+            _st = {}
+        if _st.get("probeAfterGrantEnabled") is not False:
+            try:
+                probed = await _probe_saved_account(platform, acct)
+            except Exception:
+                probed = {}
+            if probed:
+                result["account"] = {**acct, **probed}
         # 授权（新增或重新授权）成功后立即签到一次。
         # 插件返回体可能只有 uid/nickname（WorkBuddy）或 userId/accountName（Trae）：
         # 先按这些字段定位刚落库的账号行，再执行签到，否则会静默跳过。
-        try:
-            hits = _grant_account_keys(acct, platform)
-            ck = await checkin_after_grant(hits[0] if hits else "", platform)
-            if ck:
-                result["checkin"] = {"ok": bool(ck.get("ok")), "results": ck.get("results") or []}
-        except Exception:
-            pass
+        if _st.get("checkinAfterGrantEnabled") is not False:
+            try:
+                hits = _grant_account_keys(acct, platform)
+                ck = await checkin_after_grant(hits[0] if hits else "", platform)
+                if ck:
+                    result["checkin"] = {"ok": bool(ck.get("ok")), "results": ck.get("results") or []}
+            except Exception:
+                pass
     return _sanitize_login_result(result)
 
 

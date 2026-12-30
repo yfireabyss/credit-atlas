@@ -35,8 +35,8 @@
   "backend_py/app/rotation_fallback.py": "7db15321fb17bbc34ae9322202625ddbdb613c307ab8cdf0b14621c9b45e382f",
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
-  "backend_py/app/routers/account_login.py": "826e278bca2d4468a50f49a60b5150acd4d3ab5b1a76777b3204ede394bf8f7d",
-  "backend_py/app/routers/accounts.py": "2d850225fc89320ac139502bb73888dcbd79ac752cdfad7449b9eb1f140250a9",
+  "backend_py/app/routers/account_login.py": "1c2ff1084fc6abd09d5ec0ed84e564b28b05993ce6d45b31cb32cfdcda7be0c6",
+  "backend_py/app/routers/accounts.py": "ef3b86e9bbaa0a15519ec2c5696ebc6302c970ff330d7e58b0805431c7b50905",
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "743d46dae47e7137f26714c06e12ee1ecfdcf7206beda96f670cdc2ab0377163",
   "backend_py/app/routers/gateway.py": "09263bb5d4580584d748194bc39280792221d1d8d61bc1e84803395e960a0e9d",
@@ -58,7 +58,7 @@
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "9eb05891ca728a7a215632e230b5b775f692aae8b0ffcdc13ea7ac62bc45dd3b",
-  "frontend/console.html": "737af5be6e6c6ef284acf52c92301fdd48f23357503220081d00c640ccd83c5c",
+  "frontend/console.html": "326c30cce19711d670cd0030348eea09d129a438f4b8067e115fbc6b7eb96528",
   "frontend/server.py": "8c92a2019b6586eb4d6b7dd71e8ba63101dd796476838b1b949075132b97e5ce",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -137,6 +137,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T14:48:40Z",
+ "generatedAt": "2026-12-30T14:58:43Z",
  "version": "0.2.6"
 }

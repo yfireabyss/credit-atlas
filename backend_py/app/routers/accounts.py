@@ -134,20 +134,24 @@ async def api_platform_account_import(request: Request):
     except Exception:
         pass
     save_platform(data)
-    # 导入成功后立即探测一次，新账号不会停在「健康 + 尚未检测」的假状态
-    try:
-        target = _find_account(data, aid)
-        if target is not None:
-            probe_res = await _account_probe.probe_account(target)
-            _account_probe.apply_probe(target, probe_res, data)
-            save_platform(data)
-    except Exception:
-        pass
+    # 导入成功后立即探测一次，新账号不会停在「健康 + 尚未检测」的假状态。
+    # 与授权登录同一套开关：probeAfterGrantEnabled / checkinAfterGrantEnabled。
+    _st = data.get("settings") or {}
+    if _st.get("probeAfterGrantEnabled") is not False:
+        try:
+            target = _find_account(data, aid)
+            if target is not None:
+                probe_res = await _account_probe.probe_account(target)
+                _account_probe.apply_probe(target, probe_res, data)
+                save_platform(data)
+        except Exception:
+            pass
     # 新增账号成功后立即签到一次（核心统一负责，失败不影响账号落库）
-    try:
-        await _checkins.checkin_after_grant(aid, platform)
-    except Exception:
-        pass
+    if _st.get("checkinAfterGrantEnabled") is not False:
+        try:
+            await _checkins.checkin_after_grant(aid, platform)
+        except Exception:
+            pass
     return {"ok": True, "id": aid, "platform": platform}
 
 
