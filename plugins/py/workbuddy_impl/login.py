@@ -127,12 +127,12 @@ def persist_account(acc: dict) -> dict:
              "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
     def _mut(data):
-        accounts = data.setdefault("accounts", [])
-        existing = next((a for a in accounts if str(a.get("id")) == aid), None)
+        # 账号查找走核心 accounts 模块（ARCHITECTURE 第五节：不得内联遍历 accounts）
+        existing = core("accounts").find_account(data, aid)
         if existing:
             existing.update({k: v for k, v in entry.items() if k != "createdAt"})
         else:
-            accounts.append(entry)
+            data.setdefault("accounts", []).append(entry)
         return True
 
     ps.update_platform(_mut)
