@@ -8,7 +8,7 @@ def get(url, h=None, data=None):
     with urllib.request.urlopen(req, timeout=90) as r:
         return json.loads(r.read().decode())
 
-db = sqlite3.connect("/home/fireabyss/credit-mcp/data/usage.sqlite")
+db = sqlite3.connect("/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite")
 _last = db.execute("SELECT started_at FROM poll_log WHERE started_at IS NOT NULL "
                    "ORDER BY id DESC LIMIT 1").fetchone()
 LAST_POLL_TS = int(datetime.datetime.strptime(_last[0][:19], '%Y-%m-%dT%H:%M:%S')

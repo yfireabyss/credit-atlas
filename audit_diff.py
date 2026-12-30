@@ -3,7 +3,7 @@
 import json, urllib.request, glob, datetime, sqlite3, time, collections
 
 CRED = '/home/fireabyss/.dsh/credentials'
-DB = '/home/fireabyss/credit-mcp/data/usage.sqlite'
+DB = '/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite'
 TODAY = '2026-12-10'
 
 

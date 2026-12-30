@@ -3,7 +3,7 @@
 import json, urllib.request, urllib.error, sqlite3, datetime, glob, sys, time
 
 CRED = '/home/fireabyss/.dsh/credentials'
-DB = '/home/fireabyss/credit-mcp/data/usage.sqlite'
+DB = '/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite'
 TODAY = datetime.datetime.now()
 TODAY_S = TODAY.strftime('%Y-%m-%d')
 

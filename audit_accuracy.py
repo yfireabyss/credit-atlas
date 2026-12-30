@@ -3,7 +3,7 @@
 # 在 T430 上运行（凭据在本地）
 import json, urllib.request, sqlite3, datetime, sys, glob, os, uuid
 
-DB = '/home/fireabyss/credit-mcp/data/usage.sqlite'
+DB = '/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite'
 CRED = '/home/fireabyss/.dsh'
 TODAY = '2026-12-09'
 

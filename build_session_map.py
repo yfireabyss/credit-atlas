@@ -18,8 +18,8 @@ import sqlite3
 import sys
 from collections import defaultdict
 
-DB = os.environ.get('USAGE_DB', 'data/usage.sqlite')
-OUT = os.environ.get('SESSION_MAP_OUT', 'data/session-map.json')
+DB = os.environ.get('USAGE_DB', 'data/archive/legacy/usage.sqlite')
+OUT = os.environ.get('SESSION_MAP_OUT', 'data/archive/analysis/session-map.json')
 WIN_MS = 1_800_000
 MAX_DIFF_EXACT = 900_000
 MAX_DIFF_FALLBACK = 1_800_000

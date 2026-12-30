@@ -1,5 +1,5 @@
 import sqlite3, sys
-db = sqlite3.connect('/home/fireabyss/credit-mcp/data/usage.sqlite')
+db = sqlite3.connect('/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite')
 day = sys.argv[1] if len(sys.argv) > 1 else '2026-12-10'
 print(f'--- 服务库 WorkBuddy {day} 按账号 ---')
 tot = 0

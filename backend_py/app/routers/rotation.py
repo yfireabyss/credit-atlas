@@ -191,7 +191,8 @@ async def api_platform_audit(request: Request):
     _, err = _require_admin(request)
     if err: return err
     try:
-        lines = open(os.path.join(settings.data_dir, "audit.log"), encoding="utf-8").read().splitlines()[-200:]
+        from .. import data_paths
+        lines = open(data_paths.resolve("audit.log"), encoding="utf-8").read().splitlines()[-200:]
     except Exception:
         lines = []
     return {"lines": lines, "data": lines}

@@ -13,6 +13,8 @@ set -u
 
 BASE="${BASE:-/home/fireabyss/credit-mcp}"
 DATA="$BASE/data"
+# 归档后：主机快照统一落 data/archive/hosts/{tokens,sessions}/（见 backend_py/app/data_paths.py）
+HOSTS_DATA="$DATA/archive/hosts"
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 KEEP_DAYS="${KEEP_DAYS:-45}"
 MAX_MB="${MAX_MB:-100}"
@@ -22,7 +24,7 @@ HOSTS="${HOSTS:-office:kylin-pc dev:dev ubun-serv:ubun-serv r9000p:r9000p}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-mkdir -p "$DATA/tokens" "$DATA/sessions" || exit 1
+mkdir -p "$HOSTS_DATA/tokens" "$HOSTS_DATA/sessions" || exit 1
 
 ok=0; fail=0
 for pair in $HOSTS; do
@@ -50,7 +52,7 @@ for pair in $HOSTS; do
   [ -f "$TMP/$h/sess.json" ] || echo '{"sessions":[]}' > "$TMP/$h/sess.json"
 
   NOW="$(date -Iseconds)"
-  python3 - "$TMP/$h/tok.json" "$DATA/tokens/$label.json" "$label" "$NOW" <<'PY'
+  python3 - "$TMP/$h/tok.json" "$HOSTS_DATA/tokens/$label.json" "$label" "$NOW" <<'PY'
 import json, os, sys
 src, dst, host, now = sys.argv[1:5]
 try: j = json.load(open(src))
@@ -59,7 +61,7 @@ tmp = dst + ".tmp"
 json.dump({"host": host, "receivedAt": now, "hours": j.get("hours", {})}, open(tmp, "w"))
 os.replace(tmp, dst)          # 原子替换，避开旧文件属主导致的写失败
 PY
-  python3 - "$TMP/$h/sess.json" "$DATA/sessions/$label.json" "$label" "$NOW" <<'PY'
+  python3 - "$TMP/$h/sess.json" "$HOSTS_DATA/sessions/$label.json" "$label" "$NOW" <<'PY'
 import json, os, sys
 src, dst, host, now = sys.argv[1:5]
 try: j = json.load(open(src))
@@ -73,7 +75,7 @@ PY
 done
 
 # ---- 存储上限：只保留最近 KEEP_DAYS 天 ----
-python3 - "$DATA" "$KEEP_DAYS" <<'PY'
+python3 - "$HOSTS_DATA" "$KEEP_DAYS" <<'PY'
 import json, sys, glob, os, time
 data, keep = sys.argv[1], int(sys.argv[2])
 cut = time.time() - keep * 86400
@@ -106,10 +108,10 @@ for path in glob.glob(os.path.join(data, "sessions", "*.json")):
 PY
 
 # ---- 超限再裁：总量 > MAX_MB 时按天数从旧到新砍 ----
-CUR_MB=$(du -sm "$DATA/tokens" "$DATA/sessions" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+CUR_MB=$(du -sm "$HOSTS_DATA/tokens" "$HOSTS_DATA/sessions" 2>/dev/null | awk '{s+=$1} END {print s+0}')
 if [ "${CUR_MB:-0}" -gt "$MAX_MB" ]; then
   echo "[cap] 占用 ${CUR_MB}MB > ${MAX_MB}MB，裁到 30 天"
-  python3 - "$DATA" 30 <<'PY'
+  python3 - "$HOSTS_DATA" 30 <<'PY'
 import json, sys, glob, os, time
 data, keep = sys.argv[1], int(sys.argv[2])
 cut = time.time() - keep * 86400
@@ -127,7 +129,7 @@ for path in glob.glob(os.path.join(data, "sessions", "*.json")):
                       if max([c.get("t", 0) for c in (x.get("calls") or [])] or [0]) / 1000 >= cut]
     json.dump(j, open(path, "w"))
 PY
-  CUR_MB=$(du -sm "$DATA/tokens" "$DATA/sessions" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+  CUR_MB=$(du -sm "$HOSTS_DATA/tokens" "$HOSTS_DATA/sessions" 2>/dev/null | awk '{s+=$1} END {print s+0}')
 fi
 
 # ---- 各主机会话日志软上限 ----
@@ -162,8 +164,8 @@ done
 # ---- 重建「计费 session → 主机·会话名」映射（容器内读取该文件）----
 if [ -f "$BASE/build_session_map.py" ]; then
   cd "$BASE" || exit 1
-  USAGE_DB="$DATA/usage.sqlite" SESSION_MAP_OUT="$DATA/session-map.json" \
-    python3 build_session_map.py "$DATA"/sessions/*.json >/tmp/build_map.log 2>&1 \
+  USAGE_DB="$DATA/archive/legacy/usage.sqlite" SESSION_MAP_OUT="$DATA/archive/analysis/session-map.json" \
+    python3 build_session_map.py "$HOSTS_DATA"/sessions/*.json >/tmp/build_map.log 2>&1 \
     && echo "[map] 映射已重建: $(grep -o '匹配 [0-9]*/[0-9]*' /tmp/build_map.log | tr '\n' ' ')" \
     || echo "[map] 重建失败: $(tail -2 /tmp/build_map.log | tr '\n' ' ')"
 fi

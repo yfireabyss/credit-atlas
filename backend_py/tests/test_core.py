@@ -364,3 +364,25 @@ def test_cache_store_core_and_plugin_dirs(monkeypatch, tmp_path):
     assert "plugins/workbuddy" in str(p.path("state"))
     assert core.read("nope", "d") == "d"
     assert p.delete("state") is True and p.read("state") is None
+
+
+def test_data_paths_archive_resolve_and_migrate(monkeypatch, tmp_path):
+    """归档：resolve 先归档再回退旧根路径；migrate 幂等搬运。"""
+    import json
+    from app import data_paths
+    from app.config import settings as _settings
+    monkeypatch.setattr(_settings, "data_dir", str(tmp_path))
+    (tmp_path / "efficiency.json").write_text('{"a":1}', encoding="utf-8")
+    (tmp_path / "tokens").mkdir()
+    (tmp_path / "tokens" / "dev.json").write_text("{}", encoding="utf-8")
+    # 迁移前 resolve 回退旧路径
+    assert data_paths.resolve("efficiency.json") == tmp_path / "efficiency.json"
+    r = data_paths.migrate()
+    assert r["ok"] is True and any("efficiency" in m["from"] for m in r["moved"])
+    assert data_paths.resolve("efficiency.json").is_file()
+    assert (tmp_path / "archive" / "analysis" / "efficiency.json").exists()
+    assert (tmp_path / "archive" / "hosts" / "tokens" / "dev.json").exists()
+    assert data_paths.list_legacy_leftovers() == []
+    # 幂等
+    r2 = data_paths.migrate()
+    assert r2["moved"] == []

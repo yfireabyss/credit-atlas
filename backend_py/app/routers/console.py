@@ -154,3 +154,37 @@ async def api_cache_clear(request: Request):
         shutil.rmtree(cache_store.plugin_cache_dir(pid), ignore_errors=True)
         return {"ok": True, "cleared": "plugin", "pluginId": pid}
     return {"ok": True, "cleared": "all", "files": cache_store.clear_all()}
+
+
+# ---------- DATA_DIR/archive/ 归档区：状态与迁移 ----------
+@router.get("/api/data/archive/status")
+@router.get("/v1/api/data/archive/status")
+async def api_data_archive_status(request: Request):
+    """查看 DATA_DIR 根目录还有哪些散落文件未归档，及归档区现有文件。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from .. import data_paths
+    root = data_paths.archive_dir()
+
+    def _stat(d):
+        try:
+            files = [f for f in d.rglob("*") if f.is_file()]
+            return {"dir": str(d), "files": len(files), "bytes": sum(f.stat().st_size for f in files)}
+        except Exception:
+            return {"dir": str(d), "files": 0, "bytes": 0}
+
+    sections = {k: _stat(p) for k, p in (
+        ("analysis", data_paths.analysis_dir()), ("hosts", data_paths.hosts_dir()),
+        ("legacy", data_paths.legacy_dir()), ("reference", data_paths.reference_dir()))}
+    return {"ok": True, "archive": str(root), "sections": sections,
+            "leftover": data_paths.list_legacy_leftovers()}
+
+
+@router.post("/api/data/archive/migrate")
+@router.post("/v1/api/data/archive/migrate")
+async def api_data_archive_migrate(request: Request):
+    """把 DATA_DIR 根目录的旧文件搬进 archive/（幂等；已归档则不覆盖）。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from .. import data_paths
+    return data_paths.migrate()

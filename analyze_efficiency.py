@@ -38,7 +38,7 @@ import ctypes, json, glob, collections, datetime, sqlite3, os, statistics
 # 才能与 T430 账单的 credit 正确对齐（本机日志只覆盖本机发起的调用）。
 SESSION_ROOTS = os.environ.get('SESSION_ROOTS',
     '/home/fireabyss/.dsh/sessions:/home/fireabyss/DSH/.efficiency-data/t430-sessions').split(':')
-USAGE_DB = os.environ.get('USAGE_DB', '/home/fireabyss/31-Projects/credit-pool-service/data/usage.sqlite')
+USAGE_DB = os.environ.get('USAGE_DB', '/home/fireabyss/31-Projects/credit-pool-service/data/archive/legacy/usage.sqlite')
 CST = 8 * 3600
 
 _lib = None
@@ -184,7 +184,7 @@ def main():
     print('     (a) 上下文长度/缓存命中比例  (b) 输出长度  (c) 号池积分与官方按量的换算基准不同')
 
     # 输出系数文件供看板服务端读取
-    coeff_path = os.environ.get('EFFICIENCY_OUT', '/home/fireabyss/31-Projects/credit-pool-service/data/efficiency.json')
+    coeff_path = os.environ.get('EFFICIENCY_OUT', '/home/fireabyss/31-Projects/credit-pool-service/data/archive/analysis/efficiency.json')
     try:
         os.makedirs(os.path.dirname(coeff_path), exist_ok=True)
         payload = {

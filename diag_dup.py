@@ -1,5 +1,5 @@
 import sqlite3
-db = sqlite3.connect('/home/fireabyss/credit-mcp/data/usage.sqlite')
+db = sqlite3.connect('/home/fireabyss/credit-mcp/data/archive/legacy/usage.sqlite')
 day = '2026-12-10'
 print('--- 同一 session 出现多行的情况 ---')
 rows = db.execute(

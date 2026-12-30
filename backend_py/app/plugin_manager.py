@@ -467,7 +467,8 @@ class PluginManager:
         except Exception as exc:
             # 最后兜底：统一目录仍写不进去时，写 DATA_DIR/plugin-errors.log 并输出 stdout
             try:
-                path = Path(settings.data_dir) / "plugin-errors.log"
+                from . import data_paths as _dp
+                path = _dp.archive_path("plugin-errors.log")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(record, ensure_ascii=False) + "\n")

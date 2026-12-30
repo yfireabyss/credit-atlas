@@ -19,7 +19,7 @@ import sqlite3
 import sys
 from collections import defaultdict
 
-DB = 'data/usage.sqlite'
+DB = 'data/archive/legacy/usage.sqlite'
 OUT = 'data/trae-map.json'
 WIN_MS = 180_000
 

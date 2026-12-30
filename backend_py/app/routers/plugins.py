@@ -240,7 +240,8 @@ async def api_hot_reload_status(request: Request):
         return err
     state = dict(plugin_runtime.HOT_RELOAD_STATE)
     try:
-        p = os.path.join(settings.data_dir, "hot-reload.json")
+        from .. import data_paths
+        p = str(data_paths.resolve("hot-reload.json"))
         if os.path.exists(p):
             state.update(json.loads(Path(p).read_text(encoding="utf-8")))
     except Exception:

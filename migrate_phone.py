@@ -8,8 +8,8 @@ import json
 import sqlite3
 from collections import defaultdict
 
-DB = 'data/usage.sqlite'
-MAP = 'data/phone-map.json'
+DB = 'data/archive/legacy/usage.sqlite'
+MAP = 'data/archive/reference/phone-map.json'
 
 m = json.load(open(MAP, encoding='utf-8'))
 PLATS = ('workbuddy', 'trae', 'minimax')

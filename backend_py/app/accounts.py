@@ -165,9 +165,10 @@ def accounts_for_platform(data: dict, platform: str) -> list[dict]:
 
 
 def _load_phone_map() -> dict:
-    """账号 → 手机号映射：data/phone-map.json（平台 key 小写，账号 ID/账号名 → 手机号）。"""
+    """账号 → 手机号映射：DATA_DIR/archive/reference/phone-map.json（旧路径 data/phone-map.json 兼容读）。"""
     try:
-        with open(os.path.join(settings.data_dir, "phone-map.json"), encoding="utf-8") as f:
+        from . import data_paths
+        with open(data_paths.resolve("phone-map.json"), encoding="utf-8") as f:
             doc = json.load(f)
         return doc if isinstance(doc, dict) else {}
     except Exception:

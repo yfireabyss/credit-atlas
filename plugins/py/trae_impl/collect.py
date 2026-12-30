@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from ._core import core
+from . import _data_paths
 from . import direct
 
 CST = timezone(timedelta(hours=8))
@@ -19,7 +20,7 @@ def _local_parts(ts: float) -> tuple[str, int]:
 def _display_name(raw: str, uid: str = "") -> str:
     settings = core("config").settings
     try:
-        m = json.load(open(os.path.join(settings.data_dir, "phone-map.json"), encoding="utf-8"))
+        m = json.load(open(_data_paths.resolve_read("phone-map.json"), encoding="utf-8"))
         for key in ("trae", "Trae"):
             mp = m.get(key) or {}
             if uid and mp.get(uid):

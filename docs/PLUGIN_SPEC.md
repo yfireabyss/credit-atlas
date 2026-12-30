@@ -308,7 +308,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 
 - 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
 - 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/*_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
-- 插件可用的核心内部接口只有这些模块（`core("模块名")`）：`platform_state`（`get_platform`/`save_platform`/`update_platform`/`get_settings`）、`accounts`（`find_account`/`find_account_by_any`/`account_identity_keys`/`accounts_for_platform`/`grant_account_keys`）、`device`（设备身份）、`gateway`（冷却/冻结）、`account_login`（会话）、`config`、`error_log`。**插件不得 import `app.api` / `routers/*`；不得反向 import 核心路由函数**；需要新的核心能力时先加到对应领域模块并在 `ARCHITECTURE.md` 第五节「模块间调用接口」登记，再通过 `core(name)` 调用。
+- 插件可用的核心内部接口只有这些模块（`core("模块名")`）：`platform_state`（`get_platform`/`save_platform`/`update_platform`/`get_settings`）、`accounts`（`find_account`/`find_account_by_any`/`account_identity_keys`/`accounts_for_platform`/`grant_account_keys`）、`device`（设备身份）、`gateway`（冷却/冻结）、`account_login`（会话）、`config`、`error_log`、`data_paths`（归档路径解析 `resolve`/`resolve_read`）。**插件不得 import `app.api` / `routers/*`；不得反向 import 核心路由函数**；需要新的核心能力时先加到对应领域模块并在 `ARCHITECTURE.md` 第五节「模块间调用接口」登记，再通过 `core(name)` 调用。
 - 供应商实现位于 `plugins/py/workbuddy.py` + `workbuddy_impl/`、`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`；核心 `backend_py/app` 不再包含平台协议代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
 
 
@@ -437,9 +437,10 @@ DATA_DIR/cache/                  # 容器 /app/data/cache，宿主 ./data/cache
 - **插件**：在 `on_load(ctx)` 里拿 `ctx.cache`，**只能写自己 `plugins/<id>/` 这一层**；不要自己拼 `DATA_DIR` 路径、不要在 `data/` 根目录建新文件。
 - **核心**：用 `cache_store.core_cache()`；不要散落写 `DATA_DIR/*.json` 作为缓存。
 - **「内存态」不进这个目录**：只活在本进程里的短期结构（如网关会话亲和 `_AFFINITY`、keepalive `_LAST_USED`、TOTP 待确认 `_TOTP_PENDING`）属于内存缓存，不落盘；需要跨重启保留的才落 `DATA_DIR/cache/`。
-- **既有散落文件的归属**（历史遗留，读方仍可读，新代码不新增）：
-  - `DATA_DIR/phone-map.json`（账号→手机号映射）→ 归属「采集/展示静态数据」，由脚本 `build_phone_map.py` 生成、`accounts._load_phone_map` 读；
-  - `DATA_DIR/efficiency.json` / `lot-baseline.json` / `lot-snapshot.json` / `session-map.json` → 离线分析脚本产物（`analyze_efficiency.py`、`build_session_map.py`），不参与运行时主链路；
-  - `DATA_DIR/tokens/`、`DATA_DIR/sessions/` → `fetch_hosts.sh` 每小时 SSH 抓取的各主机 token/会话统计快照（外部脚本写，核心只读/不读）。
+- **归档区 `DATA_DIR/archive/`**（历史遗留已归位，统一 `data_paths.resolve()` 读，旧根路径仍兼容回退）：
+  - `archive/analysis/`：`efficiency.json`（analyze_efficiency.py）、`lot-baseline.json` / `lot-snapshot.json`（MiniMax 额度包基线/快照）、`session-map.json`（build_session_map.py）
+  - `archive/hosts/tokens|sessions/<host>.json`：`fetch_hosts.sh` 每小时 SSH 抓取的主机快照
+  - `archive/legacy/`：`audit.log`（/api/platform/audit 读）、`hot-reload.json`（/api/hot-reload/status 读）、`usage.sqlite`（旧账单库，0 字节死文件）、`task-plugins/`（空目录）、`plugin-errors.log`（兜底）
+  - `archive/reference/phone-map.json`：账号→手机号映射（`accounts._load_phone_map`、插件 collect 读）
 - 管理接口：`GET /api/cache/status`（看各层文件数/字节）、`POST /api/cache/clear`（`{"pluginId":"..."}` 只清某插件，省略清全部）。
 - 新增落盘缓存必须落本目录对应子目录，并在 `ARCHITECTURE.md`「数据归属」表登记一行。
