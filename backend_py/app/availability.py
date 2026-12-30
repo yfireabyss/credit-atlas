@@ -165,6 +165,58 @@ def recoverable_rows(data: dict | None = None) -> list[dict]:
     return out
 
 
+def account_model_rows(data: dict | None, platform: str, account_id: str) -> list[dict]:
+    """某个账号下的「模型级」不可用记录（modelKey != "*"）。账号级记录不在此列。"""
+    out = []
+    pkey = _norm_plat(platform)
+    aid = str(account_id or "")
+    for key, rec in availability_map(data).items():
+        if not isinstance(rec, dict):
+            continue
+        if _norm_plat(rec.get("platform")) != pkey:
+            continue
+        if str(rec.get("accountId") or "") != aid:
+            continue
+        mk = str(rec.get("modelKey") or "")
+        if not mk or mk == "*":
+            continue
+        out.append({"key": key, "modelId": rec.get("modelId") or mk, "modelKey": mk,
+                    "reason": rec.get("reason") or "", "error": rec.get("error") or "",
+                    "recoverAtMs": int(rec.get("recoverAtMs") or 0)})
+    return out
+
+
+def clear_model(acc: dict, model_id: str) -> int:
+    """只清除该账号该模型的不可用记录（不动账号级记录）。"""
+    try:
+        key = make_key(acc, model_id)
+        removed = [0]
+
+        def mutate(d: dict) -> int:
+            box = d.get("accountAvailability")
+            if not isinstance(box, dict):
+                return 0
+            rec = box.get(key)
+            if isinstance(rec, dict):
+                box.pop(key, None)
+                removed[0] = 1
+            return removed[0]
+
+        update_platform(mutate)
+        return removed[0]
+    except Exception:
+        return 0
+
+
+def update_model(acc: dict, model_id: str, reason: str, error: str = "",
+                 recover_at_ms: int | None = None) -> None:
+    """模型级不可用记录的续期/改因（探测后仍不可用时用）。"""
+    try:
+        mark_unavailable(acc, model_id, reason, error, recover_at_ms, scope="model")
+    except Exception:
+        pass
+
+
 def clear_key(key: str) -> bool:
     removed = [False]
 

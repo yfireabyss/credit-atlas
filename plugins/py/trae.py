@@ -153,6 +153,7 @@ def on_load(ctx):
         "identity_keys": login_mod.identity_keys,
         "checkin": checkin_mod.checkin_trae,
         "probe": probe_mod.probe_trae,
+        "probe_model": probe_mod.probe_trae_model,
         "refresh": refresh_mod.refresh_trae,
         "fetch_rates": rates_mod.fetch_trae_rates,
         "collect_usage": collect_mod.collect_usage,

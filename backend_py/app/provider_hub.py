@@ -30,6 +30,20 @@ def all() -> dict[str, dict[str, Any]]:
     return dict(_HOOKS)
 
 
+def get_model_probe(platform: str):
+    """取供应商的「模型级只读探测」钩子：probe_model(acc, model_id) -> dict。
+
+    约定返回 {"ok": bool, "error": str, "reason": str}：
+    - ok=True  → 该账号在该模型上已恢复（核心清除模型级不可用记录）
+    - ok=False → 仍不可用（reason 用于归类：rate_limit/auth/balance/...）
+    钩子缺失时核心只做「到期清理」，不发任何请求。
+    """
+    hook = get(platform)
+    if not hook:
+        return None
+    fn = hook.get("probe_model")
+    return fn if callable(fn) else None
+
 def clear() -> None:
     _HOOKS.clear()
 

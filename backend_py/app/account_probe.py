@@ -2,6 +2,9 @@
 
 - 供应商插件平台：由插件注册的 probe 钩子探测（WorkBuddy/Trae/MiniMax/DeepSeek web端）
 - 其他：按账号 healthy 字段兜底
+- 并发规约：**按账号并发**（一个账号一个并发任务，账号之间并行）；
+  **同一个账号下面的不可用模型清单，任务内轮流（串行）探测**。
+  账号数量有多少，就并发多少。
 """
 from __future__ import annotations
 
@@ -12,7 +15,7 @@ import time
 import httpx
 
 from .config import settings
-from .platform_state import get_platform, save_platform
+from .platform_state import get_platform, save_platform, update_platform
 from . import provider_hub
 from . import error_log as _error_log
 from .rotation_state import _freeze_map
@@ -103,8 +106,122 @@ async def _model_probe_scheduler_loop():
             return
 
 
+def _account_key(acc: dict) -> str:
+    """账号唯一键：平台 + 账号 ID（同一手机号在不同供应商算不同账号）。"""
+    plat = str(acc.get("platform") or "").strip().lower()
+    aid = str(acc.get("id") or acc.get("accountId") or "")
+    return f"{plat}:{aid}"
+
+
+async def _probe_models_of_account(acc: dict, rows: list[dict]) -> dict:
+    """在**同一个账号任务内**，把该账号的不可用模型清单**逐个（串行）**探测。
+
+    - 只在供应商提供 probe_model 只读钩子时才发请求；没有钩子就只按到期清理。
+    - 探测成功 → 清除该账号该模型的不可用记录（availability.clear_model）。
+    - 探测失败 → 按探测给出的原因续期该记录。
+    """
+    from . import availability as _av
+    out = {"probed": 0, "recovered": 0, "failed": 0, "details": []}
+    if not rows:
+        return out
+    probe_fn = provider_hub.get_model_probe(str(acc.get("platform") or ""))
+    now_ms = int(time.time() * 1000)
+    for row in rows:
+        model_id = str(row.get("modelId") or row.get("modelKey") or "")
+        if not model_id:
+            continue
+        out["probed"] += 1
+        if not probe_fn:
+            # 无模型级只读探测能力：仅在记录已到期时清掉（到期恢复由 prune_expired 负责）
+            continue
+        try:
+            res = await probe_fn(acc, model_id)
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)[:160], "reason": "transient"}
+        ok = bool(isinstance(res, dict) and res.get("ok"))
+        if ok:
+            _av.clear_model(acc, model_id)
+            out["recovered"] += 1
+            out["details"].append({"modelId": model_id, "ok": True})
+            continue
+        reason = str((res or {}).get("reason") or "transient")
+        error = str((res or {}).get("error") or "")[:300]
+        recover = (res or {}).get("recoverAtMs")
+        try:
+            recover_ms = int(recover) if recover else (now_ms + 60 * 1000)
+        except Exception:
+            recover_ms = now_ms + 60 * 1000
+        _av.update_model(acc, model_id, reason, error, recover_ms)
+        out["failed"] += 1
+        out["details"].append({"modelId": model_id, "ok": False, "reason": reason, "error": error[:120]})
+    return out
+
+
+async def _probe_one_account(acc: dict, rows: list[dict]) -> dict:
+    """单个账号的完整探测任务：凭据探活 → 账号级清理 → 该账号不可用模型清单（串行）探测。"""
+    res = await probe_account(acc)
+    out = apply_probe(acc, res)
+    result = {"accountId": acc.get("id"), "account": acc.get("account"),
+              "platform": acc.get("platform"), "ok": bool(out.get("ok")),
+              "status": out.get("status"), "error": out.get("error") or "", "probeAt": out.get("probeAt"),
+              "models": {"probed": 0, "recovered": 0, "failed": 0}}
+    if not out.get("ok"):
+        result["models"]["skipped"] = "账号不可用，跳过模型级探测"
+        return result
+    try:
+        from . import availability as _av
+        _av.on_probe_ok(acc)
+    except Exception:
+        pass
+    try:
+        mres = await _probe_models_of_account(acc, rows)
+    except Exception as exc:
+        try:
+            _error_log.error("model_probe_account_failed", exc, component="model_probe", origin="core",
+                             accountId=acc.get("id"), platform=acc.get("platform"))
+        except Exception:
+            pass
+        mres = {"probed": 0, "recovered": 0, "failed": 0, "details": []}
+    result["models"] = mres
+    return result
+
+
+def _persist_account_states(states: list[dict]) -> None:
+    """把各账号的探测结果写回 platform.json 的账号行（一次读改写，避免并发覆盖）。"""
+    if not states:
+        return
+    by_id = {}
+    for st in states:
+        aid = str(st.get("accountId") or "")
+        if aid:
+            by_id[aid] = st
+
+    def mutate(d: dict) -> int:
+        n = 0
+        for row in d.get("accounts") or []:
+            aid = str(row.get("id") or row.get("accountId") or "")
+            st = by_id.get(aid)
+            if not st:
+                continue
+            ok = bool(st.get("ok"))
+            row.update({"healthy": ok, "status": "active" if ok else (st.get("status") or "error"),
+                        "lastProbeAt": st.get("probeAt") or row.get("lastProbeAt"),
+                        "lastProbeError": str(st.get("error") or "")[:300]})
+            n += 1
+        return n
+
+    try:
+        update_platform(mutate)
+    except Exception:
+        pass
+
+
 async def _run_model_probe_once() -> dict:
-    """单轮账号-模型巡检（HTTP 接口与后台调度共用）。"""
+    """单轮账号-模型巡检（HTTP 接口与后台调度共用）。
+
+    并发口径：按账号分组，**每个账号一个并发任务**（账号之间并行）；
+    同一账号内的不可用模型清单在任务内**串行**轮流探测。
+    """
     data = get_platform()
     if (data.get("settings") or {}).get("modelProbeEnabled") is False:
         return {"ok": True, "skipped": True, "reason": "modelProbeEnabled=false",
@@ -114,37 +231,106 @@ async def _run_model_probe_once() -> dict:
     accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False and a.get("enabled") is not False]
     fm = _freeze_map(data)
     frozen = recovered = unavailable = 0
-    details = []
+
+    # 按账号分组（同一账号行去重；不同供应商的同一手机号算不同账号）
+    groups: dict[str, dict] = {}
     for acc in accounts:
-        res = await probe_account(acc)
-        out = apply_probe(acc, res)
-        try:
-            from . import availability as _av
-            if out.get("ok"):
-                _av.on_probe_ok(acc)
-        except Exception:
-            pass
-        if not out.get("ok"):
-            unavailable += 1
-            details.append({"accountId": acc.get("id"), "account": acc.get("account"),
-                            "platform": acc.get("platform"), "ok": False, "error": out.get("error") or "不可用"})
+        key = _account_key(acc)
+        g = groups.setdefault(key, {"acc": acc, "rows": []})
+        g["rows"].append(acc)
+    try:
+        from . import availability as _av
+        avail_rows = _av.availability_map(data)
+    except Exception:
+        avail_rows = {}
+
+    # 每个账号的不可用模型清单（账号级记录 modelKey="*" 不算模型级）
+    from . import availability as _av
+    model_rows_by_acc: dict[str, list[dict]] = {}
+    for key, rec in (avail_rows or {}).items():
+        if not isinstance(rec, dict):
             continue
-        for key in list(fm.keys()):
-            rec = fm.get(key)
-            if isinstance(rec, dict) and str(rec.get("accountId")) == str(acc.get("id")) and float(rec.get("frozenUntil") or 0) <= now_ms:
-                del fm[key]
-                recovered += 1
-        details.append({"accountId": acc.get("id"), "account": acc.get("account"),
-                        "platform": acc.get("platform"), "ok": True})
-    data["accountModelFreeze"] = fm
+        mk = str(rec.get("modelKey") or "")
+        if not mk or mk == "*":
+            continue
+        akey = f"{str(rec.get('platform') or '').strip().lower()}:{rec.get('accountId') or ''}"
+        model_rows_by_acc.setdefault(akey, []).append(
+            {"key": key, "modelId": rec.get("modelId") or mk, "modelKey": mk,
+             "reason": rec.get("reason") or "", "recoverAtMs": int(rec.get("recoverAtMs") or 0)})
+
+    async def _task(key: str, g: dict):
+        acc = g["acc"]
+        rows = model_rows_by_acc.get(key) or []
+        try:
+            return await _probe_one_account(acc, rows)
+        except Exception as exc:
+            try:
+                _error_log.error("model_probe_account_failed", exc, component="model_probe", origin="core",
+                                 accountId=acc.get("id"), platform=acc.get("platform"))
+            except Exception:
+                pass
+            return {"accountId": acc.get("id"), "account": acc.get("account"),
+                    "platform": acc.get("platform"), "ok": False, "status": "error",
+                    "error": str(exc)[:160], "models": {"probed": 0, "recovered": 0, "failed": 0}}
+
+    # 账号之间并行：账号数有多少就并发多少
+    results = await asyncio.gather(*[_task(k, g) for k, g in groups.items()])
+
+    details = []
+    states = []
+    model_recovered = model_probed = model_failed = 0
+    for st in results:
+        states.append(st)
+        if not st.get("ok"):
+            unavailable += 1
+        m = st.get("models") or {}
+        model_probed += int(m.get("probed") or 0)
+        model_recovered += int(m.get("recovered") or 0)
+        model_failed += int(m.get("failed") or 0)
+        details.append({"accountId": st.get("accountId"), "account": st.get("account"),
+                        "platform": st.get("platform"), "ok": bool(st.get("ok")),
+                        "error": st.get("error") or "",
+                        "models": {"probed": m.get("probed", 0), "recovered": m.get("recovered", 0),
+                                   "failed": m.get("failed", 0)}})
+
+    # 账号状态统一落盘（一次读改写）
+    _persist_account_states(states)
+
+    # 到期冻结清理（账号级）
+    def _mutate(d: dict) -> int:
+        box = d.get("accountModelFreeze")
+        if not isinstance(box, dict):
+            return 0
+        n = 0
+        for k in list(box.keys()):
+            rec = box.get(k)
+            if isinstance(rec, dict) and float(rec.get("frozenUntil") or 0) <= now_ms:
+                del box[k]
+                n += 1
+        return n
+
+    try:
+        frozen = update_platform(_mutate) or 0
+    except Exception:
+        frozen = 0
     try:
         from . import availability as _av
         _av.prune_expired()
     except Exception:
         pass
     last = {"lastRunAt": _now_iso(), "durationMs": int((time.time() - started) * 1000),
-            "accounts": len(accounts), "frozen": frozen, "recovered": recovered, "unavailableAccounts": unavailable}
-    data["modelProbe"] = last
-    save_platform(data)
-    return {"ok": True, "checked": len(accounts), "frozen": frozen, "recovered": recovered,
-            "unavailableAccounts": unavailable, "lastRunAt": last["lastRunAt"], "details": details}
+            "accounts": len(groups), "frozen": frozen, "recovered": model_recovered,
+            "unavailableAccounts": unavailable, "modelsProbed": model_probed,
+            "modelsFailed": model_failed}
+
+    def _save_last(d: dict) -> bool:
+        d["modelProbe"] = last
+        return True
+
+    try:
+        update_platform(_save_last)
+    except Exception:
+        pass
+    return {"ok": True, "checked": len(groups), "frozen": frozen, "recovered": model_recovered,
+            "unavailableAccounts": unavailable, "lastRunAt": last["lastRunAt"],
+            "modelsProbed": model_probed, "modelsFailed": model_failed, "details": details}

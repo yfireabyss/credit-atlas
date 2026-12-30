@@ -919,8 +919,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                             pass
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
-                    _note_rotation(acc, False, str(e))
                     if not _is_endpoint_reject(str(e)):
+                        _note_rotation(acc, False, str(e))
                         _note_unavailable(acc, model_id, str(e), entry)
                     if got_slot:
                         try: slot.release()
@@ -1096,8 +1096,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         hook["on_rate_limit"](acc, entry, model_id, msg)
                 except Exception:
                     pass
-            _note_rotation(acc, False, msg)
             if not _is_endpoint_reject(msg):
+                _note_rotation(acc, False, msg)
                 _note_unavailable(acc, model_id, msg, entry)
             if got_slot:
                 try: slot.release()

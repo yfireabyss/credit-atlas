@@ -4,6 +4,7 @@ import httpx
 
 from ._core import core
 from . import direct
+from . import busy as _busy
 
 
 def _wb_base(domain: str) -> str:
@@ -48,3 +49,35 @@ async def probe_workbuddy(acc: dict) -> dict:
         suffix = f" · {str(j.get('msg'))[:80]}" if j.get("msg") else ""
         return {"ok": False, "status": "error", "error": f"平台返回 code={j.get('code')}{suffix}"}
     return {"ok": True, "status": "active", "error": ""}
+
+
+async def probe_workbuddy_model(acc: dict, model_id: str) -> dict:
+    """模型级只读探测：用 /v2/chat/busy 负载接口看该模型当前是否可用（不消耗积分）。
+
+    busy_level ∈ idle/normal/busy/congested/unavailable/unknown：
+    - idle/normal    → 可用
+    - busy/congested → 仍限流（模型级），继续等
+    - unavailable    → 该模型被下架/无权限（模型级不可用）
+    - unknown        → 接口无结论，按限流处理（保守，不误放行）
+    国际版网关不提供该端点（404）→ 返回 ok=True（无法判定时不阻塞，由真实请求判定）。
+    """
+    settings = core("config").settings
+    found = direct.read_vault_document(settings.cred_dir, str(acc.get("accountId") or ""))
+    doc = (found or {}).get("doc") or {}
+    if not doc:
+        return {"ok": False, "reason": "auth", "error": "缺少 WorkBuddy 凭据"}
+    try:
+        res = await _busy.busy_levels(doc, [str(model_id)])
+    except Exception as exc:
+        return {"ok": False, "reason": "transient", "error": f"负载探测失败：{str(exc)[:120]}"}
+    if not res.get("ok"):
+        err = str(res.get("error") or "")
+        if res.get("status") == 404 or "404" in err:
+            return {"ok": True, "reason": "", "error": ""}
+        return {"ok": False, "reason": "transient", "error": err[:160]}
+    level = str((res.get("levels") or {}).get(str(model_id)) or "unknown")
+    if level in ("idle", "normal"):
+        return {"ok": True, "reason": "", "error": ""}
+    if level == "unavailable":
+        return {"ok": False, "reason": "auth", "error": "该模型在当前账号不可用"}
+    return {"ok": False, "reason": "rate_limit", "error": f"模型负载 {level}"}
