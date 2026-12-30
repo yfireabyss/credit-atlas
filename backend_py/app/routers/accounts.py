@@ -410,7 +410,9 @@ async def api_platform_account_refresh(account_id: str, request: Request):
     hook = provider_hub.get(str(acc.get("platform") or ""))
     if not hook or not callable(hook.get("refresh")):
         return _err(f"{acc.get('platform') or ''} 暂不支持续期（插件未提供 refresh 钩子）", 400)
-    result = await refresh_due_accounts(force=True)
+    only = {str(acc.get("id") or ""), str(acc.get("accountId") or ""), str(acc.get("account") or "")}
+    only.discard("")
+    result = await refresh_due_accounts(force=True, only_accounts=only)
     rows = []
     for pid, detail in (result.get("details") or {}).items():
         rows.extend(detail.get("results") or [])
