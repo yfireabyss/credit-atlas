@@ -918,26 +918,31 @@ def on_load(ctx):
         用插件配置的 apiKey（按量付费 Key）走官方 ``/anthropic/v1/messages/count_tokens``；
         失败时返回空 dict，让核心回退本地估算。
         """
-        token = str(cfg.get("apiKey") or "").strip()
-        if not token:
-            return {}
         payload = to_anthropic_payload(body or {}, cfg)
         payload.pop("stream", None)
         payload.pop("thinking", None)
-        try:
-            status_code, data = await _call_count_tokens(cfg, token, payload)
-        except Exception as exc:
+        # 候选令牌：配置里的 apiKey 优先，失败则轮到凭据池的 OAuth 账号（两个端点鉴权不同，
+        # 按量付费 Key 可能被 Token Plan 限额挡住，OAuth 令牌仍可用）。
+        tokens = []
+        if str(cfg.get("apiKey") or "").strip():
+            tokens.append(str(cfg["apiKey"]).strip())
+        for row in mm_pool.accounts():
+            tok = str((row.get("credential") or {}).get("accessToken") or "")
+            if tok and tok not in tokens:
+                tokens.append(tok)
+        for token in tokens:
             try:
-                _core("error_log").error("minimax_count_tokens_failed", exc, component="minimax",
-                                         plugin_id="minimax", origin="plugin")
-            except Exception:
-                pass
-            return {}
-        if status_code != 200 or not isinstance(data, dict):
-            return {}
-        if data.get("input_tokens") is None:
-            return {}
-        return {"input_tokens": int(data.get("input_tokens") or 0)}
+                status_code, data = await _call_count_tokens(cfg, token, payload)
+            except Exception as exc:
+                try:
+                    _core("error_log").error("minimax_count_tokens_failed", exc, component="minimax",
+                                             plugin_id="minimax", origin="plugin")
+                except Exception:
+                    pass
+                continue
+            if status_code == 200 and isinstance(data, dict) and data.get("input_tokens") is not None:
+                return {"input_tokens": int(data.get("input_tokens") or 0)}
+        return {}
 
     # 向核心注册供应商能力：转发 attempt / 探测 / 续期 / 凭据落盘 / 授权登录
     hooks = {
