@@ -377,10 +377,56 @@ async def _extract_credentials(ctx, page, phone: str) -> dict[str, Any]:
     return acc
 
 
+_BROWSER_LOCK_FD = None
+
+
+def _acquire_browser_lock():
+    """全局并发上限=1：同一时间只允许一个无头 Chromium（跨 worker，文件锁）。"""
+    global _BROWSER_LOCK_FD
+    try:
+        import fcntl
+        base = os.path.join(core("config").settings.data_dir, ".deepseek-web-login.lock")
+        os.makedirs(os.path.dirname(base), exist_ok=True)
+        fd = os.open(base, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        _BROWSER_LOCK_FD = fd
+        return fd
+    except Exception:
+        return None
+
+
+def _release_browser_lock(fd) -> None:
+    global _BROWSER_LOCK_FD
+    try:
+        import fcntl
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+    except Exception:
+        pass
+    if _BROWSER_LOCK_FD == fd:
+        _BROWSER_LOCK_FD = None
+
+
 async def _browser_login(phone: str, password: str, code: str, task: dict) -> dict[str, Any]:
-    """在无头 chromium 里跑完 DeepSeek 登录，返回凭据。"""
+    """在无头 chromium 里跑完 DeepSeek 登录，返回凭据。同一时间仅允许 1 个浏览器实例。"""
     from playwright.async_api import async_playwright
+    lock_fd = _acquire_browser_lock()
+    if lock_fd is None:
+        raise RuntimeError("已有另一个无头浏览器登录正在进行，请等它结束后再试（同一时间只允许 1 个）")
     task["pendingMessage"] = "正在启动无头浏览器…"
+    try:
+        return await _browser_login_inner(phone, password, code, task)
+    finally:
+        _release_browser_lock(lock_fd)
+
+
+async def _browser_login_inner(phone: str, password: str, code: str, task: dict) -> dict[str, Any]:
+    from playwright.async_api import async_playwright
     async with async_playwright() as p:
         ctx = await p.chromium.launch_persistent_context(
             _profile_dir(phone),

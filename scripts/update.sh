@@ -197,6 +197,9 @@ APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%
     $DC up -d --build || true
     die "更新失败，已回滚到 $CURRENT"
   }
+  # 重建后强制重启一次：部分部署把 frontend 目录 bind mount 进容器，整目录替换后 inode 变了，
+  # 不重启会出现 18080「页面加载失败 [Errno 2]」。restart 幂等、开销很小。
+  $DC restart >/dev/null 2>&1 || true
 
 say "等待新版本就绪…"
 OK=0
