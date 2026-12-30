@@ -25,6 +25,8 @@ CURRENT="$(head -1 VERSION 2>/dev/null | tr -d '[:space:]' || echo 0.0.0)"
 TARGET=""
 MODE="update"
 SOURCE_DIR=""
+SRC=""
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3100/health}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -111,11 +113,23 @@ except Exception: pass' 2>/dev/null || true)"
   else
     say "Release 未附资产，改用源码包 v$TARGET"
     curl -fsSL -m 120 -o "$WORK/src.tar.gz" "$API/tarball/v$TARGET"
-    mkdir -p "$WORK/src" && tar xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1
+    mkdir -p "$WORK/src"
+    if tar tzf "$WORK/src.tar.gz" 2>/dev/null | grep -qx 'VERSION'; then
+      tar xzf "$WORK/src.tar.gz" -C "$WORK/src"
+    else
+      tar xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1
+    fi
     SRC="$WORK/src"
   fi
   if [ -z "$SRC" ]; then
-    mkdir -p "$WORK/src" && tar xzf "$WORK/$PKG" -C "$WORK/src" --strip-components=1
+    mkdir -p "$WORK/src"
+    # 发布资产可能是平铺 tar（顶层直接是 VERSION/backend_py）或带一个顶层目录（GitHub tarball）。
+    top="$(tar tzf "$WORK/$PKG" 2>/dev/null | head -1 | cut -d/ -f1)"
+    if [ "$top" = "VERSION" ] || tar tzf "$WORK/$PKG" 2>/dev/null | grep -qx 'VERSION'; then
+      tar xzf "$WORK/$PKG" -C "$WORK/src"
+    else
+      tar xzf "$WORK/$PKG" -C "$WORK/src" --strip-components=1
+    fi
     SRC="$WORK/src"
   fi
 fi
@@ -166,8 +180,8 @@ COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   $DC up -d --build || {
     say "构建失败，回滚到 $CURRENT"
-    for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; [ -d "$BACKUP/$d" ] && cp -a "$BACKUP/$d" "$ROOT/$d"; done
-    for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do [ -f "$BACKUP/$f" ] && cp -a "$BACKUP/$f" "$ROOT/$f"; done
+    for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
+    for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
     $DC up -d --build || true
     die "更新失败，已回滚到 $CURRENT"
   }
@@ -175,7 +189,7 @@ APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%
 say "等待新版本就绪…"
 OK=0
 for i in $(seq 1 60); do
-  body="$(curl -fsS -m 3 http://127.0.0.1:3100/health 2>/dev/null || true)"
+  body="$(curl -fsS -m 3 "$HEALTH_URL" 2>/dev/null || true)"
   if [ -n "$body" ]; then
     ver="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
     if [ "$ver" = "$TARGET" ]; then OK=1; break; fi
@@ -184,8 +198,8 @@ for i in $(seq 1 60); do
 done
 if [ "$OK" != "1" ]; then
   say "新版本未就绪，回滚到 $CURRENT"
-  for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; [ -d "$BACKUP/$d" ] && cp -a "$BACKUP/$d" "$ROOT/$d"; done
-  for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do [ -f "$BACKUP/$f" ] && cp -a "$BACKUP/$f" "$ROOT/$f"; done
+  for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
+  for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
   APP_VERSION="$CURRENT" $DC up -d --build || true
   die "健康检查未通过，已回滚到 $CURRENT"
 fi

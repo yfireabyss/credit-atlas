@@ -126,8 +126,8 @@
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_wb_tokens.py": "8a164703d9b3036d99703e73188d337531b66ffd97445af35bc7117394ad1776",
-  "scripts/update.sh": "122a266b32acfc374c45370ce86cf1150c5532cbac4a95375955e61f1a0856dc"
+  "scripts/update.sh": "ffce29ea48966bd68ac603997d4bf5a7bf2a7b4ea1f22959c31904ae2cd5f1b8"
  },
- "generatedAt": "2026-12-30T04:28:50Z",
+ "generatedAt": "2026-12-30T04:44:39Z",
  "version": "0.2.1"
 }
