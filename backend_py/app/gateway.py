@@ -119,6 +119,16 @@ def _is_rate_limit_body(msg: str) -> bool:
     return "access_rejected" in text.lower()
 
 
+def _is_muted_body(msg: str) -> bool:
+    """平台禁言（DeepSeek web 的 biz_code 5 / user is muted / is_muted）——不是限流也不是凭据失效。
+
+    禁言是账号级处罚，解除前这个账号哪个模型都调不了；文案里带解除时间（mute_until）。
+    """
+    text = str(msg or "")
+    low = text.lower()
+    return "user is muted" in low or "\"is_muted\":1" in text.replace(" ", "") or "平台禁言" in text
+
+
 def _cooldown_for(msg: str, default_429: float, default_other: float) -> float:
     if "429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg):
         parsed = _parse_reset_ms(msg)
@@ -297,6 +307,19 @@ def _public_upstream_error(last_err: str, entry: dict | None = None) -> tuple[in
         return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
     if _is_balance_error(msg):
         return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
+    if _is_muted_body(msg):
+        # 禁言可能是几天后解封，展示到分钟不够：带完整日期（UTC+8）
+        until_ms = _parse_reset_simple(msg)
+        when = ""
+        if until_ms:
+            try:
+                import datetime
+                when = datetime.datetime.fromtimestamp(
+                    until_ms / 1000, datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                when = ""
+        return 429, ("该账号已被平台禁言，将于 " + when + " 解除，请更换账号或稍后重试" if when
+                     else "该账号已被平台禁言，请更换账号"), "account_muted"
     if "429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg):
         if _entry_is_free(entry):
             when = _reset_time_cst(msg)
@@ -693,6 +716,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
                     if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)):
                         _mark_account_invalid(acc, "auth", str(e))
+                    elif _is_muted_body(str(e)):
+                        try:
+                            _freeze_account_model(acc, model_id, "muted", str(e), _parse_reset_simple(str(e)))
+                        except Exception:
+                            pass
                     elif _upstream_gate_code(str(e)) is None and (
                             _is_rate_limit_body(str(e)) or "429" in str(e) or "频率" in str(e) or "限流" in str(e)):
                         try:
@@ -828,9 +856,16 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
             # 模型级门禁（套餐不含该模型 / 该路由不支持该模型名）不是账号故障：
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
+            if _is_muted_body(msg):
+                try:
+                    _freeze_account_model(acc, model_id, "muted", msg, _parse_reset_simple(msg))
+                except Exception:
+                    pass
             if _upstream_gate_code(msg) is None:
                 if _is_auth_error(msg):
                     _mark_account_invalid(acc, "auth", msg)
+                elif _is_muted_body(msg):
+                    pass
                 elif not ("429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg)):
                     # 限流（429）是「账号-模型」级：只冻结该账号该模型（见下方 _freeze_account_model），
                     # 不再把整个账号冷却 6 小时（否则整池账号会被一次免费模型限流全部拖进冷却，

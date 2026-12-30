@@ -411,3 +411,14 @@ def test_stream_usage_cached_tokens_persist(monkeypatch):
     args, kwargs = captured[-1]
     assert kwargs.get("cache_read") == 90 and kwargs.get("cache_write") == 10
     assert args[5] == 100 and args[6] == 5
+
+
+def test_muted_body_maps_to_account_muted():
+    """平台禁言（user is muted）要区别于 429 限流：对外 429 + account_muted，并冻结该账号-模型。"""
+    from app import gateway
+    msg = ('[请求deepseek失败]: 账号已被平台禁言（user is muted），解除时间 2027-01-06 06:48:02 UTC+8 '
+           '{"code":0,"data":{"biz_code":5,"biz_msg":"user is muted","biz_data":{"is_muted":1}}}')
+    assert gateway._is_muted_body(msg) is True
+    st, text, code = gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0}})
+    assert st == 429 and code == "account_muted"
+    assert "禁言" in text and "2027-01-06" in text
