@@ -49,6 +49,10 @@ services:
       MM_AUTH: /app/data/credentials/.minimaxcode-auth.json
       WB_VAULT: /app/data/credentials/workbuddy-vault/cn
       CRED_DIR: /app/data/credentials
+      # WorkBuddy 令牌加密库（独立表 wb_tokens，密钥仅容器内）
+      WB_TOKEN_STORE: ${WB_TOKEN_STORE:-0}
+      WB_TOKEN_KEY: ${WB_TOKEN_KEY:-}
+      WB_INTERNAL_TOKEN: ${WB_INTERNAL_TOKEN:-}
       # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
       TOKEN_DIR: /app/data/tokens
       # 音频上游（TTS/ASR）：comfyfleet serv 队列。无此地址时 /v1/audio/* 返回 503 audio_not_configured
