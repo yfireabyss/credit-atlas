@@ -361,3 +361,16 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 注：`_log_error` 辅助函数自身的 `except Exception: pass` 为"日志写入失败绝不抛出"的兜底（PLUGIN_SPEC 第 10 节允许）；`minimax_impl/pool.py` 写入失败时 `os.unlink(tmp)` 的兜底同样属于清理路径且原样 re-raise。其余解析分支均为带语义返回值的 `except ...: return 默认值`，不属静默 pass。
 
 验证：246 passed，`guard.sh PASS`；t430 已同步 `minimax.py` / `minimax_impl/media.py` 并热重载 `loaded=11 failed=0`，`/api/plugins/minimax|workbuddy|trae|deepseek-web` 全部 200。
+
+## 十八、MiniMax 账号筛选改走 accounts 模块（2026-12-30）
+
+对照 ARCHITECTURE 第五节「`accounts.py` 是账号身份与查找的唯一实现，其它模块不得再内联『遍历 accounts 找 id』」与 PLUGIN_SPEC 第 8.3 节（`core("accounts")` 白名单）：
+
+| 位置 | 原写法 | 整改 |
+|---|---|---|
+| `minimax_impl/login.py` 4 处 `_mut`（persist_account / save_credential / backfill_labels / sync_accounts） | 内联 `for a in accounts: a.get("platform") == "MiniMax"` 三次筛选 / 四次遍历 | 新增 `_mm_accounts(data)` → `core("accounts").accounts_for_platform(data, "MiniMax")`（核心不可用时回退等价内联，仅保底） |
+| `sync_accounts` 的 `kept = [a for a in accounts if not MiniMax]` | 内联反向筛选 | 用 `id()` 集合剔除 `_mm_accounts(data)` 给出的行，同一对象引用，不误删其它平台行 |
+
+行为不变：`persist_account` 仍按 accountId → 行 id → 同名依次找旧行并原地 update；`save_credential` 按 `id/accountId` 找；`backfill_labels` 按 `accountId` 改 `account` 与哈希 id；`sync_accounts` 仍按 accountId/label 继承 `_KEEP_FIELDS`。
+
+验证：247 passed，`guard.sh PASS`（路由 132 条）；`test_plugin_conformance.py` 3/3 通过（core 白名单仍只 `config` / `error_log` / `platform_state` + 新增 `accounts`）。
