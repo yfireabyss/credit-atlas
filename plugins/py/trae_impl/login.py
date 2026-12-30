@@ -18,17 +18,19 @@ TRAE_OS_VERSION = "Ubuntu 26.04.1 LTS"
 
 
 def _callback_url() -> str:
-    """授权完成后的回调地址：走后台公开地址（PUBLIC_BASE_URL），任何设备的浏览器都能跳回
-    本服务自动完成登录。未配置 PUBLIC_BASE_URL 时退回旧的本机回调（只能同机使用）。
+    """授权完成后的回调地址，必须原样使用 Trae 官方白名单值。
 
-    ⚠️ 旧值 http://127.0.0.1:1/authorize 在别的电脑/手机上是那台设备自己的 127.0.0.1，
-    Chrome 报 ERR_UNSAFE_PORT，后台永远收不到授权码；这是「后台直接登录」失败的根因。
+    ⚠️ Trae 授权页（www.trae.cn/authorization）对 auth_callback_url 做整串精确校验：
+    只有 http://127.0.0.1:1/authorize 能加载出「登录并打开 TRAE」的正常授权界面；
+    改成后台公开地址（PUBLIC_BASE_URL + /api/platform/trae/callback），
+    或任何改端口/改路径/删参数的变体，页面都直接显示「登录失败 / 网络错误，请刷新页面重试。」
+    （2026-12-30 实测整串白名单）。
+
+    授权完成后浏览器会跳到 http://127.0.0.1:1/authorize?isRedirect=true&...authCodeInfo=...；
+    该地址在用户设备上打不开（正常现象），但地址栏里已经带着完整授权码，复制整条链接
+    粘贴回控制台提交即可完成登录。不要改成别的回调地址。
     """
-    try:
-        base = str(core("config").settings.public_base_url or "").rstrip("/")
-    except Exception:
-        base = ""
-    return f"{base}/api/platform/trae/callback" if base else TRAE_CALLBACK_URL
+    return TRAE_CALLBACK_URL
 
 
 def _gen_device_key() -> tuple[str, str]:
@@ -120,8 +122,9 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     return {
         "ok": True, "loginId": login_id, "platform": "Trae", "authUrl": auth_url,
         "expiresInSec": al.LOGIN_TTL_MS // 1000, "authMode": "code",
-        "instruction": ("打开授权链接并登录 Trae 账号。授权成功后浏览器会自动跳回后台完成登录（页面显示「授权成功，可关闭」）；"
-                        "若页面提示无法访问，请把整条回调链接复制粘贴到下方输入框，再点击「我已完成授权」。"),
+        "instruction": ("打开授权链接并登录 Trae 账号，点击「登录并打开 TRAE」。授权完成后浏览器会跳到打不开的 "
+                        "http://127.0.0.1:1/authorize 地址（页面无法访问属正常现象）；请把地址栏里整条链接"
+                        "（含 authCodeInfo）复制粘贴到下方输入框，再点击「我已完成授权」。"),
     }
 
 
@@ -292,7 +295,7 @@ def submit_code(session: dict[str, Any], code: str) -> dict[str, Any]:
 async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
     al = core("account_login")
     if not session.get("authCode"):
-        return {"done": False, "pendingMessage": "请先在浏览器完成授权，并把页面显示的授权码粘贴到输入框，再点「我已完成授权」。"}
+        return {"done": False, "pendingMessage": "请先在浏览器完成授权（点「登录并打开 TRAE」），把跳转后地址栏里含授权码的整条链接复制粘贴到输入框，再点「我已完成授权」。"}
     # 与客户端 exchangeTokenByAuthCode 的真实请求体一致（无 ClientSecret；DeviceInfo 带 DevicePublicKey）
     body = {
         "ClientID": TRAE_CLIENT_ID, "AuthCode": session["authCode"],

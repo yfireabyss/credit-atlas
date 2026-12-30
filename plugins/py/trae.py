@@ -189,6 +189,6 @@ plugin = {
                      "checkin", "refresh", "login", "relay"],
     "ui": {"region": False, "authCode": True,
            "authCodeLabel": "Trae 授权码（授权码，或授权完成后的整条回调链接）：", "manualToken": True,
-           "loginHint": "Trae 授权完成后浏览器会自动跳回后台（显示「授权成功，可关闭本页面」），后台自动完成换令牌；若页面打不开，把地址栏整条回调链接复制粘贴到下方即可（10 分钟内有效）。"},
+           "loginHint": "在授权页登录后点「登录并打开 TRAE」，浏览器会跳到打不开的 http://127.0.0.1:1/authorize 地址（正常现象）；把地址栏里整条链接复制粘贴到下方输入框，再点「我已完成授权」，后台自动换取令牌（10 分钟内有效）。"},
     "on_load": on_load,
 }

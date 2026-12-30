@@ -38,7 +38,7 @@ def test_trae_start_url_has_trae_params():
     assert q["auth_from"] == ["trae"]
     assert q["auth_type"] == ["code"]
     assert q["auth_callback_url"] == [trae_login._callback_url()]
-    assert q["auth_callback_url"][0].endswith("/api/platform/trae/callback")
+    assert q["auth_callback_url"] == ["http://127.0.0.1:1/authorize"]
     assert q["code_challenge_method"] == ["S256"]
     assert q["loginScope"] == ["toc"]
     assert q["client_id"] == ["ono9krqynydwx5"]
