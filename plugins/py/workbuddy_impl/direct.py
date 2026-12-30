@@ -398,7 +398,44 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         if best is None or score > best_score:
             best = {"doc": doc, "file": os.path.join(directory, name)}
             best_score = score
+    if best is not None:
+        _hydrate_tokens(best["doc"])
     return best
+
+
+def _hydrate_tokens(doc: dict) -> dict:
+    """把加密库里的令牌解出来补进文档 auth（文件只留元数据）；失败时保持文件原值。"""
+    try:
+        from . import token_store
+        uid = str((doc.get("account") or {}).get("uid") or doc.get("accountId") or "")
+        auth = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
+        doc["auth"] = token_store.hydrate(uid, dict(auth))
+    except Exception as exc:
+        _log_error("workbuddy_hydrate_tokens_failed", exc)
+    return doc
+
+
+def list_vault_documents(cred_dir: str) -> list[dict]:
+    """列出 vault 全部文档并水合令牌（给 rates/collect 这类需要遍历的调用方）。"""
+    directory = os.path.join(cred_dir, "workbuddy-vault/cn")
+    out: list[dict] = []
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(".json")]
+    except OSError:
+        return out
+    for name in sorted(names):
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8") as f:
+                doc = json.load(f)
+        except Exception as exc:
+            _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
+            continue
+        if not isinstance(doc, dict):
+            continue
+        doc["_file"] = name
+        _hydrate_tokens(doc)
+        out.append(doc)
+    return out
 
 
 def _region(domain: str) -> str:

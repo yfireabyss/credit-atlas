@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PLUGINS = ROOT / "plugins" / "py"
 
-ALLOWED_CORE = {"platform_state", "accounts", "device", "gateway", "account_login", "config", "error_log", "data_paths"}
+ALLOWED_CORE = {"platform_state", "accounts", "device", "gateway", "account_login", "config", "error_log", "data_paths", "wb_token_store"}
 
 
 def _py_files():

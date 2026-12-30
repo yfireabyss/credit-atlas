@@ -55,22 +55,12 @@ def parse_workbuddy_reasoning(value):
 
 
 def _list_workbuddy_docs():
-    import os, json
+    from . import direct as _direct
     settings = core("config").settings
-    d = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
     out = []
-    try:
-        names = [n for n in os.listdir(d) if n.endswith(".json")]
-    except OSError:
-        return out
-    for name in names:
-        try:
-            doc = json.load(open(os.path.join(d, name), encoding="utf-8"))
-            if (doc.get("auth") or {}).get("accessToken") and (doc.get("account") or {}).get("uid"):
-                out.append(doc)
-        except Exception as exc:
-            _log_error("workbuddy_rates_doc_read_failed", exc, file=name)
-            continue
+    for doc in _direct.list_vault_documents(getattr(settings, "cred_dir", "") or ""):
+        if (doc.get("auth") or {}).get("accessToken") and (doc.get("account") or {}).get("uid"):
+            out.append(doc)
     return out
 
 

@@ -24,5 +24,8 @@ class Settings:
     days: int = int(os.getenv("DAYS", "30"))
     hot_reload_interval_ms: int = int(os.getenv("HOT_RELOAD_INTERVAL_MS", "60000"))
     default_web_timeout_ms: int = int(os.getenv("WEB_UPSTREAM_TIMEOUT_MS", "45000"))
+    # WorkBuddy 令牌加密存储：WB_TOKEN_STORE=1 时才把令牌放 MySQL（密钥不落库）
+    wb_token_store_enabled: bool = os.getenv("WB_TOKEN_STORE", "0") == "1"
+    wb_token_key: str = os.getenv("WB_TOKEN_KEY", "")
 
 settings = Settings()

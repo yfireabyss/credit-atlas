@@ -134,9 +134,22 @@ def persist_account(acc: dict) -> dict:
             fname = base
     vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
     os.makedirs(vdir, exist_ok=True)
+    access_tok = str(acc.get("accessToken") or "")
+    refresh_tok = str(acc.get("refreshToken") or "")
+    domain = acc.get("domain") or "www.codebuddy.cn"
+    # 令牌优先落加密库（密文）；启用后 vault 文件只留元数据，不留明文
+    stored = False
+    try:
+        from . import token_store as _ts
+        if _ts.enabled() and uid:
+            stored = _ts.put(uid, access_tok, refresh_tok, expires_at_ms=exp_ms,
+                             refreshed_at_ms=now, domain=str(domain), nickname=nickname)
+    except Exception as exc:
+        _log_error("workbuddy_login_store_write_failed", exc, uid=uid)
     doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
-           "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                    "expiresAt": exp_sec, "domain": acc.get("domain") or "www.codebuddy.cn"},
+           "auth": {"accessToken": "" if stored else access_tok,
+                    "refreshToken": "" if stored else refresh_tok,
+                    "expiresAt": exp_sec, "domain": domain},
            "account": {"uid": uid, "nickname": nickname}}
     with open(os.path.join(vdir, fname), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)

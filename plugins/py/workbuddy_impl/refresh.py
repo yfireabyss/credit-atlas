@@ -31,6 +31,22 @@ def _vault_dir(cred_dir: str) -> str:
     return os.path.join(cred_dir, "workbuddy-vault", "cn")
 
 
+def _strip_tokens_for_file(doc: dict) -> dict:
+    """写入 vault 文件前的净化：启用加密库时，文件里不留任何令牌明文。"""
+    try:
+        from . import token_store as _ts
+        if not _ts.enabled():
+            return doc
+    except Exception:
+        return doc
+    au = doc.get("auth")
+    if isinstance(au, dict):
+        for k in ("accessToken", "refreshToken"):
+            if k in au:
+                au[k] = ""
+    return doc
+
+
 def _atomic_write(path: str, doc: dict) -> None:
     tmp = f"{path}.tmp-{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -89,7 +105,17 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
             _log_error("workbuddy_refresh_vault_doc_read_failed", exc, file=fname)
             continue
         au = doc.get("auth") if isinstance(doc, dict) else None
-        if not isinstance(au, dict) or not au.get("refreshToken"):
+        if not isinstance(au, dict):
+            continue
+        # 令牌存在加密库时，先从库里解出来补进内存文档（文件只留元数据）
+        try:
+            from . import token_store as _ts
+            uid0 = str((doc.get("account") or {}).get("uid") or doc.get("accountId") or "")
+            if _ts.enabled() and uid0:
+                _ts.hydrate(uid0, au)
+        except Exception as exc:
+            _log_error("workbuddy_refresh_hydrate_failed", exc, file=fname)
+        if not au.get("refreshToken"):
             continue
         nickname = str((doc.get("account") or {}).get("nickname") or doc.get("accountId") or fname)
         exp_ms = int(au.get("expiresAt") or 0) * 1000
@@ -128,9 +154,17 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
             msg = str((body.get("msg") if isinstance(body, dict) else "") or f"HTTP {resp.status_code}")
             revoked = bool(code == 12153 or any(k in msg.lower() for k in ("revoked", "invalid_grant")))
             if revoked:
+                rev_at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
                 au["refreshRevoked"] = True
-                au["refreshRevokedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-                _atomic_write(path, doc)
+                au["refreshRevokedAt"] = rev_at
+                try:
+                    from . import token_store as _ts
+                    uid0 = str((doc.get("account") or {}).get("uid") or doc.get("accountId") or "")
+                    if _ts.enabled() and uid0:
+                        _ts.mark_revoked(uid0, rev_at)
+                except Exception as exc:
+                    _log_error("workbuddy_refresh_mark_revoked_failed", exc, file=fname)
+                _atomic_write(path, _strip_tokens_for_file(doc))
             results.append({"platform": "WorkBuddy", "account": nickname, "ok": False,
                             "status": resp.status_code, "code": code,
                             "error": ("refresh token 已失效（revoked），请点「重新授权」重新登录" if revoked
@@ -140,14 +174,30 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
         au["accessToken"] = str(data.get("accessToken"))
         if data.get("refreshToken"):
             au["refreshToken"] = str(data["refreshToken"])
+        exp_ms_new = 0
         if isinstance(data.get("expiresIn"), (int, float)) and data["expiresIn"]:
             au["expiresAt"] = int((now + int(data["expiresIn"]) * 1000) / 1000)
+            exp_ms_new = int(au["expiresAt"]) * 1000
         if data.get("domain"):
             au["domain"] = data["domain"]
         au.pop("refreshRevoked", None)
         au.pop("refreshRevokedAt", None)
         doc["refreshedAtMs"] = now
-        _atomic_write(path, doc)
+        # 令牌落加密库（密文），vault 文件只保留元数据
+        try:
+            from . import token_store as _ts
+            uid0 = str((doc.get("account") or {}).get("uid") or doc.get("accountId") or "")
+            if _ts.enabled() and uid0:
+                _ts.put(
+                    uid0, str(au.get("accessToken") or ""), str(au.get("refreshToken") or ""),
+                    expires_at_ms=exp_ms_new,
+                    refreshed_at_ms=now,
+                    domain=str(au.get("domain") or ""),
+                    nickname=nickname,
+                )
+        except Exception as exc:
+            _log_error("workbuddy_refresh_store_write_failed", exc, file=fname)
+        _atomic_write(path, _strip_tokens_for_file(doc))
         results.append({"platform": "WorkBuddy", "account": nickname, "ok": True,
                         "expiresAt": au.get("expiresAt")})
         _sync_platform_accounts(doc, nickname, int(au.get("expiresAt") or 0) * 1000)

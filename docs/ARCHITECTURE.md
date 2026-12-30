@@ -191,7 +191,7 @@ backend_py/app/
 |---|---|---|
 | `routers/<域>.py` | `api_deps`（`_body`/`_err`/`_json`/`_require_admin`/`_require_auth`/`_identify`/`_issue_login`/`_public_key`/`_service`…）；领域模块（`platform_state.get_platform/save_platform/update_platform/get_settings`、`accounts.*`、`device.*`、`store.*`、`gateway.*`、`checkins.*`） | 不得自己写 `_require_admin`、不得直接 `open(platform.json)`、不得 import `api` |
 | 领域模块（`gateway`/`checkins`/`keepalive`/`accounts`/`device`/`rate_refresh`/`model_sync`/`collectors`） | `platform_state.*`、`provider_hub.*`、`error_log.error`、`accounts.*`（账号查找）、`db` | 不得 import `api` 或 `routers`；不得自己内联账号查找/平台筛选 |
-| 插件（`plugins/py/*`） | `provider_hub` 钩子契约 + 通过 `_core.core("模块名")` 取核心模块（`platform_state`/`accounts`/`gateway`/`account_login`/`config`/`error_log`…） | 不得 import `api` 路由模块；不得直接改 `platform.json` 的 `healthy/status`（探测由核心 `apply_probe`） |
+| 插件（`plugins/py/*`） | `provider_hub` 钩子契约 + 通过 `_core.core("模块名")` 取核心模块（`platform_state`/`accounts`/`gateway`/`account_login`/`config`/`error_log`/`wb_token_store`…） | 不得 import `api` 路由模块；不得直接改 `platform.json` 的 `healthy/status`（探测由核心 `apply_probe`） |
 | `api.py` | `api_deps`、领域模块、`routers.*.router`（`include_router`）+ 重导出旧函数名 | 只保留应用装配、middleware、lifespan、尚未迁出的路由；新路由不进 `api.py` |
 
 约定：
