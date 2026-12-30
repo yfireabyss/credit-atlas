@@ -101,6 +101,12 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | `account_probe.py` | 探测框架与 `apply_probe` 写回 `healthy/status` | — |
 | `rate_refresh.py` | 费率汇总写回 | — |
 | `model_sync.py` | 插件模型目录自动注册 | — |
+| `model_catalog.py` | 模型目录投影 `_model_item`/`_platform_models`、模态与 reasoning 推导 | — |
+| `provider_state.py` | `providers.json` 供应商状态与 `_provider_list` | — |
+| `rotation_state.py` | 账号-模型冻结 `_freeze_map` 与轮换设置 `_rotation_settings` | — |
+| `local_gateway.py` | 本地 DSH 聚合网关配置与模型发现 | — |
+| `refresh_scheduler.py` | 自动续期调度 `refresh_due_accounts`/`_refresh_window_ms`/`_REFRESH_DUE_LOCK` | — |
+| `plugin_runtime.py` | 插件运行时：`PLUGIN_MANAGER`/`PLUGIN_RESULT`/`HOT_RELOAD_STATE`/`APP`、`reload_plugins`/`register_plugin_routes`/`dispatch_plugin_route` | api.py 只调用 |
 | `collectors.py` | 采集调度与写库（先 balances 后 usage） | — |
 | `protocols.py` | `/v1/messages`、`/v1/responses`、`count_tokens` 协议转换 | 插件不做跨协议转换 |
 | `audio.py` | `/v1/audio/speech`、`/transcriptions` 经 comfifyfleet | — |
@@ -140,10 +146,22 @@ backend_py/app/
 ├── api_deps.py            # 公共依赖：_json/_err/_body/_require_admin/_identify ...
 ├── routers/
 │   ├── __init__.py
-│   ├── auth.py            # /api/login、/api/auth/*、/api/me
-│   ├── monitoring.py      # /api/dashboard、/api/query、/api/balances、/api/credits/detail、/api/expiring、/api/monitor/stream
-│   ├── security_extra.py  # TOTP、OAuth PKCE、Passkey 挑战
-│   └── <新域>.py          # 新增：一个业务域一个文件
+│   ├── health.py            # /health、/、/v1 兼容别名
+│   ├── auth.py              # /api/login、/api/auth/*、/api/me
+│   ├── users.py             # /api/users CRUD、/api/register
+│   ├── monitoring.py        # /api/dashboard、/api/query、/api/balances、/api/credits/detail、/api/expiring、/api/monitor/stream
+│   ├── plugins.py           # /api/plugins*、/api/ui/plugins*、/api/hot-reload/*
+│   ├── providers.py         # /api/platform/providers*
+│   ├── platform_settings.py # /api/platform/settings、models、auto-modes、overview
+│   ├── accounts.py          # /api/platform/accounts*、checkins、refresh、keepalive、duplicates、logs/errors、credentials
+│   ├── account_login.py     # /api/platform/account-login/*
+│   ├── gateway.py           # /models、/chat/completions、/responses、/messages、/search、/web_search、/audio/*
+│   ├── virtual_keys.py      # /api/platform/virtual-keys*、gateway/requests
+│   ├── rotation.py          # account-model-freezes、free-quota、account-rotation、rotation-profiles/strategies、audit
+│   ├── upstreams.py         # /api/platform/upstreams*、model-gateway/local
+│   ├── console.py           # /api/keys、poll、security/status|i18n、usage/apiconnections、rates/refresh、web-search/test
+│   ├── security_extra.py    # TOTP、OAuth PKCE、Passkey 挑战
+│   └── <新域>.py            # 新增：一个业务域一个文件
 ```
 
 - 每个 `routers/<域>.py` 顶层 `router = APIRouter()`，路由用 `@router.get/post/patch/delete`，双前缀（`/api/...` 与 `/v1/api/...`）照旧各写一个装饰器。

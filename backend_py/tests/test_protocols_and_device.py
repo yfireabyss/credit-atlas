@@ -85,9 +85,10 @@ def test_audio_not_configured_raises_503(monkeypatch):
 def test_device_route_set_and_rotate(monkeypatch):
     store = {"deviceSalt": "a" * 64, "accounts": [
         {"id": "acc1", "accountId": "u1", "platform": "Trae", "account": "t1", "enabled": True}]}
-    monkeypatch.setattr(api, "get_platform", lambda: store)
-    monkeypatch.setattr(api, "save_platform", lambda d: None)
-    monkeypatch.setattr(api, "_require_admin", lambda request: ({"user": "admin"}, None))
+    from app.routers import accounts as accounts_router
+    monkeypatch.setattr(accounts_router, "get_platform", lambda: store)
+    monkeypatch.setattr(accounts_router, "save_platform", lambda d: None)
+    monkeypatch.setattr(accounts_router, "_require_admin", lambda request: ({"user": "admin"}, None))
 
     class _Req:
         headers = {}

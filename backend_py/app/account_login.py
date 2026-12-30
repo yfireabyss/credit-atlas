@@ -243,3 +243,70 @@ try:  # 启动时恢复未过期会话（容器重启/重建后授权可继续�
     _load_sessions()
 except Exception:
     pass
+
+from .platform_state import get_platform, save_platform
+from . import provider_hub
+from . import accounts as _accounts
+from . import account_probe as _probe
+
+
+def _persist_login_account(platform: str, acc: dict) -> dict:
+    """把授权得到的账号写入供应商插件凭据池与 platform.json（由插件 persist_account 钩子实现）。"""
+    hook = provider_hub.get(platform)
+    if hook and callable(hook.get("persist_account")):
+        return hook["persist_account"](acc)
+    return acc
+
+
+async def _probe_saved_account(platform: str, acc: dict) -> dict:
+    """登录/导入写入账号后立即做一次只读探测，把真实 healthy/status 写回账号记录。
+
+    旧 Node 版 importAccount 后也会 probeOne；不做这一步的话，新账号会被默认
+    healthy=True 一直显示「健康」，直到下一次手动「全部检测」才暴露真实状态。
+    """
+    data = get_platform()
+    target = None
+    aid = str(acc.get("id") or "")
+    if aid:
+        target = _accounts.find_account(data, aid)
+    if target is None:
+        for hit_id in _accounts.grant_account_keys(acc, platform):
+            target = _accounts.find_account(data, hit_id)
+            if target is not None:
+                break
+    if target is None:
+        return {}
+    try:
+        res = await _probe.probe_account(target)
+        _probe.apply_probe(target, res)
+        save_platform(data)
+    except Exception:
+        return {}
+    return {"healthy": target.get("healthy"), "status": target.get("status"),
+            "lastProbeAt": target.get("lastProbeAt"), "lastProbeError": target.get("lastProbeError")}
+
+
+async def _plugin_login_poll(login_id: str) -> dict | None:
+    """插件自持授权会话的轮询（设备码等，核心不存会话状态）。
+
+    约定：插件钩子 ``login_poll(login_id)`` 返回
+    ``{"state": "pending"|"done"|"error", ...}``；
+    会话不属于该插件时返回「不存在」类错误，核心据此继续试下一个插件。
+    """
+    for _plat, hook in provider_hub.all().items():
+        fn = hook.get("login_poll")
+        if not callable(fn):
+            continue
+        try:
+            result = await fn(login_id)
+        except Exception:
+            continue
+        if not isinstance(result, dict):
+            continue
+        err = str(result.get("error") or "")
+        if result.get("state") == "error" and "不存在" in err:
+            continue
+        return result
+    return None
+
+

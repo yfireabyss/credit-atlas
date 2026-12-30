@@ -5,6 +5,7 @@
 reasoning（供应商目录 reasoning 能力）与 rateRefresh 状态。
 """
 from __future__ import annotations
+import asyncio
 import time
 from datetime import datetime, timezone
 
@@ -63,3 +64,38 @@ async def refresh_platform_rates() -> dict:
     data["rateRefresh"] = {"lastRunAt": at, "durationMs": int((time.time() - started) * 1000), "updatedCount": updated, **summary}
     save_platform(data)
     return {"ok": any(bool((o or {}).get("ok")) for o in outcomes.values()), "updated": updated, **summary, "lastRunAt": at}
+
+
+def _rate_refresh_settings() -> tuple[bool, int]:
+    st = get_platform().get("settings") or {}
+    enabled = st.get("rateRefreshEnabled") is not False
+    try:
+        interval = int(st.get("rateRefreshIntervalMs") or 6 * 3600 * 1000)
+    except Exception:
+        interval = 6 * 3600 * 1000
+    return enabled, max(60000, interval)
+
+
+async def _rate_refresh_scheduler_loop():
+    """后台自动刷新实时倍率：启动后 5 秒先刷一次，之后按 rateRefreshIntervalMs（默认 6 小时）。"""
+    try:
+        await asyncio.sleep(5)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            enabled, _interval = _rate_refresh_settings()
+            if enabled:
+                await refresh_platform_rates()
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("rate_refresh_scheduler_tick_failed", exc, component="rate_refresh", origin="core")
+            except Exception:
+                pass
+        try:
+            _, interval = _rate_refresh_settings()
+            await asyncio.sleep(max(1.0, interval / 1000.0))
+        except asyncio.CancelledError:
+            return
+

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from .db import db
 from .config import settings
 from . import provider_hub
+from . import plugin_runtime
 
 _LOCK = None
 _LOCK_LOOP = None
@@ -198,3 +199,22 @@ async def run_poll_once() -> dict:
                 "counts": {"rows": written, "balances": len(balances), "expireLots": len(lots),
                            "grantedLots": len(granted), **counts},
                 "errors": errors[:100]}
+
+
+async def _poll_interval_loop():
+    """后台定时间隔采集（POLL_MS，默认 10 分钟）：首次延迟 30 秒，避免与启动争抢资源。"""
+    try:
+        await asyncio.sleep(30)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            r = await run_poll_once()
+            plugin_runtime.HOT_RELOAD_STATE["lastPoll"] = r.get("at")
+        except Exception:
+            pass
+        try:
+            await asyncio.sleep(max(60000, int(settings.poll_ms or 600000)) / 1000.0)
+        except asyncio.CancelledError:
+            return
+

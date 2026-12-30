@@ -12,7 +12,12 @@ import time
 import httpx
 
 from .config import settings
+from .platform_state import get_platform, save_platform
 from . import provider_hub
+from . import error_log as _error_log
+from .rotation_state import _freeze_map
+
+import asyncio
 
 SEVEN_DAYS_MS = 7 * 86400000
 
@@ -52,3 +57,74 @@ def apply_probe(acc: dict, res: dict) -> dict:
                 "expiringSoon": expiring, "lastProbeAt": at, "lastProbeError": error})
     return {"id": acc.get("id"), "platform": acc.get("platform"), "account": acc.get("account"),
             "ok": healthy, "status": status, "error": error, "expiringSoon": expiring, "probeAt": at}
+
+
+def _model_probe_settings() -> tuple[bool, int]:
+    st = get_platform().get("settings") or {}
+    enabled = st.get("modelProbeEnabled") is not False
+    try:
+        interval = int(st.get("modelProbeIntervalMs") or 10 * 60 * 1000)
+    except Exception:
+        interval = 10 * 60 * 1000
+    return enabled, max(60000, interval)
+
+
+async def _model_probe_scheduler_loop():
+    """后台账号-模型巡检（只读探测 + 到期冻结恢复）：启动后 8 秒先跑一次，之后按 modelProbeIntervalMs。"""
+    try:
+        await asyncio.sleep(8)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            enabled, _interval = _model_probe_settings()
+            if enabled:
+                await _run_model_probe_once()
+        except Exception as exc:
+            try:
+                from . import error_log as _el
+                _el.error("model_probe_scheduler_tick_failed", exc, component="model_probe", origin="core")
+            except Exception:
+                pass
+        try:
+            _, interval = _model_probe_settings()
+            await asyncio.sleep(max(1.0, interval / 1000.0))
+        except asyncio.CancelledError:
+            return
+
+
+async def _run_model_probe_once() -> dict:
+    """单轮账号-模型巡检（HTTP 接口与后台调度共用）。"""
+    data = get_platform()
+    if (data.get("settings") or {}).get("modelProbeEnabled") is False:
+        return {"ok": True, "skipped": True, "reason": "modelProbeEnabled=false",
+                "checked": 0, "frozen": 0, "recovered": 0}
+    started = time.time()
+    now_ms = int(started * 1000)
+    accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False and a.get("enabled") is not False]
+    fm = _freeze_map(data)
+    frozen = recovered = unavailable = 0
+    details = []
+    for acc in accounts:
+        res = await probe_account(acc)
+        out = apply_probe(acc, res)
+        if not out.get("ok"):
+            unavailable += 1
+            details.append({"accountId": acc.get("id"), "account": acc.get("account"),
+                            "platform": acc.get("platform"), "ok": False, "error": out.get("error") or "不可用"})
+            continue
+        for key in list(fm.keys()):
+            rec = fm.get(key)
+            if isinstance(rec, dict) and str(rec.get("accountId")) == str(acc.get("id")) and float(rec.get("frozenUntil") or 0) <= now_ms:
+                del fm[key]
+                recovered += 1
+        details.append({"accountId": acc.get("id"), "account": acc.get("account"),
+                        "platform": acc.get("platform"), "ok": True})
+    data["accountModelFreeze"] = fm
+    last = {"lastRunAt": _now_iso(), "durationMs": int((time.time() - started) * 1000),
+            "accounts": len(accounts), "frozen": frozen, "recovered": recovered, "unavailableAccounts": unavailable}
+    data["modelProbe"] = last
+    save_platform(data)
+    return {"ok": True, "checked": len(accounts), "frozen": frozen, "recovered": recovered,
+            "unavailableAccounts": unavailable, "lastRunAt": last["lastRunAt"], "details": details}
+

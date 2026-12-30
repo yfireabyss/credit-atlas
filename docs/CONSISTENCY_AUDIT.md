@@ -167,3 +167,38 @@
 | 文档 | `ARCHITECTURE.md` 新增第五节「模块间调用接口（内部 API 约定）」：依赖方向单向（routers → api_deps + 领域模块；领域模块不得 import api；插件只走 provider_hub + `_core.core()`），各层可调用/不可做清单，内部公开 API 清单（accounts/platform_state/api_deps） |
 
 线上验证：`/api/login`、`/api/me`、`/api/auth/settings`、`/v1/api/me`、`/api/dashboard`、`/api/auth/logout` 全部 200；容器 `loaded=11 failed=0`。
+
+## 九、路由全量拆分（2026-12-30）
+
+**api.py 从 3348 行降到 181 行**，只保留：FastAPI 实例、middleware、lifespan、`include_router`、旧函数名重导出（测试兼容）。全部 221 条 `@app.` 路由迁入 `backend_py/app/routers/`（同一目录按域分文件）：
+
+| 路由模块 | 域 |
+|---|---|
+| `health.py` | `/health`、`/`、`/v1` 兼容别名（修复 FastAPI 0.170 `_IncludedRouter` 展开与无参 handler 调用） |
+| `auth.py` / `users.py` | 登录/认证/我的账户；用户 CRUD + 注册 |
+| `monitoring.py` | dashboard/query/balances/credits/expiring/monitor SSE |
+| `plugins.py` | 插件管理、UI 插件、热重载 |
+| `providers.py` / `platform_settings.py` | 供应商 CRUD；平台设置/模型目录/自动模式/总览 |
+| `accounts.py` / `account_login.py` | 账号 CRUD/设备/探测/续期/保活/去重/日志/凭据；授权登录流程 |
+| `gateway.py` | `/models`、`/chat/completions`、`/responses`、`/messages`、`/search`、`/web_search`、`/audio/*` |
+| `virtual_keys.py` | 虚拟 Key 与网关请求记录 |
+| `rotation.py` | 冻结、免费配额、轮换策略、审计 |
+| `upstreams.py` | 上游配置与本地网关 |
+| `console.py` | keys、poll、security status、usage、rates refresh、web-search test |
+| `security_extra.py` | TOTP、OAuth PKCE、Passkey |
+
+**抽出的核心辅助模块**（同类逻辑只此一份）：
+- `plugin_runtime.py`（`PLUGIN_MANAGER`/`PLUGIN_RESULT`/`HOT_RELOAD_STATE`/`APP` + reload/register/dispatch/find_ui_module）
+- `model_catalog.py`（`_model_item`/`_platform_models` + 模态与 reasoning 推导）
+- `provider_state.py`（`providers.json` + `_provider_list`）
+- `rotation_state.py`（`_freeze_map`/`_freeze_list`/`_free_quota_list`/`_rotation_settings`/`_rotation_state`）
+- `local_gateway.py`（DSH 聚合网关配置与发现）
+- `refresh_scheduler.py`（续期窗口、`refresh_due_accounts`、`_refresh_scheduler_loop`）
+- `accounts.py` 增加 `_load_phone_map`/`_account_phone`/`_decorate_accounts`
+- `rate_refresh.py` 增加 `_rate_refresh_settings`/`_rate_refresh_scheduler_loop`
+- `account_probe.py` 增加 `_model_probe_settings`/`_model_probe_scheduler_loop`/`_run_model_probe_once`
+- `collectors.py` 增加 `_poll_interval_loop`
+- `account_login.py` 增加 `_persist_login_account`/`_probe_saved_account`/`_plugin_login_poll`
+- `api_deps.py` 增加 `CORS_HEADERS`/`CORS_METHODS`/`_set_cors`（+ 之前的 `_issue_login`/`_public_key`）
+
+**验证**：231 passed，`guard.sh PASS`（路由 128 条），`TestClient` 冒烟 `/health`、`/v1/health`、`/v1`、`/v1/api/auth/settings`、`/api/auth/settings`、`/v1/api/dashboard` 均符合预期。

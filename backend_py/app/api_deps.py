@@ -12,6 +12,24 @@ from fastapi.responses import JSONResponse
 
 from .config import settings
 
+CORS_HEADERS = [
+    "authorization", "content-type", "accept", "x-api-key", "anthropic-version",
+    "x-requested-with", "cache-control",
+]
+CORS_METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"]
+
+
+def _set_cors(response, request):
+    from . import api_deps as _ad
+    origin = _cors_origin(request)
+    if origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
+        response.headers["Access-Control-Allow-Headers"] = ", ".join(CORS_HEADERS)
+        response.headers["Access-Control-Allow-Methods"] = ", ".join(CORS_METHODS)
+    return response
+
 try:
     from . import security as _security
 except ImportError:  # pragma: no cover

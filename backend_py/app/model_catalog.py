@@ -1,0 +1,147 @@
+"""模型目录投影（核心）：把 platform.json 的模型条目 / 平台绑定投影成对外模型项。
+
+包含：模态/能力推导、reasoning 档位汇总、_model_item 构造、_platform_models 读取。
+"""
+from __future__ import annotations
+
+from .platform_state import get_platform
+
+
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+
+
+DEFAULT_INPUT_MODALITIES = ("text", "image")
+
+
+DEFAULT_OUTPUT_MODALITIES = ("text",)
+
+
+def _binding_modalities(b: dict) -> tuple[list[str], list[str]]:
+    """绑定声明的输入 / 输出模态（未声明时走默认值）。"""
+    inp = b.get("input")
+    if not isinstance(inp, list) or not inp:
+        inp = list(DEFAULT_INPUT_MODALITIES)
+    out = b.get("output")
+    if not isinstance(out, list) or not out:
+        out = list(DEFAULT_OUTPUT_MODALITIES)
+    return list(inp), list(out)
+
+
+def _binding_capabilities(b: dict | None, inp: list[str], out: list[str], mid: str = "") -> list[str]:
+    """由输入/输出模态 + 绑定显式声明推导能力清单。
+
+    覆盖多模态供应商的生成类能力：识图(vision)、工具(tools)、文生图(image_generation)、
+    图生视频/文生视频(video_generation)、语音合成(text_to_speech / tts)、语音转写(speech_to_text /
+    transcription)、向量(embedding)。显式 capabilities 字段优先，其余按模态推导去重。
+    """
+    bb = b or {}
+    caps: list[str] = []
+
+    def add(x: str) -> None:
+        if x and x not in caps:
+            caps.append(x)
+
+    explicit = bb.get("capabilities")
+    if isinstance(explicit, list):
+        for x in explicit:
+            add(str(x))
+    if bb.get("tools") is not False:
+        add("tools")
+    if "image" in inp:
+        add("vision")
+    if "audio" in inp:
+        add("speech_to_text")
+    if "image" in out:
+        add("image_generation")
+    if "video" in out:
+        add("video_generation")
+    if "audio" in out:
+        add("text_to_speech")
+    if "embedding" in out or bb.get("embedding") is True:
+        add("embedding")
+    low = str(mid or bb.get("modelId") or "").lower()
+    if any(k in low for k in ("embed", "bge-", "text-embedding")):
+        add("embedding")
+    return caps
+
+
+def _entry_reasoning(entry: dict, platform: str | None = None) -> dict | None:
+    """汇总模型绑定里的思考档位：supportedEfforts / defaultEffort / allowOff。"""
+    bindings = entry.get("bindings") or {}
+    plats = [platform] if platform else list(bindings)
+    efforts: list[str] = []
+    default_effort = None
+    allow_off = False
+    found = False
+    for plat in plats:
+        b = bindings.get(plat)
+        if not isinstance(b, dict) or b.get("enabled", True) is False:
+            continue
+        r = b.get("reasoning")
+        if not isinstance(r, dict):
+            continue
+        found = True
+        for e in (r.get("supportedEfforts") or []):
+            if str(e) not in efforts:
+                efforts.append(str(e))
+        if default_effort is None and r.get("defaultEffort"):
+            default_effort = str(r["defaultEffort"])
+        if r.get("canDisableThinking") is True or r.get("allowOff") is True:
+            allow_off = True
+    if not found:
+        return None
+    efforts = sorted(efforts, key=lambda x: (EFFORT_ORDER.index(x) if x in EFFORT_ORDER else 99, x))
+    if not efforts and not default_effort:
+        return None
+    return {"supported": bool(efforts), "efforts": efforts, "defaultEffort": default_effort, "allowOff": allow_off}
+
+
+def _reasoning_fields(entry: dict, platform: str | None = None) -> dict:
+    r = _entry_reasoning(entry, platform)
+    if not r or not r["supported"]:
+        return {}
+    labels = {"low": "低", "medium": "中", "high": "高", "xhigh": "超高", "max": "最大"}
+    return {
+        "reasoning": {"supported": True, "efforts": [{"id": e, "label": labels.get(e, e)} for e in r["efforts"]],
+                      "default_effort": r["defaultEffort"], "allow_off": r["allowOff"]},
+        "reasoning_effort": {"supported": True, "efforts": r["efforts"],
+                             "default": r["defaultEffort"], "allow_off": r["allowOff"]},
+    }
+
+
+def _model_item(entry: dict, platform: str, tag: str) -> dict:
+    b = (entry.get("bindings") or {}).get(platform) or {}
+    item = {"id": f"{entry.get('id')}-{tag}", "object": "model", "created": 1700000000,
+            "owned_by": "Credit Atlas", "name": f"[{tag}] {entry.get('name') or entry.get('id')}",
+            "display_name": f"[{tag}] {entry.get('name') or entry.get('id')}", "base_name": entry.get("name") or entry.get("id"),
+            "platforms": [platform], "platform": platform, "available": True}
+    if b.get("contextWindow"):
+        item["context_length"] = int(b["contextWindow"])
+    if b.get("maxTokens"):
+        item["max_output_tokens"] = int(b["maxTokens"])
+    # 输入/输出模态未声明时走默认值：输入默认「文本 + 图像」，输出默认「文本」。
+    inp, out = _binding_modalities(b)
+    item["input_modalities"] = list(inp)
+    item["input"] = list(inp)
+    item["output_modalities"] = list(out)
+    item["output"] = list(out)
+    if b.get("creditMultiplier") is not None:
+        item["credit_multiplier"] = float(b["creditMultiplier"])
+    # 能力清单独立于 tools 字段输出：缺 tools 时按默认支持处理，视能力不会因字段缺失而丢失
+    tools_ok = b.get("tools") is not False
+    item["tools"] = tools_ok
+    item["supports_tools"] = tools_ok
+    item["capabilities"] = _binding_capabilities(b, inp, out, str(entry.get("id") or ""))
+    item.update(_reasoning_fields(entry, platform))
+    return item
+
+
+def _platform_models() -> list[dict]:
+    data = get_platform()
+    models = data.get("models") or {}
+    if isinstance(models, dict):
+        return list(models.get("entries") or [])
+    if isinstance(models, list):
+        return models
+    return []
+

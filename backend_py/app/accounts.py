@@ -5,8 +5,11 @@ api.py / gateway.py / checkins.py / keepalive.py 等都调用本模块，不再�
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 
+from .config import settings
 from .platform_state import get_platform, save_platform
 from . import provider_hub
 
@@ -159,3 +162,50 @@ def accounts_for_platform(data: dict, platform: str) -> list[dict]:
     """按平台筛账号（平台名大小写不敏感）——所有「按平台取账号池」的统一入口。"""
     want = str(platform or "").strip().lower()
     return [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").strip().lower() == want]
+
+
+def _load_phone_map() -> dict:
+    """账号 → 手机号映射：data/phone-map.json（平台 key 小写，账号 ID/账号名 → 手机号）。"""
+    try:
+        with open(os.path.join(settings.data_dir, "phone-map.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def _account_phone(acc: dict, pmap: dict) -> str:
+    """旧 Node #phoneOf 口径：映射表 → 凭据自带手机号 → 11 位账号名本身。"""
+    m = pmap.get(str(acc.get("platform") or "").lower()) or {}
+    if isinstance(m, dict):
+        if acc.get("accountId") and m.get(acc.get("accountId")):
+            return str(m[acc["accountId"]])
+        if acc.get("account") and m.get(acc.get("account")):
+            return str(m[acc["account"]])
+    if acc.get("credentialPhone"):
+        return str(acc["credentialPhone"])
+    acct = str(acc.get("account") or "")
+    if re.fullmatch(r"\d{11}", acct):
+        return acct
+    return ""
+
+
+def _decorate_accounts(accounts: list) -> list:
+    """为账号补充 phone / displayPhone / displayName，供前端账号显示与一键复制手机号使用。
+
+    present=false 的占位记录（凭据缺失的旧行）不进接口返回，与旧 Node listAccounts 一致：
+    它们留在 platform.json 里以便账号恢复后沿用配置，但不出现在界面统计与列表里。
+    """
+    pmap = _load_phone_map()
+    out = []
+    for a in accounts or []:
+        if isinstance(a, dict) and a.get("present") is False:
+            continue
+        row = dict(a)
+        phone = _account_phone(row, pmap)
+        row["phone"] = phone
+        row["displayPhone"] = phone
+        row["displayName"] = phone or row.get("account") or row.get("accountId") or row.get("id") or ""
+        out.append(row)
+    return out
+

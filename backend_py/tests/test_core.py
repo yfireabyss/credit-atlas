@@ -55,8 +55,9 @@ def test_refresh_due_accounts_calls_plugin_hook(monkeypatch):
         {"id": "a1", "platform": "MiniMax", "account": "152****0795", "enabled": True,
          "refreshable": True, "expiresAtMs": int(time.time() * 1000) + 30 * 60 * 1000},
     ]}
-    monkeypatch.setattr(api, "get_platform", lambda: store)
-    monkeypatch.setattr(api, "save_platform", lambda d: None)
+    from app import refresh_scheduler as sched
+    monkeypatch.setattr(sched, "get_platform", lambda: store)
+    monkeypatch.setattr(sched, "save_platform", lambda d: None)
     try:
         r = asyncio.run(api.refresh_due_accounts(force=False))
         assert seen["force"] is False and "account_ids" in seen
@@ -189,9 +190,10 @@ def test_refresh_due_accounts_serializes_concurrent_calls(monkeypatch):
 
     provider_hub.clear()
     provider_hub.register("minimax", {"platform": "MiniMax", "refresh": fake_refresh})
-    monkeypatch.setattr(api, "get_platform", lambda: {"settings": {"refreshAheadMs": 604800000}, "accounts": []})
-    monkeypatch.setattr(api, "save_platform", lambda d: None)
-    api._REFRESH_DUE_LOCK = None
+    from app import refresh_scheduler as sched
+    monkeypatch.setattr(sched, "get_platform", lambda: {"settings": {"refreshAheadMs": 604800000}, "accounts": []})
+    monkeypatch.setattr(sched, "save_platform", lambda d: None)
+    sched._REFRESH_DUE_LOCK = None
     try:
         async def both():
             return await asyncio.gather(api.refresh_due_accounts(force=True), api.refresh_due_accounts(force=True))
@@ -269,7 +271,8 @@ def test_logs_errors_route_reads_unified_dir(monkeypatch, tmp_path):
     import asyncio
     from app import api, error_log, config
     monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
-    monkeypatch.setattr(api, "_require_admin", lambda request: ({"user": "admin"}, None))
+    from app.routers import accounts as accounts_router
+    monkeypatch.setattr(accounts_router, "_require_admin", lambda request: ({"user": "admin"}, None))
     error_log.error("route_unit_err", RuntimeError("x"), component="unit", origin="core", account="a")
 
     class _Req:
@@ -339,10 +342,9 @@ def test_keepalive_scheduler_runs_only_idle_accounts(monkeypatch):
 
 
 def test_api_middleware_helpers_exported():
-    """拆出 api_deps 后，api.py 的中间件依赖名仍可用（曾漏 _cors_origin 导致全站 500）。"""
-    from app import api
+    """拆出 api_deps 后，中间件依赖名仍可用（曾漏 _cors_origin 导致全站 500）。"""
+    from app import api, api_deps
     for name in ("_cors_origin", "_allowed_origins", "_set_cors", "_json", "_err", "_require_admin", "_body"):
-        assert callable(getattr(api, name)), name
-    # 真正调用一次依赖 settings 的路径，防止拆分后漏 import
-    from app import api_deps
+        assert callable(getattr(api_deps, name)), name
+    assert callable(api._set_cors)
     assert isinstance(api_deps._allowed_origins(), list)
