@@ -1,5 +1,14 @@
 # 变更记录
 
+## [0.2.6.WBHEADERS2] - 2026-12-30 · 未发布
+
+### WorkBuddy 请求头统一到单一模块，并修「探活成功但仍被判死」
+- 新增 `plugins/py/workbuddy_impl/headers.py`：把 dsh-connect-workbuddy 的四个头家族（legacyCommon / common / chat / billing / catalog / busy）原样搬进 WB 插件，作为**唯一出处**；WB 的 chat / 探活 / 签到 / 账单采集 / 倍率目录 / 模型负载 / 成长中心全部从它取头，不再各模块就地拼头。
+- `direct.build_headers` 改为 `headers.chat_headers`；`probe` / `checkin` / `collect` 走 `headers.billing_headers`；`rates` 走 `headers.catalog_headers`；`busy` 走 `headers.busy_headers`；`growth` 走 `headers.growth_desktop_headers` / `growth_web_headers`。
+- 修正 chat 头的两处偏差：domain 非空时不再同时发 `X-No-Department-Info`（与 DSH 互斥口径一致）；补 `X-Request-ID`（与 `X-Conversation-Message-ID` 同值）。
+- 修核心 bug：`account_probe.apply_probe` 在探活通过时清掉该账号的账号级不可用记录（此前只有后台 model-probe 一条路径清）。此前「重新授权成功、探活 200」的账号仍被 `availability.blocked` 按 `auth` 永久挡在轮换外，对外表现为 402/503「无可轮换账号」。
+- 测试扩到 chat / busy / catalog 三个家族。
+
 ## [0.2.6.WBHEADERS] - 2026-12-30 · 未发布
 
 ### WorkBuddy 探活/签到/账点头对齐 DSH 插件 billingHeaders（修授权后被上游吊销）

@@ -7,6 +7,7 @@ import httpx
 from ._core import core
 from . import _data_paths
 from . import direct
+from . import headers
 
 CST = timezone(timedelta(hours=8))
 
@@ -48,8 +49,8 @@ def _headers(doc: dict) -> tuple[str, dict]:
     auth = doc.get("auth") or {}
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in str(auth.get("domain") or "") else "https://www.codebuddy.cn"
     settings = core("config").settings
-    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
-    return base, direct.billing_headers(doc, salt)
+    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
+    return base, headers.billing_headers(doc, salt)
 
 
 def _docs() -> list[dict]:

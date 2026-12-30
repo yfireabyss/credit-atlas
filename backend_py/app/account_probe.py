@@ -66,6 +66,16 @@ def apply_probe(acc: dict, res: dict) -> dict:
         acc.pop("cooldownReason", None)
     acc.update({"healthy": healthy, "status": "active" if healthy else status,
                 "expiringSoon": expiring, "lastProbeAt": at, "lastProbeError": error})
+    # 探活通过 → 立刻清掉该账号的「账号级不可用」记录（尤其是 reason=auth）。
+    # 旧口径只在后台 model-probe 一条路径上清：手动探活、授权后探活都不清，
+    # 于是「重新授权成功、探活 200」的号仍被 blocked() 按 auth 永久挡在轮换外，
+    # 对外表现为 402/503「无可轮换账号」——2026-12-30 重新授权后立刻死的直接原因。
+    if healthy:
+        try:
+            from . import availability as _av
+            _av.on_probe_ok(acc)
+        except Exception:
+            pass
     return {"id": acc.get("id"), "platform": acc.get("platform"), "account": acc.get("account"),
             "ok": healthy, "status": status, "error": error, "expiringSoon": expiring, "probeAt": at,
             "cooldownUntil": acc.get("cooldownUntil"), "cooldownReason": acc.get("cooldownReason")}

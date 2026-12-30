@@ -19,6 +19,7 @@ import uuid
 import httpx
 
 from ._core import core
+from . import headers
 
 CHAT_BASE_CN = "https://copilot.tencent.com"
 WEB_BASE_CN = "https://www.workbuddy.cn"
@@ -37,30 +38,11 @@ def _bases(doc: dict) -> tuple[str, str]:
 
 
 def _desktop_headers(doc: dict) -> dict:
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    tok = str((doc.get("auth") or {}).get("accessToken") or "")
-    return {
-        "Content-Type": "application/json", "Accept": "application/json",
-        "X-Requested-With": "XMLHttpRequest",
-        "Origin": CHAT_BASE_CN, "Referer": CHAT_BASE_CN + "/",
-        "User-Agent": UA_DESKTOP, "X-CodeBuddy-Request": "1",
-        "X-Domain": "copilot.tencent.com", "X-Product": "SaaS",
-        "X-User-Id": uid, "X-No-Enterprise-Id": "1",
-        "Authorization": f"Bearer {tok}",
-    }
+    return headers.growth_desktop_headers(doc)
 
 
 def _web_headers(doc: dict) -> dict:
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    tok = str((doc.get("auth") or {}).get("accessToken") or "")
-    return {
-        "Content-Type": "application/json", "Accept": "application/json, text/plain, */*",
-        "x-client-platform": "web",
-        "Origin": WEB_BASE_CN, "Referer": WEB_BASE_CN + "/",
-        "User-Agent": UA_WEB,
-        "X-User-Id": uid,
-        "Authorization": f"Bearer {tok}",
-    }
+    return headers.growth_web_headers(doc)
 
 
 def _norm_tasks(payload: dict) -> list[dict]:
