@@ -1,9 +1,54 @@
 """复用既有 /app/data/platform.json 与 users.json，保持与 Node 版数据完全兼容。"""
 from __future__ import annotations
-import hashlib, hmac, json, os, threading
+import fcntl, hashlib, hmac, json, os, threading
 from .config import settings
 
 _LOCK = threading.RLock()
+
+# 跨进程写锁：服务是 uvicorn 多 worker（UVICORN_WORKERS=2），每个 worker 一个进程，
+# 进程内的 RLock 管不到另一个进程。实测两个进程各自「读→改→写」同一个 JSON，
+# 60 次写入只剩 30 条 —— 这就是设置被写回吃掉、账号级记录复活的机制。
+# flock 是 POSIX 建议锁，跨进程有效，且不引入 Redis 这类新依赖。
+_LOCK_DEPTH = threading.local()
+
+
+def _lock_path() -> str:
+    return os.path.join(settings.data_dir, ".platform.lock")
+
+
+class _FileLock:
+    """跨进程排它锁 + 进程内可重入（同线程嵌套调用不 deadlock）。"""
+
+    def __init__(self, exclusive: bool = True):
+        self.exclusive = exclusive
+        self.fh = None
+
+    def __enter__(self):
+        depth = getattr(_LOCK_DEPTH, "d", 0)
+        _LOCK_DEPTH.d = depth + 1
+        _LOCK.acquire()
+        if depth == 0:
+            try:
+                os.makedirs(os.path.dirname(_lock_path()), exist_ok=True)
+                self.fh = open(_lock_path(), "a+")
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX if self.exclusive else fcntl.LOCK_SH)
+            except Exception:
+                self.fh = None
+        return self
+
+    def __exit__(self, *exc):
+        depth = max(0, getattr(_LOCK_DEPTH, "d", 1) - 1)
+        _LOCK_DEPTH.d = depth
+        try:
+            if self.fh is not None:
+                try:
+                    fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+                finally:
+                    self.fh.close()
+                    self.fh = None
+        finally:
+            _LOCK.release()
+        return False
 
 def _read_json(path: str, default):
     try:
@@ -60,7 +105,15 @@ def get_platform() -> dict:
 
     合并视图保证现有代码读 data["settings"] 的地方一行都不用改；
     写的时候 settings 会被拆回自己的文件（见 save_platform / update_platform）。
+
+    读也走共享锁：否则可能读到另一个进程正在替换文件途中的旧版本（虽然写用 tmp+rename
+    是原子的，但「读到旧值后按旧值决策」本身就是竞态）。
     """
+    with _FileLock(exclusive=False):
+        return _get_platform_locked()
+
+
+def _get_platform_locked() -> dict:
     base = _read_json(platform_path(), {"version": 2, "settings": {}, "accounts": [],
                                         "virtualKeys": [], "models": {}, "upstreams": []})
     if not isinstance(base, dict):
@@ -90,7 +143,7 @@ def save_platform(data: dict):
 
     设置只在**内容真的变了**时才落盘，避免每次运行态写都去动设置文件。
     """
-    with _LOCK:
+    with _FileLock(exclusive=True):
         body, settings = _split_settings(data)
         _write_json(platform_path(), body)
         # 只有**带着 settings 键**的写方才有资格改设置文件；只拿到运行态的写方
@@ -146,7 +199,7 @@ def update_platform(mutate):
     设置独立成文件后，这里写回 platform.json 的是运行态部分；
     设置若被 mutate 改动且与文件里的不同，只在**那时**单独落一次 settings.json。
     """
-    with _LOCK:
+    with _FileLock(exclusive=True):
         base = _read_json(platform_path(), {"version": 2, "accounts": [], "virtualKeys": [],
                                             "models": {}, "upstreams": []})
         if not isinstance(base, dict):
