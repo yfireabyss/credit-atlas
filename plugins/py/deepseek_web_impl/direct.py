@@ -294,6 +294,18 @@ def solve_challenge(challenge: dict) -> str:
 
 
 # ---------- 协议调用 ----------
+def _mute_until_text(payload: dict) -> str:
+    """从禁言响应里取 mute_until（秒级时间戳）→ UTC+8 的 YYYY-MM-DD HH:MM:SS 文案（核心 _parse_reset_simple 认这个格式）。"""
+    try:
+        until = ((payload.get("data") or {}).get("biz_data") or {}).get("mute_until")
+        if until:
+            import datetime
+            return datetime.datetime.fromtimestamp(float(until), datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+    except Exception:
+        pass
+    return ""
+
+
 def _classify(payload: dict | str, status: int) -> DeepSeekWebError:
     text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     code = None
@@ -304,11 +316,16 @@ def _classify(payload: dict | str, status: int) -> DeepSeekWebError:
     kind = "other"
     if code in (40002, 40003) or status in (401, 403) or "Authorization Failed" in text or "signed out" in text:
         kind = "auth"
+    elif code == 5 or "user is muted" in text or '"is_muted":1' in text.replace(" ", ""):
+        kind = "muted"
     elif code == 710022004 or "rate limited" in text or "semantic_reasoning" in text:
         kind = "risk"
     msg = text[:200]
     if isinstance(payload, dict):
         msg = payload.get("msg") or payload.get("message") or msg
+    if kind == "muted":
+        until = _mute_until_text(payload if isinstance(payload, dict) else {})
+        msg = f"账号已被平台禁言（user is muted）{'，解除时间 ' + until if until else ''}"
     return DeepSeekWebError(f"[请求deepseek失败]: {msg}", status=status or 502, kind=kind)
 
 

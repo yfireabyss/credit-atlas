@@ -387,3 +387,12 @@ def test_plugin_registers_keepalive_and_identity_keys_hooks():
     mod.on_load(Ctx())
     h = seen["hooks"]
     assert callable(h.get("keepalive")) and callable(h.get("identity_keys"))
+
+
+def test_classify_muted_biz_code_5():
+    """平台禁言（biz_code 5 / user is muted）要单独分类，不能当成普通上游错误。"""
+    payload = {"code": 0, "msg": "", "data": {"biz_code": 5, "biz_msg": "user is muted",
+                                                 "biz_data": {"is_muted": 1, "mute_until": 1799189282.0}}}
+    e = dsw._classify(payload, 502)
+    assert e.kind == "muted"
+    assert "禁言" in str(e) and "2027-01-06" in str(e)
