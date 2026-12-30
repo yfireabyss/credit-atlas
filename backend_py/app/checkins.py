@@ -48,13 +48,39 @@ async def checkin_account(account: dict) -> dict:
     return {"ok": False, "status": "unsupported", "message": "平台不支持签到"}
 
 
-async def run_checkins(account_id: str | None = None) -> dict:
-    """执行签到；account_id 为空时对所有可签账号执行（后台自动调度每次只调用一个账号）。"""
+async def run_checkins(account_id: str | None = None, force: bool = False) -> dict:
+    """执行签到；account_id 为空时对所有可签账号执行（后台自动调度每次只调用一个账号）。
+
+    force=True 时无视「今日已签到」跳过规则（显式重跑）。
+    """
     async with _LOCK:
         data = get_platform()
         accounts = data.get("accounts") or []
         explicit = account_id is not None and account_id != ""
+        # 今日已成功的账号（platform|id / platform|accountId / platform|account 任一命中即算）。
+        # 判据取当天签到记录里 ok=True 的那几条，而不是 account.checkin.lastStatus：
+        # lastStatus 只反映最后一次请求，一个账号「failed→claimed→failed」之后它会
+        # 变回 failed，调度器就会再签一次；MiniMax 这类平台当天重复 claim 仍返回真领取，
+        # 同一份积分会被反复领走。
+        done_today: set[str] = set()
+        if not force:
+            today = _today_cn()
+            for c in data.get("checkins") or []:
+                if not isinstance(c, dict) or c.get("ok") is not True:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(
+                        str(c.get("finishedAt") or c.get("startedAt") or "").replace("Z", "+00:00"))
+                except Exception:
+                    continue
+                if _today_cn(dt) != today:
+                    continue
+                for field in ("accountId", "account"):
+                    val = str(c.get(field) or "")
+                    if val:
+                        done_today.add(f"{c.get('platform') or ''}|{val}")
         matched = []
+        skipped = []
         for a in accounts:
             if a.get("present") is False or a.get("enabled") is False or (a.get("checkin") or {}).get("enabled") is False:
                 continue
@@ -62,6 +88,13 @@ async def run_checkins(account_id: str | None = None) -> dict:
                 continue
             if not explicit and str(a.get("platform")) not in _checkin_platforms():
                 continue
+            if not explicit and not force:
+                pf = str(a.get("platform") or "")
+                if any(f"{pf}|{val}" in done_today for val in
+                       (str(a.get("id") or ""), str(a.get("accountId") or ""), str(a.get("account") or "")) if val):
+                    skipped.append({"accountId": a.get("id"), "platform": a.get("platform"),
+                                    "reason": "今日已签到"})
+                    continue
             matched.append(a)
         if explicit and not matched:
             return {"ok": False, "results": [], "error": "账号不存在"}
@@ -100,7 +133,7 @@ async def run_checkins(account_id: str | None = None) -> dict:
             d["checkins"] = hist[-2000:]
 
         update_platform(_apply)
-        return {"ok": True, "results": results}
+        return {"ok": True, "results": results, "skipped": skipped}
 
 
 def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
@@ -122,6 +155,23 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
             continue
         if _today_cn(dt) == today:
             fails_today[key] = fails_today.get(key, 0) + 1
+    # 今日已签到成功的账号：id 集合。判据同样取当天 ok=True 的签到记录，
+    # 不看 account.checkin.lastStatus —— 它只反映最后一次请求，
+    # 「claimed → failed」之后就会把已领过积分的账号重新放回待签队列，
+    # MiniMax 这类当天重复 claim 仍发积分的平台会被反复领。
+    done_today: set[str] = set()
+    for c in data.get("checkins") or []:
+        if not isinstance(c, dict) or c.get("ok") is not True:
+            continue
+        try:
+            dt = datetime.fromisoformat(
+                str(c.get("finishedAt") or c.get("startedAt") or "").replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if _today_cn(dt) == today:
+            val = str(c.get("accountId") or "")
+            if val:
+                done_today.add(val)
     for acc in data.get("accounts") or []:
         if acc.get("present") is False or acc.get("enabled") is False:
             continue
@@ -136,6 +186,8 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
             continue
         if fails_today.get(str(acc.get("id") or ""), 0) >= _FAIL_DAILY_CAP:
             continue
+        if str(acc.get("id") or "") in done_today:
+            continue
         last_status = str(ck.get("lastStatus") or "")
         last_at = 0
         try:
@@ -144,8 +196,6 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
                 last_at = int(dt.timestamp() * 1000)
         except Exception:
             last_at = 0
-        if last_at and _today_cn(datetime.fromtimestamp(last_at / 1000, timezone.utc)) == today and last_status in ("claimed", "already"):
-            continue
         if last_at and now_ms - last_at < gap_ms:
             continue
         pending.append(acc)

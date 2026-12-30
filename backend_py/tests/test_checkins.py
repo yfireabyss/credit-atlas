@@ -79,3 +79,83 @@ def test_checkin_after_grant_skips_platform_without_hook(monkeypatch):
     store = {"accounts": [{"id": "x1", "platform": "NoSuchPlatform", "enabled": True}], "settings": {}}
     monkeypatch.setattr(ck, "get_platform", lambda: store)
     assert asyncio.run(ck.checkin_after_grant("x1", "NoSuchPlatform")) is None
+
+
+def _today_iso():
+    """今天（北京时间）的一个 UTC ISO 时间戳。"""
+    import datetime
+    from zoneinfo import ZoneInfo
+    cn = ZoneInfo("Asia/Shanghai")
+    now = datetime.datetime.now(datetime.timezone.utc).astimezone(cn)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def test_pending_skips_account_already_claimed_today_even_if_last_status_failed():
+    """今天已领到积分的账号，即使最后一条记录是 failed，也不能重新进待签队列。
+
+    真实事故：账号「failed → claimed → failed」后，lastStatus 变回 failed，
+    调度器把它重新排进待签队列；MiniMax 这类当天重复 claim 仍发积分的平台
+    于是被反复领取同一份积分。
+    """
+    import time
+    now_ms = int(time.time() * 1000)
+    stamp = _today_iso()
+    data = {"accounts": [
+        {"id": "a1", "platform": "WorkBuddy", "enabled": True, "present": True,
+         "checkin": {"enabled": True, "lastStatus": "failed", "lastRunAt": stamp}},
+    ], "checkins": [
+        {"accountId": "a1", "platform": "WorkBuddy", "ok": True, "status": "claimed",
+         "finishedAt": stamp},
+    ]}
+    ids = [a["id"] for a in ck._pending_accounts(data, now_ms, 300000)]
+    assert "a1" not in ids
+
+
+def test_run_checkins_all_skips_accounts_done_today(monkeypatch):
+    """手动「全部账号签到」默认跳过今天已签到过的账号，并把跳过项回传给调用方。"""
+    stamp = _today_iso()
+    store = {"accounts": [
+        {"id": "a1", "platform": "WorkBuddy", "account": "u1", "enabled": True, "present": True,
+         "checkin": {"enabled": True, "lastStatus": "claimed", "lastRunAt": stamp}},
+        {"id": "a2", "platform": "WorkBuddy", "account": "u2", "enabled": True, "present": True,
+         "checkin": {"enabled": True, "lastStatus": "never", "lastRunAt": None}},
+    ], "settings": {}, "checkins": [
+        {"accountId": "a1", "account": "u1", "platform": "WorkBuddy", "ok": True,
+         "status": "claimed", "finishedAt": stamp},
+    ]}
+    monkeypatch.setattr(ck, "get_platform", lambda: store)
+    monkeypatch.setattr(ck, "update_platform", lambda fn: fn(store))
+    called = []
+
+    async def fake(account):
+        called.append(account["id"])
+        return {"ok": True, "status": "claimed", "credit": 100, "message": "ok"}
+
+    monkeypatch.setattr(ck, "checkin_account", fake)
+    r = asyncio.run(ck.run_checkins())
+    assert called == ["a2"], called
+    assert [s["accountId"] for s in r["skipped"]] == ["a1"], r["skipped"]
+
+
+def test_run_checkins_force_rechecks_today_done_accounts(monkeypatch):
+    """force=True 时无视「今日已签到」跳过规则，显式重跑。"""
+    stamp = _today_iso()
+    store = {"accounts": [
+        {"id": "a1", "platform": "WorkBuddy", "account": "u1", "enabled": True, "present": True,
+         "checkin": {"enabled": True, "lastStatus": "claimed", "lastRunAt": stamp}},
+    ], "settings": {}, "checkins": [
+        {"accountId": "a1", "account": "u1", "platform": "WorkBuddy", "ok": True,
+         "status": "claimed", "finishedAt": stamp},
+    ]}
+    monkeypatch.setattr(ck, "get_platform", lambda: store)
+    monkeypatch.setattr(ck, "update_platform", lambda fn: fn(store))
+    called = []
+
+    async def fake(account):
+        called.append(account["id"])
+        return {"ok": True, "status": "claimed", "credit": 100, "message": "ok"}
+
+    monkeypatch.setattr(ck, "checkin_account", fake)
+    r = asyncio.run(ck.run_checkins(force=True))
+    assert called == ["a1"], called
+    assert r.get("skipped") == []

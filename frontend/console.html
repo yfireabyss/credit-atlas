@@ -587,7 +587,7 @@ async function renderOverview(){
   html+='<section class="kpi-grid">'
     +'<article class="card kpi" style="--accent:var(--blue);--glow:rgba(134,182,255,.07)"><div class="kpi-top"><span>账号总数</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value">'+fmt(total)+'</div><div class="kpi-foot"><b>'+fmt(a.enabled)+'</b> 个已启用</div></article>'
     +'<article class="card kpi" style="--accent:var(--mint);--glow:rgba(127,227,196,.06)"><div class="kpi-top"><span>账号健康度</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value">'+pct(rate)+'</div><div class="kpi-foot"><b>'+fmt(healthy)+'</b> / '+fmt(total)+' 个健康账号</div></article>'
-    +'<article class="card kpi" style="--accent:var(--amber);--glow:rgba(242,199,107,.07)"><div class="kpi-top"><span>今日签到成功</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(c.successAccounts)+'</div><div class="kpi-foot">共 '+fmt(c.today)+' 次尝试 · <b>'+fmt(c.successAccounts)+'</b> 个账号成功 · <b style="color:var(--red)">'+fmt(c.failedAccounts)+'</b> 个账号失败</div></article>'
+    +'<article class="card kpi" style="--accent:var(--amber);--glow:rgba(242,199,107,.07)"><div class="kpi-top"><span>今日签到成功</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(c.successAccounts)+'</div><div class="kpi-foot">共 '+fmt(c.today)+' 次请求 · <b>'+fmt(c.successAccounts)+'</b> 个账号今天签到成功过（含重复请求）· <b style="color:var(--red)">'+fmt(c.failedAccounts)+'</b> 个账号失败</div></article>'
     +'<article class="card kpi" style="--accent:var(--violet);--glow:rgba(182,164,255,.07)"><div class="kpi-top"><span>24h 网关请求</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(g.requests24h)+'</div><div class="kpi-foot">成功率 <b>'+pct(okRate)+'</b></div></article></section>';
 
   // 3) 双栏明细
@@ -707,18 +707,18 @@ function checkinSection(accounts,history,settings,summary){
   // KPI 卡片行
   html+='<div class="kpi-grid" style="margin-bottom:14px">'
     +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>今日获取积分</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(gainedToday)+'</div><div class="kpi-foot">今日签到成功领取累计（已领取不重复累计）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>今日成功领取积分账号</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(okAccountKeys)+'</div><div class="kpi-foot">成功领取积分的账号数（去重）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>今日成功签到账号</span><i class="kpi-icon">'+icon('success')+'</i></div><div class="kpi-value">'+fmt(successAcc)+'</div><div class="kpi-foot">成功领取或今日已签的账号数（去重）</div></article>'
+    +'<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>今日成功领取积分账号</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(okAccountKeys)+'</div><div class="kpi-foot">今天真的领到积分的账号数（去重）</div></article>'
+    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>今日已签到账号</span><i class="kpi-icon">'+icon('success')+'</i></div><div class="kpi-value">'+fmt(successAcc)+'</div><div class="kpi-foot">今天签到成功过的账号数，含平台回「已经领过了」的重复请求</div></article>'
     +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>参与自动签到</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value" id="kpi-checkin-autoready">'+fmt(autoReady)+'</div><div class="kpi-foot">已启用且允许自动签到的账号</div></article>'
     +'</div>';
   // 分平台今日积分明细（后端 platformStats 已按平台归并去重）
   var pfStats=Array.isArray(summary.platformStats)?summary.platformStats.slice():[];
   pfStats.sort(function(a,b){return (b.gained||0)-(a.gained||0)});
   var pfRows=pfStats.map(function(s){
-    return '<tr><td>'+ptag(s.platform||'')+'</td><td class="num">'+fmt(s.gained||0)+'</td><td class="num">'+fmt(s.claimedAccounts||0)+'</td><td class="num">'+fmt(s.alreadyOnlyAccounts||0)+'</td><td class="num">'+fmt(s.successAccounts||0)+'</td><td class="num">'+fmt(s.failedAccounts||0)+'</td></tr>';
+    return '<tr><td>'+ptag(s.platform||'')+'</td><td class="num">'+fmt(s.gained||0)+'</td><td class="num">'+fmt(s.claimedAccounts||0)+'</td><td class="num">'+fmt(s.successAccounts||0)+'</td><td class="num">'+fmt(s.failedAccounts||0)+'</td><td class="num">'+fmt(s.pendingAccounts||0)+'</td></tr>';
   }).join('');
-  html+='<div class="card-head" style="margin-top:14px"><div><h4 style="margin:0">各平台今日积分</h4><p>全部按账号去重。成功领取账号 + 仅已签账号 = 成功签到账号；同一账号同一天重复签到只算一次，因此列可相加核对。</p></div></div>';
-  html+=pfRows?('<div class="table-wrap" style="margin-bottom:14px"><table class="table responsive-table"><thead><tr><th>平台</th><th>今日获取积分</th><th>成功领取账号</th><th>仅已签账号</th><th>成功签到账号</th><th>失败账号</th></tr></thead><tbody>'+pfRows+'</tbody></table></div>'):empty('今日暂无平台签到数据','执行签到后按平台汇总显示。','checkin');
+  html+='<div class="card-head" style="margin-top:14px"><div><h4 style="margin:0">各平台今日积分</h4><p>每列都是「账号数」（同一账号当天重复签到只算一次）。今日获取积分按账号去重后累加，重复签到不重复计分。成功领取账号 ≤ 今日已签到账号（后者含平台回「已经领过了」的重复请求），失败 + 未签到 = 尚未签成的账号。</p></div></div>';
+  html+=pfRows?('<div class="table-wrap" style="margin-bottom:14px"><table class="table responsive-table"><thead><tr><th>平台</th><th>今日获取积分</th><th>成功领取账号</th><th>今日已签到账号</th><th>失败账号</th><th>未签到账号</th></tr></thead><tbody>'+pfRows+'</tbody></table></div>'):empty('今日暂无平台签到数据','执行签到后按平台汇总显示。','checkin');
   // 自动签到总开关 + 每账号独立开关
   html+='<div class="card" style="border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px;background:rgba(127,227,196,.03)">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">'

@@ -30,6 +30,15 @@ def _cst_date(ts: object) -> str:
         return raw[:10]
 
 
+def _checkin_capable_platforms() -> set[str]:
+    """支持签到的平台名集合（取插件注册表，不写死平台清单）。"""
+    out: set[str] = set()
+    for hook in provider_hub.all().values():
+        if hook.get("checkin") and hook.get("platform"):
+            out.add(str(hook["platform"]))
+    return out
+
+
 AUTO_MODE_META = [
     ("auto-free", "免费优先", "按用户自定义模型库顺序尝试，默认优先 0 倍率免费模型"),
     ("auto-speed", "速度优先", "按用户自定义模型库顺序尝试，默认优先低费率 Flash 模型"),
@@ -253,12 +262,19 @@ async def api_platform_overview(request: Request):
     claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
     already_list = [c for c in today_checkins if str(c.get("status") or "").lower() == "already"]
     failed_list = [c for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"]
+
+    # 账号级状态：每个账号今天只有一个终态，互相不重叠。
+    #   claimed —— 今天真的领到了积分
+    #   already —— 今天签到时平台回「已经领过了」（本次无新增积分）
+    #   failed  —— 今天签到失败
+    # 「今日已签到账号」= claimed ∪ already，这是签到成功的真实含义；
+    # already 是它的子集（一个账号今天先 claimed、后 already 属于正常重复请求），
+    # 所以两者不能并排成两个互斥的分类列，否则会出现「已签 6 / 成功 8」这种读不通的数。
     claimed_accounts = {_merge_key(c) for c in claimed_list}
     already_accounts = {_merge_key(c) for c in already_list}
-    # 成功账号 = 今日「成功领取」或「已签（今天已领过）」的去重账号
     success_accounts = claimed_accounts | already_accounts
-    # 只返回过「已签」、今天没实际领到积分的账号：与 claimed 互斥，
-    # 这样 已领取账号 + 仅已签账号 == 成功账号，三列可以直接相加核对。
+    # 「仅今日已签过」：今天只有 already、没有 claimed 的账号（本次没加积分）。
+    # 与 claimed 互斥，两者相加等于成功账号。
     already_only_accounts = already_accounts - claimed_accounts
     attempted_accounts = {_merge_key(c) for c in today_checkins}
     failed_accounts = attempted_accounts - success_accounts
@@ -272,7 +288,7 @@ async def api_platform_overview(request: Request):
         pf = k.split("|", 1)[0]
         by_platform_gain[pf] = round(by_platform_gain.get(pf, 0.0) + v, 2)
 
-    # 分平台明细：今日获取积分 / 领取账号 / 已签账号 / 成功账号 / 失败账号
+    # 分平台明细：今日获取积分 / 成功领取账号 / 仅已签过账号 / 今日已签到账号 / 失败账号
     def _pf(c: dict) -> str:
         return str(c.get("platform") or "")
 
@@ -300,6 +316,19 @@ async def api_platform_overview(request: Request):
     _pf_attempted: dict[str, set] = {}
     for c in today_checkins:
         _pf_attempted.setdefault(_pf(c), set()).add(_merge_key(c))
+    # 各平台「可签账号」总数：账号池里 enabled + present + 允许自动签到的账号。
+    # 与「今日已签到 + 失败」对比，才能看出还有几个今天根本没签上。
+    checkin_platforms = _checkin_capable_platforms()
+    _pf_eligible: dict[str, set] = {}
+    for a in accounts:
+        if a.get("present") is False or a.get("enabled") is False:
+            continue
+        if (a.get("checkin") or {}).get("enabled") is False:
+            continue
+        pf = str(a.get("platform") or "")
+        if pf not in checkin_platforms:
+            continue
+        _pf_eligible.setdefault(pf, set()).add(f"{pf}|{a.get('id') or ''}")
     for pf, row in pstats.items():
         ca = _pf_claimed.get(pf, set())
         aa = _pf_already.get(pf, set())
@@ -310,7 +339,16 @@ async def api_platform_overview(request: Request):
         row["successAccounts"] = len(sa)
         row["attemptedAccounts"] = len(at)
         row["failedAccounts"] = len(at - sa)
+        row["eligibleAccounts"] = len(_pf_eligible.get(pf, set()))
+        row["pendingAccounts"] = len(_pf_eligible.get(pf, set()) - at)
         row["gained"] = round(float(by_platform_gain.get(pf, 0.0)), 2)
+    # 池里有账号、但今天一条记录都没有的平台，也要出现在明细里（pending 才有意义）
+    for pf, elig in _pf_eligible.items():
+        if pf in pstats:
+            continue
+        row = _prow(pf)
+        row["eligibleAccounts"] = len(elig)
+        row["pendingAccounts"] = len(elig)
     platform_stats = sorted(pstats.values(), key=lambda x: (-float(x.get("gained") or 0), x["platform"]))
 
     # 24h 网关请求统计

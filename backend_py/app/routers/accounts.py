@@ -54,7 +54,8 @@ async def api_platform_checkins_run(request: Request):
         return err
     body = await _body(request)
     account_id = body.get("accountId") or body.get("id")
-    result = await _checkins.run_checkins(str(account_id) if account_id else None)
+    force = bool(body.get("force") or False)
+    result = await _checkins.run_checkins(str(account_id) if account_id else None, force=force)
     return result
 
 
