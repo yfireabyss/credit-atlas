@@ -132,12 +132,17 @@ async def api_platform_settings_patch(request: Request):
     _, err = _require_admin(request)
     if err:
         return err
-    from ..platform_state import get_platform as _gp, save_platform
-    data = _gp()
+    from ..platform_state import get_platform as _gp, update_platform
     body = await _body(request)
-    data.setdefault("settings", {}).update(body)
-    save_platform(data)
-    return {"ok": True, "settings": data["settings"]}
+
+    def _apply(data: dict) -> dict:
+        # 原子读-改-写：走 save_platform(整份快照) 会被并发的其它写入方
+        # （gateway 标号、探活写回等）用旧快照覆盖回来，改了等于没改。
+        data.setdefault("settings", {}).update(body)
+        return data["settings"]
+
+    settings = update_platform(_apply)
+    return {"ok": True, "settings": settings}
 
 
 @router.get("/api/platform/models")

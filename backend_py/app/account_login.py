@@ -287,7 +287,7 @@ try:  # 启动时恢复未过期会话（容器重启/重建后授权可继续�
 except Exception:
     pass
 
-from .platform_state import get_platform, save_platform
+from .platform_state import get_platform, save_platform, update_platform
 from . import provider_hub
 from . import accounts as _accounts
 from . import account_probe as _probe
@@ -335,8 +335,23 @@ async def _probe_saved_account(platform: str, acc: dict) -> dict:
         return {}
     try:
         res = await _probe.probe_account(target)
-        _probe.apply_probe(target, res, data)
-        save_platform(data)
+        # 原子读-改-写：探活结果与账号级不可用记录一起落盘，且不会把
+        # 期间别人改的 settings 覆盖回去（整份 save_platform(旧快照) 会）。
+        row_id = str(target.get("id") or target.get("accountId") or "")
+
+        def _apply(d: dict) -> dict:
+            row = None
+            for r in d.get("accounts") or []:
+                if str(r.get("id") or r.get("accountId") or "") == row_id:
+                    row = r
+                    break
+            if row is None:
+                row = dict(target)
+                d.setdefault("accounts", []).append(row)
+            _probe.apply_probe(row, res, d)
+            return row
+
+        target = update_platform(_apply)
     except Exception:
         return {}
     return {"healthy": target.get("healthy"), "status": target.get("status"),

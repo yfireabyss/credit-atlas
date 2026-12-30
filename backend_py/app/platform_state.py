@@ -22,6 +22,16 @@ def _write_json(path: str, data):
 def platform_path() -> str:
     return os.getenv("PLATFORM_FILE", os.path.join(settings.data_dir, "platform.json"))
 
+def settings_path() -> str:
+    """设置独立成文件：配置与运行态分开，写运行态不可能再吃掉设置。
+
+    platform.json 是一个 21 段、几百 KB 的混合状态文件（配置 + 账号行 + 运行态 + 日志），
+    全项目约 90 处写它。任何一处拿旧快照整份写回，都会把期间别人改的段覆盖掉——
+    2026-12-30 吃掉过账号级 auth 记录，2026-12-31 吃掉过 settings 里三个开关。
+    设置是最该独立的一份：它与运行态无关，且是用户唯一会频繁手动改的东西。
+    """
+    return os.getenv("SETTINGS_FILE", os.path.join(settings.data_dir, "settings.json"))
+
 def users_path() -> str:
     return os.getenv("USERS_FILE", os.path.join(settings.data_dir, "users.json"))
 
@@ -31,12 +41,62 @@ def apikeys_path() -> str:
 def auth_settings_path() -> str:
     return os.getenv("AUTH_SETTINGS_FILE", os.path.join(settings.data_dir, "auth-settings.json"))
 
+def _read_settings() -> dict:
+    """读设置文件；不存在时回落到 platform.json 里的旧副本（迁移路径）。"""
+    path = settings_path()
+    if os.path.isfile(path):
+        doc = _read_json(path, {})
+        if isinstance(doc, dict):
+            return doc.get("settings") if isinstance(doc.get("settings"), dict) else doc
+    return {}
+
+
+def _write_settings(settings: dict) -> None:
+    _write_json(settings_path(), {"version": 1, "settings": settings})
+
+
 def get_platform() -> dict:
-    return _read_json(platform_path(), {"version": 2, "settings": {}, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []})
+    """读整份状态：platform.json 的运行态 + settings.json 的设置（合并成一份视图）。
+
+    合并视图保证现有代码读 data["settings"] 的地方一行都不用改；
+    写的时候 settings 会被拆回自己的文件（见 save_platform / update_platform）。
+    """
+    base = _read_json(platform_path(), {"version": 2, "settings": {}, "accounts": [],
+                                        "virtualKeys": [], "models": {}, "upstreams": []})
+    if not isinstance(base, dict):
+        base = {"version": 2, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []}
+    settings_doc = _read_settings()
+    if not settings_doc:
+        # 首次迁移：settings.json 还没有，就从 platform.json 里把旧的搬过去
+        legacy = base.get("settings")
+        if isinstance(legacy, dict) and legacy:
+            try:
+                _write_settings(legacy)
+            except Exception:
+                pass
+    base["settings"] = settings_doc if settings_doc else (base.get("settings") if isinstance(base.get("settings"), dict) else {})
+    return base
+
+
+def _split_settings(data: dict) -> tuple[dict, dict]:
+    """把合并视图拆回「运行态部分 + 设置部分」（不改调用方的字典）。"""
+    out = {k: v for k, v in data.items() if k != "settings"}
+    settings = data.get("settings")
+    return out, (settings if isinstance(settings, dict) else {})
+
 
 def save_platform(data: dict):
+    """整份写回：设置写自己的文件，其余写 platform.json。
+
+    设置只在**内容真的变了**时才落盘，避免每次运行态写都去动设置文件。
+    """
     with _LOCK:
-        _write_json(platform_path(), data)
+        body, settings = _split_settings(data)
+        _write_json(platform_path(), body)
+        # 只有**带着 settings 键**的写方才有资格改设置文件；只拿到运行态的写方
+        # （手里那份字典根本没有 settings）不能把它当成「设置为空」写回去。
+        if "settings" in data and settings != _read_settings():
+            _write_settings(settings)
 
 def get_users() -> dict:
     return _read_json(users_path(), {})
@@ -77,16 +137,28 @@ def users_public() -> list[dict]:
 
 
 def update_platform(mutate):
-    """原子读改写 platform.json：读最新 → 交给 mutate 修改 → 写回，全程持锁。
+    """原子读改写：读最新 → 交给 mutate 修改 → 写回，全程持锁。
 
     用途：需要「读一份快照、做一段 await、再写回」的模块（**不可**沿用旧快照整份覆盖，
     否则会吃掉别的并发写），改为每个账号一次很小的「读→改→写」窗口。
     mutate(data) 返回非 None 时把该值作为返回值。
+
+    设置独立成文件后，这里写回 platform.json 的是运行态部分；
+    设置若被 mutate 改动且与文件里的不同，只在**那时**单独落一次 settings.json。
     """
     with _LOCK:
-        data = _read_json(platform_path(), {"version": 2, "settings": {}, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []})
+        base = _read_json(platform_path(), {"version": 2, "accounts": [], "virtualKeys": [],
+                                            "models": {}, "upstreams": []})
+        if not isinstance(base, dict):
+            base = {"version": 2, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []}
+        settings_before = _read_settings()
+        data = dict(base)
+        data["settings"] = dict(settings_before)
         r = mutate(data)
-        _write_json(platform_path(), data)
+        body, settings_after = _split_settings(data)
+        _write_json(platform_path(), body)
+        if settings_after != settings_before:
+            _write_settings(settings_after)
         return r
 
 

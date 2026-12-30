@@ -1,5 +1,35 @@
 # 变更记录
 
+## [0.2.6.SETTINGSFILE] - 2026-12-31 · 未发布
+
+### 设置独立成 settings.json（配置与运行态分离）
+- `platform.json` 一直是**混合状态文件**：21 个顶层段、428 KB，同时装着配置（settings/models/upstreams/virtualKeys）、
+  账号行（手机号/uid 是配置，status/healthy/lastProbeAt/cooldown 是运行态）与运行态/日志
+  （accountAvailability/accountModelFreeze/accountRotation/checkins/refreshState/modelProbe…）。
+  全项目约 90 处写它，任何一处拿旧快照整份写回都会吃掉别人刚改的段——
+  2026-12-30 吃掉过账号级 `auth` 记录，2026-12-31 吃掉过 `settings` 里三个开关。
+- 现在**设置独立成 `settings.json`**：`get_platform()` 读时合并（现有读 `data["settings"]` 的代码一行不用改），
+  `save_platform()` / `update_platform()` 写时拆分，设置只在内容真的变了才落盘。
+  运行态写方整份写回 `platform.json` 时，**再也碰不到设置**。
+- 只拿到运行态（字典里没有 `settings` 键）的写方不写设置文件——不会把设置当成「空」写回去。
+- 兼容：旧数据首次读取自动把 `platform.json` 里的 `settings` 迁移到 `settings.json`。
+- 顺带把「点修改写方」统一到原子 `update_platform(mutate)`：设置 PATCH、gateway 的账号标号与
+  账号-模型冻结、授权完成后的立即探测、账号管理的单账号/批量/导入后探活。
+
+## [0.2.6.SETTINGSATOMIC] - 2026-12-31 · 未发布
+
+### 修「设置改完又被写回吃掉」+ 把探活开关放到设置页
+- 根因：`get_platform()` → 改一行 → `save_platform(整份旧快照)` 不是原子操作。
+  账号大批 401 期间，gateway 的标号、探活写回等路径各自持有旧快照再整份写回，
+  把期间别人改的 `settings` 整段覆盖回去——昨晚关掉的「授权后探活/签到」
+  第二天早上就不见了（`checkinEnabled:false` 留着，晚加的三个键消失）。
+- 改为原子读-改-写（持锁的 `update_platform(mutate)`）：设置 PATCH、
+  gateway 的账号标号与账号-模型冻结、授权完成后的立即探测、
+  账号管理的单账号/批量/导入后探活，全部走 `update_platform`。
+- 前端「系统设置」页新增一组显式开关：**授权后立即探活 / 授权后立即签到 / 后台定时巡检账号**，
+  默认仍为开，文案说明关掉的理由（新号在第一次真实对话前不向上游发任何请求）。
+- 新增 `test_settings_not_clobbered.py`；`test_probe_saved_account.py` 改按 `update_platform` 打桩。
+
 ## [0.2.6.WBOFFICIAL] - 2026-12-30 · 未发布
 
 ### WorkBuddy 出站头改为与官方 WorkBuddy 桌面客户端 5.11.6 逐字段对齐

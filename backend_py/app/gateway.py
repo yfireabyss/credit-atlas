@@ -405,25 +405,28 @@ def _mark_account_invalid(acc: dict, reason: str, error: str) -> None:
     if not aid:
         return
     try:
-        from .platform_state import get_platform, save_platform
-        data = get_platform()
+        from .platform_state import update_platform
         plat = str(acc.get("platform") or "").lower()
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-        changed = False
-        for row in data.get("accounts") or []:
-            if str(row.get("id") or row.get("accountId") or "") != aid:
-                continue
-            if plat and str(row.get("platform") or "").lower() != plat:
-                continue
-            if row.get("healthy") is False and str(row.get("status") or "") == "invalid":
+
+        def _apply(data: dict) -> int:
+            changed = False
+            for row in data.get("accounts") or []:
+                if str(row.get("id") or row.get("accountId") or "") != aid:
+                    continue
+                if plat and str(row.get("platform") or "").lower() != plat:
+                    continue
+                if row.get("healthy") is False and str(row.get("status") or "") == "invalid":
+                    break
+                row.update({"healthy": False, "status": "invalid",
+                            "lastError": str(error or "")[:300], "lastProbeError": str(error or "")[:300],
+                            "lastProbeAt": now_iso, "invalidReason": reason, "updatedAt": now_iso})
+                changed = True
                 break
-            row.update({"healthy": False, "status": "invalid",
-                        "lastError": str(error or "")[:300], "lastProbeError": str(error or "")[:300],
-                        "lastProbeAt": now_iso, "invalidReason": reason, "updatedAt": now_iso})
-            changed = True
-            break
-        if changed:
-            save_platform(data)
+            return changed
+
+        # 原子读-改-写：整份 save_platform(旧快照) 会把期间别人改的设置覆盖回去。
+        update_platform(_apply)
     except Exception:
         pass
 
@@ -1243,24 +1246,27 @@ def _parse_reset_simple(msg: str) -> int | None:
 def _freeze_account_model(acc: dict, model_id: str, reason: str, error: str, until_ms: int | None) -> None:
     """把「账号-模型」写入 platform.json 的 accountModelFreeze，供限流冻结看板与冷却倒计时展示。"""
     try:
-        from .platform_state import get_platform, save_platform
-        data = get_platform()
-        fm = data.get("accountModelFreeze")
-        if not isinstance(fm, dict):
-            fm = {}
-            data["accountModelFreeze"] = fm
+        from .platform_state import update_platform
         aid = acc.get("id") or acc.get("accountId")
         key = f"{aid}\x00{model_id}"
-        prev = fm.get(key) if isinstance(fm.get(key), dict) else {}
-        now = int(time.time() * 1000)
-        until = until_ms if until_ms and until_ms > now else now + int((data.get("settings") or {}).get("accountModelCooldownMs") or 1800000)
-        rec = {"accountId": aid, "platform": acc.get("platform") or "", "account": acc.get("account"),
-               "accountIdText": acc.get("accountId"), "modelId": model_id, "modelKey": str(model_id).lower(),
-               "reason": reason, "error": str(error or "")[:300],
-               "consecutiveFreezes": int(prev.get("consecutiveFreezes") or 0) + 1,
-               "frozenAt": prev.get("frozenAt") or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-               "frozenUntil": int(until)}
-        fm[key] = rec
-        save_platform(data)
+
+        def _apply(data: dict) -> int:
+            fm = data.get("accountModelFreeze")
+            if not isinstance(fm, dict):
+                fm = {}
+                data["accountModelFreeze"] = fm
+            prev = fm.get(key) if isinstance(fm.get(key), dict) else {}
+            now = int(time.time() * 1000)
+            until = until_ms if until_ms and until_ms > now else now + int(
+                (data.get("settings") or {}).get("accountModelCooldownMs") or 1800000)
+            fm[key] = {"accountId": aid, "platform": acc.get("platform") or "", "account": acc.get("account"),
+                       "accountIdText": acc.get("accountId"), "modelId": model_id,
+                       "modelKey": str(model_id).lower(), "reason": reason, "error": str(error or "")[:300],
+                       "consecutiveFreezes": int(prev.get("consecutiveFreezes") or 0) + 1,
+                       "frozenAt": prev.get("frozenAt") or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                       "frozenUntil": int(until)}
+            return 1
+
+        update_platform(_apply)
     except Exception:
         pass
