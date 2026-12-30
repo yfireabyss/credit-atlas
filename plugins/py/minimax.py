@@ -993,6 +993,8 @@ plugin = {
         # 能力按官方《模型对比》(guides/text-models-matrix, 2026-12-30)：M4 / M3.1-Flash / M3 均为 1M 上下文、
         # 输入含视频；默认输出 128K（最大 256K / 512K 见各条）。思考档位：M4 / M3.1-Flash 强制 adaptive、
         # effort 五档（默认 max）；M3 可开关、不支持深度调节。
+        {"id": "minimax-m2.7", "name": "MiniMax-M2.7", "modelId": "MiniMax-M2.7",
+         "contextWindow": 200000, "maxTokens": 8192, "input": ["text", "image"], "tools": True},
         {"id": "minimax-m3", "name": "MiniMax-M3", "modelId": "MiniMax-M3",
          "contextWindow": 1000000, "maxTokens": 524288, "input": ["text", "image", "video"], "tools": True},
         {"id": "minimax-m3.1-flash", "name": "MiniMax-M3.1-Flash", "modelId": "MiniMax-M3.1-Flash",
