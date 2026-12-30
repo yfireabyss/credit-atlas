@@ -78,6 +78,33 @@ git tag v0.2.2 && git push origin v0.2.2
 `.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →
 打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
 
+## 构建缓存（更新快慢的关键）
+
+更新时 `update.sh` 会在部署机上执行 `docker compose up -d --build`。**构建耗时几乎全部来自
+镜像里 `apt-get install` + `playwright install --with-deps chromium` 这一层**（约 100MB / 111 个包）。
+Docker 按层缓存：只要这一层的**指令文本一字不变**，命中缓存后整次重建约 **1～2 秒**。
+
+### 什么会让缓存失效（导致又跑一遍几十分钟的 apt 下载）
+
+| 改动 | 后果 |
+|---|---|
+| 改 `backend_py/Dockerfile` 里 apt 源那一行（如换镜像源） | 该层缓存作废 → 重下 ~100MB |
+| 改 `backend_py/requirements.txt` | pip 层缓存作废 → 重新装依赖（apt 层仍在） |
+| 改 `_token_crypto.py`（crypto-builder 阶段） | 只重编 `.so`，不影响 apt 层 |
+| `docker builder prune` / 磁盘压力清理缓存 | 全部作废 |
+
+> **规约**：镜像源一经选定不要再改。当前固定为 `mirrors.aliyun.com`
+> （tuna 对 t430 的 debian pool 会 403，官方源在 t430 只有 ~270KB/s）。
+> 真要换源，就把换源当作一次「重建成本」提前安排。
+
+### 怎么确认缓存还在命中
+
+```bash
+cd /home/fireabyss/credit-mcp
+docker compose build credit-pool-service-mcp 2>&1 | grep -E "CACHED|apt-get update"
+# 期望：apt 那层输出 CACHED，整次构建 1～2 秒
+```
+
 ## 部署事故的根因与防治
 
 事故：部署目录只更新了部分文件（`platform_settings.py` 新版导入了 `platform_catalog`，但
