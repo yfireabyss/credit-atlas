@@ -1,7 +1,7 @@
 {
  "algorithm": "sha256",
  "files": {
-  "VERSION": "be3c6d2c6c406a64d44f0b6464a887e290416dd90c524094485b1be00936d6d7",
+  "VERSION": "5b57e3b8c153d1d33b0c0f1ee29d3de1bf93232ed95aa78b80fe885e99faa915",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "caa868fe07a4429e38ad4a360f85e87ed2dd7b926933b38f7c2e8f31548bf1ad",
   "backend_py/app/account_probe.py": "0c431aca1c8c3354b10685c3376502e6734842269a26a7f90e59cda82e8add1a",
@@ -132,6 +132,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "5bac0d298a746e50d5690d2b107777e6d950ee93be4d5df9019c42d1cde4919d"
  },
- "generatedAt": "2026-12-30T07:31:47Z",
- "version": "0.2.6"
+ "generatedAt": "2026-12-30T07:31:55Z",
+ "version": "0.2.7"
 }
