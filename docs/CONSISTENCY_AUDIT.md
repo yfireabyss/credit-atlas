@@ -156,3 +156,14 @@
 **部署踩到的坑（已修，写入 OPERATIONS.md）**：`scp` 到 t430 的文件为 root:600，docker build 后镜像里变 0 字节 → 容器 `ImportError/AttributeError` 起不来（这就是「连不上模型」的原因）。以后 scp 后必须 `chmod 644`，必要时 `--no-cache` 重建。
 
 现状：api.py 233 条 `@app.` 装饰器仍在，后续新路由一律进 `routers/<域>.py`，老路由按域逐步迁出。
+
+### 路由拆分第二批（同轮）
+
+| 项 | 内容 |
+|---|---|
+| `routers/auth.py` | 新增：`/api/login`、`/api/auth/refresh`、`/api/auth/logout`、`/api/auth/settings` GET/PATCH、`/api/me`（含 `/v1` 别名，12 条装饰器） |
+| `api_deps.py` | 新增 `_issue_login`、`_public_key`（原在 api.py），api.py 从 api_deps 重导出 |
+| `api.py` | 3704 → 约 3390 行；`@app.` 254 → 221 |
+| 文档 | `ARCHITECTURE.md` 新增第五节「模块间调用接口（内部 API 约定）」：依赖方向单向（routers → api_deps + 领域模块；领域模块不得 import api；插件只走 provider_hub + `_core.core()`），各层可调用/不可做清单，内部公开 API 清单（accounts/platform_state/api_deps） |
+
+线上验证：`/api/login`、`/api/me`、`/api/auth/settings`、`/v1/api/me`、`/api/dashboard`、`/api/auth/logout` 全部 200；容器 `loaded=11 failed=0`。
