@@ -1,5 +1,17 @@
 # 变更记录
 
+## [0.2.6.3952762] - 2026-12-30 · 未发布
+
+### MiniMax refreshToken 到期入账 + 到期前自动续期
+- 官方 `/oauth2/token` 响应只带 `expires_in=43200`（accessToken 12h），不带 refreshToken 到期字段；按线上口径（有效期 1 天、一次性轮换）落库 `refreshExpiresAtMs = 签发/刷新时刻 + 24h`（`MINIMAX_REFRESH_TTL_HOURS` 可调）。
+- 核心续期排期 `_due_account_ids` 接入 `ahead_ms` 与 `refreshExpiresAtMs`：accessToken 临期或 refreshToken 到期前 12h 内都会触发刷新。
+- MiniMax 刷新成功后把 `expiresAtMs / refreshExpiresAtMs / obtainedAtMs` 同步回 `platform.json` 账号行，并写 `refreshed_at_ms`（此前一直为 0）。
+- 续期加跨进程文件锁 `.refresh.lock`，防止两个 worker 同用一枚一次性 refreshToken 造成 `invalid_grant`。
+
+### 删除账号需当前登录密码
+- `DELETE /api/platform/accounts/{id}` 必须携带当前登录账户的 `password`，缺失 400、密码错 403。
+- 账号管理页删除按钮改为弹窗输入当前登录密码后确认删除。
+
 ## [0.2.6.3c3f14f] - 2026-12-30 · 未发布
 
 ### 可用性探测改为并发

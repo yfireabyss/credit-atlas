@@ -78,11 +78,48 @@ async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = No
             "accessToken": str(data.get("access_token")),
             "expiresAtMs": now + int(data.get("expires_in") or 0) * 1000,
             "obtainedAtMs": now,
+            "refreshedAtMs": now,
         }
         if data.get("refresh_token"):
             new_cred["refreshToken"] = str(data.get("refresh_token"))
+            # 一次性轮换：新的 refresh_token 从本次刷新时刻起重新计 1 天
+            new_cred["refreshExpiresAtMs"] = now + pool.REFRESH_TOKEN_TTL_MS
         pool.upsert({"id": acc.get("id"), "label": label}, new_cred)
+        try:
+            _sync_account_expiry(str(acc.get("id") or ""), label, new_cred)
+        except Exception:
+            pass
         results.append({"platform": "MiniMax", "account": label, "ok": True,
                         "expiresAtMs": new_cred["expiresAtMs"],
                         "rotated": bool(data.get("refresh_token"))})
     return results
+
+
+def _sync_account_expiry(uid: str, label: str, cred: dict) -> None:
+    """刷新成功后把新的到期时间同步回 platform.json 账号行。
+
+    核心的续期窗口读的是账号行的 expiresAtMs / refreshExpiresAtMs / obtainedAtMs；
+    不同步的话排期一直用旧值（此前账号行停在旧到期时间、obtainedAtMs 为空）。
+    """
+    from ._core import core
+    ps = core("platform_state")
+
+    def _mut(data: dict) -> int:
+        n = 0
+        for row in data.get("accounts") or []:
+            if str(row.get("platform") or "").lower() != "minimax":
+                continue
+            if str(row.get("accountId") or "") != uid and str(row.get("account") or "") != label:
+                continue
+            row["expiresAtMs"] = cred.get("expiresAtMs")
+            row["refreshExpiresAtMs"] = int(cred.get("refreshExpiresAtMs") or 0)
+            row["obtainedAtMs"] = int(cred.get("obtainedAtMs") or 0)
+            row["refreshable"] = True
+            row["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            n += 1
+        return n
+
+    try:
+        ps.update_platform(_mut)
+    except Exception:
+        pass
