@@ -131,9 +131,12 @@ from .routers import upstreams as _r_upstreams  # noqa: E402
 from .routers import console as _r_console  # noqa: E402
 from .routers import security_extra as _r_security_extra  # noqa: E402
 
-for _mod in (_r_health, _r_auth, _r_users, _r_monitoring, _r_plugins, _r_providers,
+# ⚠️ health.router 里有 /v1/{rest:path} 通配别名，必须最后挂载，否则会抢走 /v1/models、
+# /v1/chat/completions 等具体网关路由（先匹配者胜）。
+for _mod in (_r_auth, _r_users, _r_monitoring, _r_plugins, _r_providers,
              _r_platform_settings, _r_accounts, _r_account_login, _r_gateway,
-             _r_virtual_keys, _r_rotation, _r_upstreams, _r_console, _r_security_extra):
+             _r_virtual_keys, _r_rotation, _r_upstreams, _r_console, _r_security_extra,
+             _r_health):
     app.include_router(_mod.router)
 
 
