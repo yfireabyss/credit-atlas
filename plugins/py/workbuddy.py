@@ -22,12 +22,9 @@ def _get(ctx, key, default=None):
 
 
 def _platform_module():
-    """按容器（app）与仓库本机布局（backend_py.app）两种方式导入核心模块。"""
-    try:
-        from app import platform_state  # 容器内：/app/app
-    except ImportError:  # 本机仓库布局
-        from backend_py.app import platform_state
-    return platform_state
+    """取核心 platform_state（走插件白名单内的 _core.core，不直接 import app.*）。"""
+    from workbuddy_impl._core import core
+    return core("platform_state")
 
 
 def _admin_guard(auth, request):
@@ -73,8 +70,8 @@ def on_load(ctx):
             return {}
 
     def _wb_accounts(data):
-        return [a for a in (data.get("accounts") or [])
-                if str(a.get("platform") or "").lower() == "workbuddy"]
+        from workbuddy_impl._core import core as _core_fn
+        return _core_fn("accounts").accounts_for_platform(data, "WorkBuddy")
 
     def _wb_models(data):
         models = data.get("models") or {}
@@ -127,6 +124,15 @@ def on_load(ctx):
         }
 
     def accounts_view(request):
+        try:
+            return _accounts_view_impl(request)
+        except Exception as exc:
+            from workbuddy_impl._core import core as _core
+            _core("error_log").error("plugin_handler_failed", exc, component="workbuddy", plugin_id="workbuddy",
+                                     origin="plugin", path=getattr(request, "url", ""))
+            raise
+
+    def _accounts_view_impl(request):
         denied = _admin_guard(auth, request)
         if denied:
             return denied
@@ -165,11 +171,8 @@ def on_load(ctx):
         aid = str(account_id or "").strip()
         if not aid:
             return None
-        acc = None
-        for a in _data().get("accounts") or []:
-            if str(a.get("id")) == aid or str(a.get("accountId")) == aid:
-                acc = a
-                break
+        from workbuddy_impl._core import core as _core_fn
+        acc = _core_fn("accounts").find_account(_data(), aid)
         uid = str((acc or {}).get("accountId") or aid)
         try:
             settings = _core_cfg().settings
@@ -192,8 +195,7 @@ def on_load(ctx):
         q = getattr(request, "query_params", None) or {}
         account_id = str(q.get("accountId") or q.get("id") or "")
         if not account_id:
-            data = _data()
-            wb = [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").lower() == "workbuddy"]
+            wb = _wb_accounts(_data())
             accs = [a for a in wb if a.get("healthy") or a.get("status") == "active"]
             if accs:
                 account_id = str(accs[0].get("id"))
@@ -326,8 +328,13 @@ def on_load(ctx):
             reg("workbuddy", hooks)
         elif hub is not None and hasattr(hub, "register"):
             hub.register("workbuddy", hooks)
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from workbuddy_impl._core import core as _core
+            _core("error_log").error("provider_register_failed", exc, component="workbuddy",
+                                     plugin_id="workbuddy", origin="plugin")
+        except Exception:
+            pass
     return status
 
 

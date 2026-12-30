@@ -8,7 +8,7 @@ async def search_workbuddy(query: str, max_results: int = 10, agentic: bool = Fa
     ps = core("platform_state")
     settings = core("config").settings
     data = ps.get_platform()
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts = [a for a in core("accounts").accounts_for_platform(data, "WorkBuddy") if a.get("enabled", True)]
     accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
     last = "没有可用的 WorkBuddy 账号"
     for acc in accounts[:5]:
@@ -25,6 +25,6 @@ async def search_workbuddy(query: str, max_results: int = 10, agentic: bool = Fa
 def search_status() -> dict:
     ps = core("platform_state")
     data = ps.get_platform() or {}
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts = [a for a in core("accounts").accounts_for_platform(data, "WorkBuddy") if a.get("enabled", True)]
     ready = [a for a in accounts if a.get("healthy")]
     return {"accounts": len(accounts), "ready": len(ready)}

@@ -13,7 +13,7 @@ async def direct_test(body: dict | None = None) -> dict:
     salt = direct.read_workbuddy_salt(settings.cred_dir, settings.data_dir)
     if not salt:
         return {"ok": False, "error": "WorkBuddy 设备盐缺失", "results": []}
-    accounts = [a for a in (data.get("accounts") or []) if str(a.get("platform")) == "WorkBuddy" and a.get("enabled", True)]
+    accounts = [a for a in core("accounts").accounts_for_platform(data, "WorkBuddy") if a.get("enabled", True)]
     accounts.sort(key=lambda a: (0 if a.get("healthy") else 1, a.get("priority") or 100))
     results = []
     ok_any = False
