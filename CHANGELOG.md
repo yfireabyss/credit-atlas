@@ -1,5 +1,23 @@
 # 变更记录
 
+## [0.2.6.STATEDB] - 2026-12-31 · 未发布
+
+### 账号状态与账号级运行态进 MySQL（行级粒度，支持并发）
+- 新增 `backend_py/app/state_store.py`：
+  - `account_state` 表：一行 = 一个账号行（整行 JSON，字段演进不必改表）；
+  - `state_entries` 表：一行 = 一条账号级运行态记录（`section` + `entry_key`），
+    覆盖可用性、账号-模型冻结、轮换计数三段。
+- `platform_state` 的读路径以 MySQL 为准：`get_platform()` / `update_platform()` 都读
+  **合并视图**（JSON 的其余段 + DB 的账号行与运行态），现有读 `data["accounts"]`、
+  `data["accountAvailability"]` 的代码一行不用改。
+- 写路径：账号行与运行态按**行**写进 MySQL——改 A 账号不会碰到 B 账号，
+  改 A 账号的可用性记录不会碰到 B 账号的。整份写回语义保留（不在列表里的行会被删），
+  删除带护栏：只删 `updated_at_ms` 不晚于本次写入起始时刻的行，另一个 worker 刚写的行不会被误删。
+- DB 不可用时回落 platform.json 里的副本（降级但不出错）；首次读取自动把 JSON 里的
+  账号与运行态导入数据库。
+- `settings` 仍单独放 `settings.json`（配置量小、与运行态无关、已隔离）。
+- 新增 `test_state_store.py`（本机无 MySQL 时跳过；生产等价验证在 t430 容器内执行）。
+
 ## [0.2.6.FLOCK] - 2026-12-31 · 未发布
 
 ### platform.json 加跨进程写锁（多 worker 下不再丢更新）

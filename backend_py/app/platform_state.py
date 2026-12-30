@@ -128,6 +128,28 @@ def _get_platform_locked() -> dict:
             except Exception:
                 pass
     base["settings"] = settings_doc if settings_doc else (base.get("settings") if isinstance(base.get("settings"), dict) else {})
+    # 账号行与账号级运行态以 MySQL 为准（行级粒度，多 worker 并发不互相覆盖）。
+    # DB 不可用时回落到 platform.json 里的副本（降级但不出错）。
+    try:
+        from . import state_store as _ss
+        accounts = _ss.read_accounts()
+        if accounts is not None:
+            if not accounts and base.get("accounts"):
+                # 首次迁移：表是空的、JSON 里有 → 导入一次
+                _ss.write_accounts(base.get("accounts") or [])
+                accounts = base.get("accounts") or []
+            base["accounts"] = accounts
+        for section in _ss.ENTRY_SECTIONS:
+            entries = _ss.read_entries(section)
+            if entries is None:
+                continue
+            legacy = base.get(section)
+            if not entries and isinstance(legacy, dict) and legacy:
+                _ss.write_entries(section, legacy)
+                entries = legacy
+            base[section] = entries
+    except Exception:
+        pass
     return base
 
 
@@ -146,6 +168,18 @@ def save_platform(data: dict):
     with _FileLock(exclusive=True):
         body, settings = _split_settings(data)
         _write_json(platform_path(), body)
+        # 账号行与账号级运行态以 MySQL 为准（整份写回语义 + 护栏）。
+        try:
+            from . import state_store as _ss
+            accounts = body.get("accounts")
+            if isinstance(accounts, list):
+                _ss.write_accounts(accounts)
+            for section in _ss.ENTRY_SECTIONS:
+                entries = body.get(section)
+                if isinstance(entries, dict):
+                    _ss.write_entries(section, entries)
+        except Exception:
+            pass
         # 只有**带着 settings 键**的写方才有资格改设置文件；只拿到运行态的写方
         # （手里那份字典根本没有 settings）不能把它当成「设置为空」写回去。
         if "settings" in data and settings != _read_settings():
@@ -200,18 +234,27 @@ def update_platform(mutate):
     设置若被 mutate 改动且与文件里的不同，只在**那时**单独落一次 settings.json。
     """
     with _FileLock(exclusive=True):
-        base = _read_json(platform_path(), {"version": 2, "accounts": [], "virtualKeys": [],
-                                            "models": {}, "upstreams": []})
-        if not isinstance(base, dict):
-            base = {"version": 2, "accounts": [], "virtualKeys": [], "models": {}, "upstreams": []}
+        # 用与 get_platform() 相同的合并视图：账号行与运行态来自 MySQL，
+        # 否则这里会把 platform.json 里的旧副本写回数据库，覆盖别人刚改的账号。
+        data = _get_platform_locked()
         settings_before = _read_settings()
-        data = dict(base)
-        data["settings"] = dict(settings_before)
         r = mutate(data)
         body, settings_after = _split_settings(data)
         _write_json(platform_path(), body)
         if settings_after != settings_before:
             _write_settings(settings_after)
+        # 账号行与账号级运行态以 MySQL 为准
+        try:
+            from . import state_store as _ss
+            accounts = body.get("accounts")
+            if isinstance(accounts, list):
+                _ss.write_accounts(accounts)
+            for section in _ss.ENTRY_SECTIONS:
+                entries = body.get(section)
+                if isinstance(entries, dict):
+                    _ss.write_entries(section, entries)
+        except Exception:
+            pass
         return r
 
 

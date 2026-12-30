@@ -24,7 +24,7 @@
   "backend_py/app/main.py": "7c2b35acc73aad2de23a0d40fa2e1acc22f50c8980f12bd636d14d30a2423a38",
   "backend_py/app/model_catalog.py": "5900c73a638726c68f9828493465dcd3af7a247f98cb962c7deb74408cd13453",
   "backend_py/app/model_sync.py": "b197e43472184ecd5cd7d1a6592ba95aa2b26b7335426c7352fa1b2d690b513e",
-  "backend_py/app/platform_state.py": "568268d3d59c3341b195c81bc6914120884a804b666fd99a9aae5446b59550e2",
+  "backend_py/app/platform_state.py": "baebe1e3957a862410cf52a3c3662642495c321403c5ff48361f3e3e0f6924ce",
   "backend_py/app/plugin_manager.py": "66cb19254ceb11e766e295e8ce3fd0ee4a2519faddf882d664ea69b9f3a8697c",
   "backend_py/app/plugin_runtime.py": "510d937a2e3f7c655ed6a59136a1ae8dda5039b8cf1eb181097e60e0baf80722",
   "backend_py/app/protocols.py": "9f3652753bbe1767b646f7822e1d05eaff1101d86eaf3de9945fec304c2bf333",
@@ -53,6 +53,7 @@
   "backend_py/app/routers/users.py": "52864fd5e4d043334cf406db997ae1a9afcc7f2a71031db0f14b8315c8904fa5",
   "backend_py/app/routers/virtual_keys.py": "382b90c60d0f293e3424c1c1611764dbda81535b673da5d652fe4bc92e90dc57",
   "backend_py/app/security.py": "60c0c9b5cb4242f71fb8c7ade45d29b09bf222a70b984d0f510c02c87b8b55dd",
+  "backend_py/app/state_store.py": "c03b7bb6267cbbc66442b5222c4d5a24e47162262938094b077a670366ff882c",
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
   "backend_py/app/token_store.py": "dbf866d8d00a4c20243bbc96451c1abca577a76dc3011ca4e36d251cf53799d0",
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
@@ -137,6 +138,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T22:30:25Z",
+ "generatedAt": "2026-12-30T22:38:26Z",
  "version": "0.2.6"
 }
