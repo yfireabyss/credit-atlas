@@ -160,6 +160,10 @@ async def _probe_models_of_account(acc: dict, rows: list[dict]) -> dict:
 async def _probe_one_account(acc: dict, rows: list[dict]) -> dict:
     """单个账号的完整探测任务：凭据探活 → 账号级清理 → 该账号不可用模型清单（串行）探测。"""
     res = await probe_account(acc)
+    # 并发探测时偶发网络抖动（status=error 且无有效凭据结论）→ 稍等重试一次，避免误标不健康。
+    if not res.get("ok") and str(res.get("status") or "") == "error":
+        await asyncio.sleep(0.4)
+        res = await probe_account(acc)
     out = apply_probe(acc, res)
     result = {"accountId": acc.get("id"), "account": acc.get("account"),
               "platform": acc.get("platform"), "ok": bool(out.get("ok")),
