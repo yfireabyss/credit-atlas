@@ -49,6 +49,14 @@ def account_identity_keys(acc: dict) -> set[str]:
     acct = str(src.get("account") or "").strip()
     if re.fullmatch(r"1\d{10}", acct):
         keys.add(acct)
+    # 手机号是跨 UID 的稳定身份锚点：平台迁移/重新授权换了 UID 时，靠 phone-map 解析出的手机号
+    # 仍能把新旧两条账号归并成同一身份（Trae UIDFusion 迁移就是这种情况）。
+    try:
+        phone = _account_phone(src, _load_phone_map())
+        if phone:
+            keys.add(phone)
+    except Exception:
+        pass
     plat = str(src.get("platform") or "").strip().lower()
     hook = provider_hub.get(plat)
     if hook and callable(hook.get("identity_keys")):
@@ -209,4 +217,3 @@ def _decorate_accounts(accounts: list) -> list:
         row["displayName"] = phone or row.get("account") or row.get("accountId") or row.get("id") or ""
         out.append(row)
     return out
-

@@ -37,7 +37,8 @@ def test_trae_start_url_has_trae_params():
     q = parse_qs(urlparse(r["authUrl"]).query)
     assert q["auth_from"] == ["trae"]
     assert q["auth_type"] == ["code"]
-    assert q["auth_callback_url"] == ["http://127.0.0.1:1/authorize"]
+    assert q["auth_callback_url"] == [trae_login._callback_url()]
+    assert q["auth_callback_url"][0].endswith("/api/platform/trae/callback")
     assert q["code_challenge_method"] == ["S256"]
     assert q["loginScope"] == ["toc"]
     assert q["client_id"] == ["ono9krqynydwx5"]
@@ -281,3 +282,72 @@ def test_trae_poll_sends_device_public_key_in_deviceinfo(monkeypatch):
     assert "ClientSecret" not in body
     # 换来的账号要带设备密钥（persist_account 会落盘）
     assert "BEGIN PRIVATE KEY" in done["account"]["devicePrivateKey"]
+
+
+def test_trae_callback_query_extracts_authcodeinfo_and_userinfo():
+    """后台回调路由收到 Trae 的 query（authCodeInfo/loginTraceID/userInfo）能直接绑定会话。"""
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    lid = r["loginId"]
+    sess = al._SESSIONS[lid]
+    sess["traceId"] = "trace-abc"
+    qp = {
+        "isRedirect": "true", "scope": "trae",
+        "authCodeInfo": json.dumps({"AuthCode": "abc12345XYZ-qq", "ExpireAt": 1}),
+        "loginTraceID": "trace-abc",
+        "host": "https://api.trae.com.cn",
+        "userInfo": json.dumps({"ScreenName": "用户938253", "NonPlainTextMobile": "152******95",
+                                "UIDFusionInfo": {"OldUID": "111", "NewUID": "222", "PlatformMigrated": True}}),
+    }
+    res = trae_login.accept_callback_query(qp)
+    assert res["ok"] is True and sess["authCode"] == "abc12345XYZ-qq"
+    assert sess["oldUserId"] == "111" and sess["maskedMobile"] == "152******95"
+    assert sess["screenName"] == "用户938253"
+
+
+def _trae_phone_sandbox(tmp_path, monkeypatch):
+    from app import config as app_config
+    data_dir = tmp_path / "data"
+    ref = data_dir / "archive" / "reference"
+    ref.mkdir(parents=True)
+    (ref / "phone-map.json").write_text(json.dumps({"trae": {"4056568110776816": "18815377589"}}), encoding="utf-8")
+    cred_dir = tmp_path / "credentials"; cred_dir.mkdir()
+    data_file = tmp_path / "platform.json"
+    old_row = {"id": "old-row-id", "platform": "Trae", "account": "Fireabyss",
+               "accountId": "4056568110776816", "present": True, "healthy": False, "status": "invalid"}
+    data_file.write_text(json.dumps({"version": 2, "settings": {}, "accounts": [old_row]}), encoding="utf-8")
+    (cred_dir / ".trae-auth.cn.json").write_text(json.dumps({"version": 1, "credentials": [
+        {"userId": "4056568110776816", "accountName": "Fireabyss", "accessToken": "old", "refreshToken": "r"}]}), encoding="utf-8")
+    monkeypatch.setattr(app_config.settings, "data_dir", str(data_dir))
+    monkeypatch.setattr(app_config.settings, "cred_dir", str(cred_dir))
+    monkeypatch.setenv("PLATFORM_FILE", str(data_file))
+    return data_file, cred_dir
+
+
+def test_trae_identity_keys_include_phone_from_map(tmp_path, monkeypatch):
+    _trae_phone_sandbox(tmp_path, monkeypatch)
+    keys = trae_login.identity_keys({"accountId": "4056568110776816", "platform": "Trae"})
+    assert "18815377589" in keys
+    # 新 UID 不在表里，但脱敏号能反查到手机号
+    assert trae_login.resolve_phone({"userId": "999", "maskedMobile": "188******89"}) == "18815377589"
+
+
+def test_trae_persist_account_merges_by_old_uid_and_phone(tmp_path, monkeypatch):
+    """UID 迁移后重新授权：复用旧账号行与旧凭据，不新增重复条目。"""
+    data_file, cred_dir = _trae_phone_sandbox(tmp_path, monkeypatch)
+    acc = {"userId": "2742600336161888", "oldUserId": "4056568110776816",
+           "accountName": "Fireabyss", "maskedMobile": "188******89",
+           "accessToken": "newtok", "refreshToken": "newref", "expiresAtMs": 1799806353905,
+           "devicePrivateKey": "PRIV", "devicePublicKey": "PUB", "deviceId": "100931908958420",
+           "machineId": "m" * 64}
+    res = trae_login.persist_account(acc)
+    assert res["id"] == "old-row-id" and res["credentialPhone"] == "18815377589"
+    data = json.loads(data_file.read_text(encoding="utf-8"))
+    rows = [a for a in data["accounts"] if a["platform"] == "Trae"]
+    assert len(rows) == 1 and rows[0]["id"] == "old-row-id"
+    assert rows[0]["accountId"] == "2742600336161888"
+    assert rows[0]["credentialPhone"] == "18815377589"
+    pool = json.loads((cred_dir / ".trae-auth.cn.json").read_text(encoding="utf-8"))
+    assert len(pool["credentials"]) == 1
+    c = pool["credentials"][0]
+    assert c["userId"] == "2742600336161888" and c["accessToken"] == "newtok" and c["devicePrivateKey"] == "PRIV"

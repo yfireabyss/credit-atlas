@@ -4,6 +4,7 @@ import hashlib, json, os, secrets, time, uuid
 from typing import Any
 
 from ._core import core
+from . import _data_paths
 
 TRAE_CLIENT_ID = "ono9krqynydwx5"
 TRAE_HOST = "https://api.trae.cn"
@@ -14,6 +15,20 @@ TRAE_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
 TRAE_DEVICE_NAME = "fireabyss-pc"
 TRAE_OS_INFO = "linux"
 TRAE_OS_VERSION = "Ubuntu 26.04.1 LTS"
+
+
+def _callback_url() -> str:
+    """授权完成后的回调地址：走后台公开地址（PUBLIC_BASE_URL），任何设备的浏览器都能跳回
+    本服务自动完成登录。未配置 PUBLIC_BASE_URL 时退回旧的本机回调（只能同机使用）。
+
+    ⚠️ 旧值 http://127.0.0.1:1/authorize 在别的电脑/手机上是那台设备自己的 127.0.0.1，
+    Chrome 报 ERR_UNSAFE_PORT，后台永远收不到授权码；这是「后台直接登录」失败的根因。
+    """
+    try:
+        base = str(core("config").settings.public_base_url or "").rstrip("/")
+    except Exception:
+        base = ""
+    return f"{base}/api/platform/trae/callback" if base else TRAE_CALLBACK_URL
 
 
 def _gen_device_key() -> tuple[str, str]:
@@ -84,7 +99,7 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     params = {
         "login_version": "1", "auth_from": "trae", "login_channel": "native_ide",
         "plugin_version": TRAE_PLUGIN_VERSION, "auth_type": "code", "client_id": TRAE_CLIENT_ID,
-        "redirect": "0", "login_trace_id": trace_id, "auth_callback_url": TRAE_CALLBACK_URL,
+        "redirect": "0", "login_trace_id": trace_id, "auth_callback_url": _callback_url(),
         "machine_id": machine_id, "device_id": device_id, "x_device_id": device_id, "x_machine_id": machine_id,
         "x_device_type": "linux", "x_app_version": TRAE_APP_VERSION, "x_app_type": "stable",
         "code_challenge": code_challenge, "code_challenge_method": "S256",
@@ -105,8 +120,8 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     return {
         "ok": True, "loginId": login_id, "platform": "Trae", "authUrl": auth_url,
         "expiresInSec": al.LOGIN_TTL_MS // 1000, "authMode": "code",
-        "instruction": ("打开授权链接并登录 Trae 账号。授权成功后如果浏览器跳到 http://127.0.0.1:1/authorize?... 打不开，是正常的——"
-                        "把地址栏里那整条链接（或页面显示的授权码）复制粘贴到下方输入框，再点击「我已完成授权」。"),
+        "instruction": ("打开授权链接并登录 Trae 账号。授权成功后浏览器会自动跳回后台完成登录（页面显示「授权成功，可关闭」）；"
+                        "若页面提示无法访问，请把整条回调链接复制粘贴到下方输入框，再点击「我已完成授权」。"),
     }
 
 
@@ -120,13 +135,34 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
     3. query 串：`authCodeInfo={...}&loginTraceID=...` 或 `AuthCode=...`
     4. JSON：`{"AuthCode":"...","ExpireAt":...}`
 
-    返回 {"code": str, "traceId": str, "host": str, "expireAt": int}；取不到时 code 为空串。
+    返回 {"code", "traceId", "host", "expireAt", "maskedMobile", "screenName", "oldUserId", "newUserId"}；
+    取不到时 code 为空串。userInfo 里的脱敏手机号与 UIDFusionInfo 用于账号归并（UID 迁移）。
     """
     from urllib.parse import parse_qs, unquote, urlsplit
     text = str(raw or "").strip()
     if not text:
-        return {"code": "", "traceId": "", "host": "", "expireAt": 0}
-    out: dict[str, Any] = {"code": "", "traceId": "", "host": "", "expireAt": 0}
+        return {"code": "", "traceId": "", "host": "", "expireAt": 0,
+                "maskedMobile": "", "screenName": "", "oldUserId": "", "newUserId": ""}
+    out: dict[str, Any] = {"code": "", "traceId": "", "host": "", "expireAt": 0,
+                           "maskedMobile": "", "screenName": "", "oldUserId": "", "newUserId": ""}
+
+    def _from_user_info(obj: Any) -> None:
+        if not isinstance(obj, dict):
+            return
+        m = obj.get("NonPlainTextMobile")
+        if isinstance(m, str) and m.strip() and not out["maskedMobile"]:
+            out["maskedMobile"] = m.strip()
+        s = obj.get("ScreenName")
+        if isinstance(s, str) and s.strip() and not out["screenName"]:
+            out["screenName"] = s.strip()
+        fu = obj.get("UIDFusionInfo")
+        if isinstance(fu, dict):
+            o = str(fu.get("OldUID") or "").strip()
+            n = str(fu.get("NewUID") or "").strip()
+            if o and not out["oldUserId"]:
+                out["oldUserId"] = o
+            if n and not out["newUserId"]:
+                out["newUserId"] = n
 
     def _from_json(obj: Any) -> None:
         if not isinstance(obj, dict):
@@ -155,6 +191,8 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
                     _from_json(json.loads(v))
                 except Exception as exc:
                     _log_error("trae_auth_code_info_parse_failed", exc)
+        if "UIDFusionInfo" in obj or "NonPlainTextMobile" in obj or "ScreenName" in obj:
+            _from_user_info(obj)
 
     # 4) 纯 JSON
     if text.startswith("{"):
@@ -197,6 +235,17 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
         for name in ("host",):
             if not out["host"] and (q.get(name) or []):
                 out["host"] = str(q[name][0]).strip()
+        for name in ("userInfo", "user_info"):
+            vals = q.get(name) or []
+            for v in vals:
+                s = unquote(v)
+                if s.startswith("{"):
+                    try:
+                        _from_user_info(json.loads(s))
+                    except Exception as exc:
+                        _log_error("trae_auth_code_userinfo_parse_failed", exc)
+                    if out["maskedMobile"] or out["oldUserId"] or out["screenName"]:
+                        break
     if out["code"]:
         return out
 
@@ -232,6 +281,11 @@ def submit_code(session: dict[str, Any], code: str) -> dict[str, Any]:
         session["exchangeHost"] = str(parsed["host"]).rstrip("/")
     if parsed.get("expireAt"):
         session["authExpireAt"] = int(parsed["expireAt"])
+    # 账号归并线索（来自回调链接里的 userInfo）：脱敏手机号、旧 UID、昵称
+    for src_key, dst_key in (("maskedMobile", "maskedMobile"), ("screenName", "screenName"),
+                             ("oldUserId", "oldUserId"), ("newUserId", "newUserId")):
+        if parsed.get(src_key) and not session.get(dst_key):
+            session[dst_key] = str(parsed[src_key])
     return {"ok": True}
 
 
@@ -292,9 +346,15 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
                   or al._first_str(jwt, ["sub"]) or f"trae_{int(time.time()):x}")
     account_name = (al._first_str(info, ["ScreenName", "Nickname", "nickname", "UserName"])
                     or al._first_str(jwt, ["nickname"]) or f"Trae-{account_id[-4:]}")
+    fusion = info.get("UIDFusionInfo") if isinstance(info.get("UIDFusionInfo"), dict) else {}
+    old_uid = str(fusion.get("OldUID") or session.get("oldUserId") or "").strip()
+    if old_uid == account_id:
+        old_uid = ""
+    masked_mobile = str(info.get("NonPlainTextMobile") or session.get("maskedMobile") or "").strip()
     return {"done": True, "account": {
         "accessToken": token, "refreshToken": refresh_token, "expiresAtMs": expires_at_ms,
         "userId": account_id, "accountName": account_name, "host": TRAE_HOST,
+        "oldUserId": old_uid, "maskedMobile": masked_mobile,
         "devicePrivateKey": session.get("devicePrivateKey") or "",
         "devicePublicKey": session.get("devicePublicKey") or "",
         "deviceId": session.get("deviceId") or "",
@@ -325,13 +385,77 @@ def accept_callback(code: str, state: str = "", login_id: str = "") -> dict[str,
     return {"ok": True, "loginId": target, "state": target}
 
 
+def accept_callback_query(params: Any) -> dict[str, Any]:
+    """处理 Trae 浏览器回调（query params 字典）。
+
+    Trae 跳回时带的是 authCodeInfo={"AuthCode":...}&loginTraceID=...&userInfo=...，
+    不是 code/state。这里拼成 query 串交给 accept_callback 统一解析。
+    """
+    from urllib.parse import urlencode
+    qp = dict(params or {})
+    trace = str(qp.get("loginTraceID") or qp.get("login_trace_id") or qp.get("state") or "")
+    return accept_callback(urlencode(qp), trace, str(qp.get("login_id") or ""))
+
+
+def _trae_phone_map() -> dict:
+    """本地手机号映射（trae 段）：UID / 昵称 → 完整手机号。"""
+    try:
+        m = json.load(open(_data_paths.resolve_read("phone-map.json"), encoding="utf-8"))
+        if isinstance(m, dict):
+            mp = m.get("trae") or m.get("Trae") or {}
+            return mp if isinstance(mp, dict) else {}
+    except Exception as exc:
+        _log_error("trae_phone_map_read_failed", exc)
+    return {}
+
+
+def _mask_mobile(phone: str) -> str:
+    p = str(phone or "").strip()
+    return (p[:3] + "******" + p[-2:]) if len(p) == 11 else ""
+
+
+def resolve_phone(acc: dict) -> str:
+    """账号完整手机号：acc 自带 → phone-map（新/旧 UID、账号名）→ 脱敏号反查 phone-map。"""
+    direct = str(acc.get("credentialPhone") or acc.get("phone") or "").strip()
+    if direct.isdigit() and len(direct) == 11:
+        return direct
+    pm = _trae_phone_map()
+    for k in ("userId", "accountId", "oldUserId", "accountName", "account"):
+        v = str(acc.get(k) or "")
+        if v and pm.get(v):
+            return str(pm[v])
+    masked = str(acc.get("maskedMobile") or "").strip()
+    if masked and "*" in masked:
+        uniq = sorted({str(v) for v in pm.values() if _mask_mobile(str(v)) == masked})
+        if len(uniq) == 1:
+            return uniq[0]
+    return ""
+
+
+def identity_keys(acc: dict) -> list[str]:
+    """Trae 身份键：UID 之外把手机号也喂给核心；UID 迁移（旧 UID→新 UID）后靠手机号归并。"""
+    keys = [str(acc.get("accountId") or ""), str(acc.get("userId") or ""),
+            str(acc.get("oldUserId") or "")]
+    phone = resolve_phone(acc)
+    if phone:
+        keys.append(phone)
+    return keys
+
+
 def persist_account(acc: dict) -> dict:
-    """Trae 授权成功后写入 .trae-auth.cn.json 与 platform.json。"""
+    """Trae 授权成功后写入 .trae-auth.cn.json 与 platform.json。
+
+    ⚠️ 账号归并：Trae 会做 UID 迁移（UIDFusionInfo OldUID → NewUID），只按 userId 匹配会在
+    platform.json 里新增一条同名账号、旧行变孤儿。这里按「UID → 旧 UID → 手机号 / 脱敏手机号」
+    依次找已有条目，命中就原地更新（保留原条目 id），不新增。
+    """
     import hashlib
     ps = core("platform_state")
     settings = core("config").settings
     uid = str(acc.get("userId") or acc.get("accountId") or "")
+    old_uid = str(acc.get("oldUserId") or "")
     name = str(acc.get("accountName") or acc.get("account") or uid)
+    phone = resolve_phone(acc)
     pool_path = os.path.join(settings.cred_dir, ".trae-auth.cn.json")
     try:
         pool = json.load(open(pool_path, encoding="utf-8"))
@@ -339,36 +463,73 @@ def persist_account(acc: dict) -> dict:
         pool = {"version": 1, "credentials": []}
     creds = pool.setdefault("credentials", [])
     dev = {k: acc.get(k) for k in ("devicePrivateKey", "devicePublicKey", "deviceId", "machineId") if acc.get(k)}
-    for c in creds:
-        if str(c.get("userId")) == uid:
-            c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                      "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                      "expiresAtMs": acc.get("expiresAtMs")})
-            c.update(dev)   # 设备私钥必须随凭据保存，否则续期签不出 DeviceProof（20405）
+    payload = {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+               "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
+               "expiresAtMs": acc.get("expiresAtMs"), **dev}
+    if phone:
+        payload["phone"] = phone
+    pm = _trae_phone_map()
+    match_idx = None
+    for i, c in enumerate(creds):
+        cid = str(c.get("userId") or "")
+        if cid and (cid == uid or (old_uid and cid == old_uid)):
+            match_idx = i
             break
+    if match_idx is None and phone:
+        for i, c in enumerate(creds):
+            cphone = str(c.get("phone") or "") or str(pm.get(str(c.get("userId") or "")) or "")
+            if cphone == phone:
+                match_idx = i
+                break
+    if match_idx is not None:
+        creds[match_idx].update(payload)
+        creds[match_idx]["userId"] = uid
     else:
-        creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                      "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                      "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login", **dev})
+        creds.append({"userId": uid, "edition": "cn", "source": "login", **payload})
     os.makedirs(settings.cred_dir, exist_ok=True)
     json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
     file_rel = ".trae-auth.cn.json"
     aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
-    entry = {"id": aid, "platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
+    entry = {"platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
              "present": True, "enabled": True, "healthy": True, "status": "active",
-             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
+    if phone:
+        entry["credentialPhone"] = phone
+    if old_uid:
+        entry["oldUserId"] = old_uid
+    saved = {"id": aid}
+    ids = {x for x in (uid, old_uid) if x}
+
+    def _row_phone(a: dict) -> str:
+        return str(a.get("credentialPhone") or a.get("phone") or "") or str(pm.get(str(a.get("accountId") or "")) or "")
+
     def _mut(data):
         accounts = data.setdefault("accounts", [])
-        existing = next((a for a in accounts if str(a.get("id")) == aid), None)
-        if existing:
-            existing.update({k: v for k, v in entry.items() if k != "createdAt"})
+        rows = [a for a in accounts if str(a.get("platform") or "").lower() == "trae"]
+        existing = None
+        for a in rows:
+            if str(a.get("id")) == aid or str(a.get("accountId") or "") in ids:
+                existing = a
+                break
+        if existing is None and phone:
+            for a in rows:
+                if _row_phone(a) == phone:
+                    existing = a
+                    break
+        if existing is not None:
+            existing.update(entry)
+            existing["id"] = existing.get("id") or aid
+            saved["id"] = existing["id"]
         else:
+            entry["id"] = aid
+            entry["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
             accounts.append(entry)
+            saved["id"] = aid
         return True
 
     ps.update_platform(_mut)
-    return {"platform": "Trae", "account": name, "accountId": uid, "id": aid}
+    return {"platform": "Trae", "account": name, "accountId": uid, "id": saved["id"],
+            "credentialPhone": phone}
 
 
 def save_credential(account: str, account_id: str, token: str, body: dict | None = None, aid: str = "") -> dict:

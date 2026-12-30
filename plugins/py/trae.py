@@ -121,7 +121,16 @@ def on_load(ctx):
 
     def trae_callback(request):
         qp = getattr(request, "query_params", {}) or {}
-        return login_mod.accept_callback(qp.get("code") or "", qp.get("state") or "", qp.get("login_id") or "")
+        res = login_mod.accept_callback_query(dict(qp))
+        ok = bool(res.get("ok"))
+        msg = "授权成功，可关闭本页面，回到后台查看账号状态。" if ok else ("授权失败：" + str(res.get("error") or "未知错误"))
+        html = ("<!doctype html><html><head><meta charset='utf-8'><title>Trae 授权</title></head>"
+                "<body style='font-family:sans-serif;padding:48px'><h2>" + msg + "</h2></body></html>")
+        try:
+            from fastapi.responses import HTMLResponse
+            return HTMLResponse(html, status_code=200 if ok else 400)
+        except Exception:
+            return {"ok": ok, **({"error": res.get("error")} if not ok else {"message": msg})}
 
     if callable(register_route):
         register_route("GET", "/api/plugins/trae", status)
@@ -141,7 +150,7 @@ def on_load(ctx):
         "login_callback": login_mod.accept_callback,
         "persist_account": login_mod.persist_account,
         "save_credential": login_mod.save_credential,
-        "identity_keys": lambda acc: [str(acc.get("accountId") or ""), str(acc.get("userId") or "")],
+        "identity_keys": login_mod.identity_keys,
         "checkin": checkin_mod.checkin_trae,
         "probe": probe_mod.probe_trae,
         "refresh": refresh_mod.refresh_trae,
