@@ -47,14 +47,9 @@ def _display_name(raw: str, uid: str = "") -> str:
 def _headers(doc: dict) -> tuple[str, dict]:
     auth = doc.get("auth") or {}
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in str(auth.get("domain") or "") else "https://www.codebuddy.cn"
-    return base, {
-        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
-        "Accept": "application/json", "Content-Type": "application/json",
-        "X-User-Id": str((doc.get("account") or {}).get("uid") or ""),
-        "X-Domain": str(auth.get("domain") or ""),
-        "X-Client-Platform": "web", "X-No-User-Id": "1", "X-No-Enterprise-Id": "1", "X-No-Department-Info": "1",
-        "Origin": base, "Referer": base + "/", "User-Agent": "WorkBuddy",
-    }
+    settings = core("config").settings
+    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
+    return base, direct.billing_headers(doc, salt)
 
 
 def _docs() -> list[dict]:

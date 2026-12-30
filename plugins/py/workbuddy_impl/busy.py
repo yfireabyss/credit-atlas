@@ -32,7 +32,18 @@ async def busy_levels(doc: dict, models: list[str]) -> dict:
     ids = [str(m) for m in (models or []) if str(m).strip()]
     if not ids:
         return {"ok": False, "error": "models 不能为空"}
-    headers = growth._desktop_headers(doc)
+    from . import direct
+    auth = doc.get("auth") or {}
+    origin = direct._origin(doc)
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": origin,
+        "Referer": origin + "/",
+        "User-Agent": direct.CLIENT_UA,
+        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
+        "Content-Type": "application/json",
+    }
     out: dict[str, str] = {}
     async with httpx.AsyncClient(timeout=20.0) as client:
         for i in range(0, len(ids), BATCH):

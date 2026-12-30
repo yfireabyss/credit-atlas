@@ -369,6 +369,53 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
     return None
 
 
+def billing_headers(doc: dict, salt: str) -> dict:
+    """账单/签到类接口请求头：与 dsh-connect-workbuddy billingHeaders（balanced 档）逐字段一致。
+
+    - UA 带版本 `WorkBuddy/5.8.3`（不是裸 `WorkBuddy`）
+    - 带 Accept-Language / X-Agent-Purpose / X-IDE-* / X-Product
+    - 带派生设备头 X-Machine-ID / X-Session-ID（盐缺席则整对不发）
+    - 不带 X-Private-Data（那是 chat 的 commonHeaders 才有）
+    """
+    auth = doc.get("auth") or {}
+    acct = doc.get("account") or {}
+    uid = str(acct.get("uid") or "")
+    domain = str(auth.get("domain") or "")
+    base = _origin(doc)
+    headers: dict = {
+        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": f"WorkBuddy/{APP_VERSION}",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CodeBuddy-Request": "1",
+        "Accept-Language": "en-US" if _region(domain) == "global" else "zh-CN",
+        "Origin": base,
+        "Referer": base + "/",
+    }
+    if uid:
+        headers["X-User-Id"] = uid
+    ent = str(acct.get("enterpriseId") or "")
+    if ent:
+        headers["X-Enterprise-Id"] = ent
+        headers["X-Tenant-Id"] = ent
+    if domain:
+        headers["X-Domain"] = domain
+    headers["X-Agent-Purpose"] = "conversation"
+    headers["X-IDE-Name"] = "WorkBuddy"
+    headers["X-IDE-Type"] = "WorkBuddy"
+    headers["X-IDE-Version"] = APP_VERSION
+    headers["X-Product"] = "WorkBuddy"
+    if uid and salt:
+        machine = derive_device_id(uid, "machine", salt)
+        session = derive_device_id(uid, "session", salt)
+        if machine:
+            headers["X-Machine-ID"] = machine
+        if session:
+            headers["X-Session-ID"] = session
+    return headers
+
+
 def derive_device_id(uid: str, purpose: str, salt: str) -> str:
     if not uid or not salt:
         return ""
