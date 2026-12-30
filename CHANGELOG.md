@@ -1,5 +1,29 @@
 # 变更记录
 
+## [0.2.6.WBOFFICIAL] - 2026-12-30 · 未发布
+
+### WorkBuddy 出站头改为与官方 WorkBuddy 桌面客户端 5.11.6 逐字段对齐
+- 依据逆向 office 主机 `/opt/apps/workbuddy/resources/app.asar`：`main/server.js` 的
+  `buildVlmGatewayHeaders()` / `applyGatewayHeaders()` / `applyTraceHeaders()`，
+  `main/account.js` 的 `DesktopAccountRepo.getCheckinRequestHeaders()`，
+  `renderer/assets/dist-*.js` 的 axios 层与账号拦截器。
+- **对话路径**改了 8 处实质差异：
+  - UA `CLI/2.63.2 CodeBuddy/2.63.2` → 官方 `WorkBuddy/<app> WorkBuddy/<app> CLI/<cli>`；
+  - `X-Product` `WorkBuddy` → 官方默认 `SaaS`；
+  - **删掉** `X-Machine-ID` / `X-Session-ID`（官方客户端从不发这两个）；
+  - **删掉** `X-Root-Request-ID`（官方没有这个头）；
+  - **删掉** `Origin` / `Referer`（官方这条路径不发）；
+  - 对话 id 由 32 位 hex uuidv7 改为官方形态的**连字符 uuid v4**；
+  - 补 `acp-connection-id`、`X-Agent-Intent: craft`；
+  - 补 trace 家族 `traceparent` / `b3` / `X-B3-TraceId` / `X-B3-ParentSpanId` / `X-B3-SpanId` / `X-B3-Sampled` / `X-Trace-ID`。
+- **账号/计费路径**改为官方 axios 形状：Content-Type/Accept=application/json、Authorization、`x-request-id`、
+  `X-User-Id`/`X-Enterprise-Id`/`X-Tenant-Id`、UA `axios/1.16.1`、额度查询带 Accept-Language、
+  签到可带 `X-Device-Token`（Turing 风控设备令牌，取不到则不发）。不再自称 `WorkBuddy/<ver>` 身份，
+  消除「同一个 token 在对话与计费两条路径上自称两个客户端」。
+- **refresh** 补 `X-Auth-Refresh-Source: workbuddy`（官方与插件两边的口径）。
+- 客户端版本号取官方实际版本 5.11.6（此前写的是 5.8.3）。
+- 测试重写为 `test_workbuddy_official_headers.py`（按官方形状断言）。
+
 ## [0.2.6.WBSESSION] - 2026-12-30 · 未发布
 
 ### 修授权会话「不存在或已过期」：多 worker 下轮询查不到会话

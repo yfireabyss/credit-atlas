@@ -48,9 +48,7 @@ def _display_name(raw: str, uid: str = "") -> str:
 def _headers(doc: dict) -> tuple[str, dict]:
     auth = doc.get("auth") or {}
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in str(auth.get("domain") or "") else "https://www.codebuddy.cn"
-    settings = core("config").settings
-    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
-    return base, headers.billing_headers(doc, salt)
+    return base, headers.billing_headers(doc)
 
 
 def _docs() -> list[dict]:
