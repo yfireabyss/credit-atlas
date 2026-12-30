@@ -156,6 +156,15 @@ def _is_rate_limit_body(msg: str) -> bool:
     return "access_rejected" in text.lower()
 
 
+def _is_endpoint_reject(msg: str) -> bool:
+    """上游端点级拒绝（access_rejected [U002]）：请求级问题，不是账号/模型的额度或限流。
+
+    这类错误冻结「账号+模型」30 分钟会把该模型在所有账号上一起打死（同一请求打遍全池，
+    每个账号各记一次冻结），恢复要等 30 分钟——与上游约 1 分钟自愈的实际行为完全不符。
+    """
+    return "access_rejected" in str(msg or "").lower()
+
+
 def _is_muted_body(msg: str) -> bool:
     """平台禁言（DeepSeek web 的 biz_code 5 / user is muted / is_muted）——不是限流也不是凭据失效。
 
@@ -902,7 +911,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                             _mark_account_cooldown(acc, _until, "muted")
                         except Exception:
                             pass
-                    elif _upstream_gate_code(str(e)) is None and (
+                    elif _upstream_gate_code(str(e)) is None and not _is_endpoint_reject(str(e)) and (
                             _is_rate_limit_body(str(e)) or "429" in str(e) or "频率" in str(e) or "限流" in str(e)):
                         try:
                             _freeze_account_model(acc, model_id, "rate_limit", str(e), _parse_reset_simple(str(e)))
@@ -911,7 +920,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
                     _note_rotation(acc, False, str(e))
-                    _note_unavailable(acc, model_id, str(e), entry)
+                    if not _is_endpoint_reject(str(e)):
+                        _note_unavailable(acc, model_id, str(e), entry)
                     if got_slot:
                         try: slot.release()
                         except Exception: pass
@@ -1059,7 +1069,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception:
                     pass
             if _upstream_gate_code(msg) is None:
-                if _is_auth_error(msg):
+                if _is_endpoint_reject(msg):
+                    # 端点级拒绝：与账号无关，跳过所有账号级状态写入（不冷却、不冻结）。
+                    pass
+                elif _is_auth_error(msg):
                     if _auth_is_account_scope(msg):
                         _mark_account_invalid(acc, "auth", msg)
                 elif _is_muted_body(msg):
@@ -1073,7 +1086,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 gate_err = msg[:300]
             if _is_balance_error(msg):
                 gate_err = msg[:300]
-            if "429" in msg or _is_rate_limit_body(msg):
+            if not _is_endpoint_reject(msg) and ("429" in msg or _is_rate_limit_body(msg)):
                 try:
                     _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
                 except Exception:
@@ -1084,7 +1097,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception:
                     pass
             _note_rotation(acc, False, msg)
-            _note_unavailable(acc, model_id, msg, entry)
+            if not _is_endpoint_reject(msg):
+                _note_unavailable(acc, model_id, msg, entry)
             if got_slot:
                 try: slot.release()
                 except Exception: pass
