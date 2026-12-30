@@ -1,0 +1,135 @@
+"""账号授权登录流程路由（浏览器授权/设备码）。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request, Response
+from ..api_deps import _require_admin, _body, _err, _json
+from ..platform_state import get_platform, save_platform
+from .. import provider_hub
+from .. import account_login as _account_login
+from ..account_login import _persist_login_account, _probe_saved_account, _plugin_login_poll
+from .. import account_probe as _account_probe
+from ..checkins import checkin_after_grant
+from ..accounts import grant_account_keys as _grant_account_keys
+
+router = APIRouter()
+
+
+@router.post("/api/platform/account-login/start")
+@router.post("/v1/api/platform/account-login/start")
+async def api_account_login_start(request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    platform = str(body.get("platform") or "").strip()
+    hook = provider_hub.get(platform)
+    if hook and callable(hook.get("login_start")):
+        # 「手机号 + 密码」类平台（DeepSeek web 端）需要把表单参数带进插件钩子；
+        # 其他平台仍按原来的「只传 region」契约调用，不受影响。
+        phone = str(body.get("phone") or "").strip()
+        password = str(body.get("password") or "")
+        if phone or password:
+            return await hook["login_start"]({
+                "region": str(body.get("region") or "cn"),
+                "phone": phone,
+                "password": password,
+                "code": str(body.get("code") or ""),
+            })
+        return await hook["login_start"](str(body.get("region") or "cn"))
+    return {"ok": False, "error": f"平台 {platform or '(空)'} 暂不支持授权登录", "platform": platform}
+
+
+@router.get("/api/platform/account-login/{login_id}")
+@router.get("/v1/api/platform/account-login/{login_id}")
+async def api_account_login_get(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    info = _account_login.get_login(login_id)
+    if not info:
+        for _plat, hook in provider_hub.all().items():
+            fn = hook.get("login_get")
+            if not callable(fn):
+                continue
+            try:
+                hit = fn(login_id)
+            except Exception:
+                continue
+            if isinstance(hit, dict) and hit.get("loginId"):
+                info = hit
+                break
+    if not info:
+        return {"ok": False, "loginId": login_id, "error": "登录会话不存在或已过期"}
+    return {"ok": True, **info}
+
+
+@router.post("/api/platform/account-login/{login_id}/poll")
+@router.post("/v1/api/platform/account-login/{login_id}/poll")
+async def api_account_login_poll(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    if body.get("code"):
+        sub = _account_login.submit_login_code(login_id, str(body.get("code")))
+        if not sub.get("ok"):
+            return {"state": "error", "error": sub.get("error") or "授权码提交失败"}
+    result = await _account_login.poll_login(login_id)
+    from_plugin = False
+    if result.get("state") == "error" and "不存在" in str(result.get("error") or ""):
+        plugin_result = await _plugin_login_poll(login_id)
+        if plugin_result is not None:
+            result = plugin_result
+            from_plugin = True
+    if result.get("state") == "done" and result.get("account"):
+        acc = result["account"]
+        if not from_plugin:
+            info = _account_login.get_login(login_id) or {}
+            platform = str(info.get("platform") or "")
+            try:
+                saved = _persist_login_account(platform, acc)
+                result["account"] = {**acc, **saved}
+            except Exception as exc:
+                return {"state": "error", "error": f"授权成功但保存账号失败：{str(exc)[:120]}"}
+        elif isinstance(result.get("persisted"), dict):
+            # 插件自持会话（设备码等）在轮询里已自行落库：把插件返回的真实账号行 id
+            # 并回账号体。否则下面的立即探测按旧 id 定位不到行，账号会停在「待检测」，
+            # 直到下一轮后台巡检（默认 10 分钟）才自愈。
+            result["account"] = {**acc, **result["persisted"]}
+    if result.get("state") == "done" and result.get("account"):
+        acct = result["account"]
+        platform = str(acct.get("platform") or "")
+        if not platform:
+            info = _account_login.get_login(login_id) or {}
+            platform = str(info.get("platform") or "")
+        try:
+            probed = await _probe_saved_account(platform, acct)
+        except Exception:
+            probed = {}
+        if probed:
+            result["account"] = {**acct, **probed}
+        # 授权（新增或重新授权）成功后立即签到一次。
+        # 插件返回体可能只有 uid/nickname（WorkBuddy）或 userId/accountName（Trae）：
+        # 先按这些字段定位刚落库的账号行，再执行签到，否则会静默跳过。
+        try:
+            hits = _grant_account_keys(acct, platform)
+            ck = await checkin_after_grant(hits[0] if hits else "", platform)
+            if ck:
+                result["checkin"] = {"ok": bool(ck.get("ok")), "results": ck.get("results") or []}
+        except Exception:
+            pass
+    return result
+
+
+@router.post("/api/platform/account-login/{login_id}/cancel")
+@router.post("/v1/api/platform/account-login/{login_id}/cancel")
+async def api_account_login_cancel(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    return _account_login.cancel_login(login_id)
+
+
+@router.post("/api/platform/account-login/{login_id}/code")
+@router.post("/v1/api/platform/account-login/{login_id}/code")
+async def api_account_login_code(login_id: str, request: Request):
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    return _account_login.submit_login_code(login_id, str(body.get("code") or ""))
