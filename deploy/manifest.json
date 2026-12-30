@@ -130,8 +130,8 @@
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
-  "scripts/update.sh": "99c41dd440e8ef3fe5cbff489bd9a0608c20effaae3df622a15c4bff0314912f"
+  "scripts/update.sh": "5bac0d298a746e50d5690d2b107777e6d950ee93be4d5df9019c42d1cde4919d"
  },
- "generatedAt": "2026-12-30T07:00:33Z",
+ "generatedAt": "2026-12-30T07:02:01Z",
  "version": "0.2.5"
 }
