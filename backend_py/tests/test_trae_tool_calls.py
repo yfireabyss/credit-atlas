@@ -1,0 +1,47 @@
+"""Trae 工具调用转换测试：run_mcp 包装还原成原始工具名与参数。"""
+import asyncio, importlib.util, json, sys, types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "plugins" / "py"))
+
+
+def _load_direct():
+    spec = importlib.util.spec_from_file_location("trae_direct_test", ROOT / "plugins" / "py" / "trae_impl" / "direct.py")
+    mod = importlib.util.module_from_spec(spec)
+    pkg = types.ModuleType("trae_impl_test"); pkg.__path__ = [str(ROOT / "plugins" / "py" / "trae_impl")]
+    sys.modules["trae_impl_test"] = pkg
+    mod.__package__ = "trae_impl_test"
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_chat_direct_unwraps_run_mcp(monkeypatch):
+    direct = _load_direct()
+    sse = "event: tool_call\ndata: " + json.dumps({"toolcall_id": "call_1", "tool_name": "run_mcp",
+        "arguments": json.dumps({"server_name": "client", "tool_name": "get_weather", "args": {"city": "北京"}}, ensure_ascii=False)}, ensure_ascii=False) + "\n\n"
+    sse += "event: turn_completion\ndata: {\"finish_reason\":\"tool_calls\"}\n\n"
+    class FakeResp:
+        status_code = 200
+        text = sse
+    class FakeClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, *a, **k): return FakeResp()
+    monkeypatch.setattr(direct.httpx, "AsyncClient", lambda **kw: FakeClient())
+    monkeypatch.setattr(direct, "build_headers", lambda *a, **k: {})
+    monkeypatch.setattr(direct, "encrypt_body", lambda s: {"body": "enc"})
+    res = asyncio.run(direct.chat_direct({"userId": "u"}, "m", {"messages": [{"role": "user", "content": "x"}]}, 5000))
+    tc = res["toolCalls"][0]
+    assert tc["id"] == "call_1"
+    assert tc["function"]["name"] == "get_weather"
+    assert json.loads(tc["function"]["arguments"]) == {"city": "北京"}
+    assert res["finishReason"] == "tool_calls"
+
+
+def test_build_body_keeps_all_client_tools():
+    direct = _load_direct()
+    tools = [{"type": "function", "function": {"name": f"tool_{i}", "description": "d", "parameters": {"type": "object", "properties": {}}}} for i in range(24)]
+    body = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "tools": tools}, "m", {"userId": "u"}, "dev")
+    names = [n for n in body["available_tool_list"] if n]
+    assert len(names) == 24 and "client_tool_23" in names
