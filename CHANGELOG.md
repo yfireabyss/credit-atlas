@@ -1,5 +1,12 @@
 # 变更记录
 
+## [0.2.3] - 2026-12-30
+
+### 签到统计口径收口
+- 今日已签到账号按当天成功签到记录去重（`platform|id/accountId/account` 任一命中），不再依赖 `lastStatus`，修复「claimed→failed 后重复签到导致 MiniMax 类平台重复领积分」。
+- 后台待签队列与手动「全部账号签到」跳过今日已签账号；签到接口支持 `force=true` 强制重跑。
+- `overview.checkins.platformStats` 新增 `eligibleAccounts` / `pendingAccounts`，平台明细展示「成功领取账号 / 今日已签到账号 / 失败账号 / 未签到账号」；控制台文案同步。
+
 ## [0.2.2] - 2026-12-30
 
 ### 更新链路与模型排序
