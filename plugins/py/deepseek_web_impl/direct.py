@@ -358,13 +358,34 @@ async def _post_json(client: httpx.AsyncClient, credential: dict, path: str, bod
 
 async def verify(credential: dict, timeout_ms: int = 15000) -> bool:
     """校验 userToken 是否有效（只读 /api/v0/users/current）。"""
+    info = await probe_user(credential, timeout_ms)
+    return bool(info.get("ok"))
+
+
+async def probe_user(credential: dict, timeout_ms: int = 15000) -> dict:
+    """只读查询当前用户：返回 {ok, mutedUntil（秒时间戳，无禁言为 0）, error}。
+
+    /api/v0/users/current 的 data.biz_data.chat.mute.mute_until 是平台禁言的解封时间。
+    旧版 verify 只看 token 是否存在，会把禁言账号误判为健康。
+    """
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_ms / 1000.0, connect=10.0)) as client:
             r = await client.get(API + "/api/v0/users/current", headers=_auth_headers(credential))
             j = r.json()
-            return bool(r.status_code == 200 and j.get("code") == 0 and (j.get("data") or {}).get("biz_data", {}).get("token"))
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:160], "mutedUntil": 0}
+    if not (r.status_code == 200 and isinstance(j, dict) and j.get("code") == 0):
+        return {"ok": False, "error": "token 已失效", "mutedUntil": 0}
+    biz = ((j.get("data") or {}).get("biz_data") or {})
+    if not biz.get("token"):
+        return {"ok": False, "error": "token 已失效", "mutedUntil": 0}
+    until = 0.0
+    try:
+        mute = ((biz.get("chat") or {}).get("mute") or {})
+        until = float(mute.get("mute_until") or 0)
     except Exception:
-        return False
+        until = 0.0
+    return {"ok": True, "error": "", "mutedUntil": until}
 
 
 async def upload_file(credential: dict, name: str, data: bytes, mime: str = "application/octet-stream",

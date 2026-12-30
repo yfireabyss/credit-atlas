@@ -240,6 +240,9 @@ def _ensure_expiry(acc: dict) -> int:
             return True
 
         ps.update_platform(_mut)
+        acc["expiresAtMs"] = exp
+        acc["obtainedAtMs"] = now
+        acc["refreshable"] = True
     except Exception as exc:
         _log_error("deepseek_expiry_sync_failed", exc, account=str(acc.get("account") or ""),
                    accountId=str(acc.get("accountId") or ""))
@@ -262,17 +265,24 @@ def identity_keys(acc: dict) -> list[str]:
 
 
 async def probe(acc: dict) -> dict:
-    """只读探测：调 direct.verify 校验 userToken。"""
+    """只读探测：校验 userToken 有效性 + 平台禁言（禁言 → 账号冷却到解封时间）。"""
     cred = _cred_for(acc)
     if not cred:
         return {"ok": False, "status": "invalid", "error": "缺少 DeepSeek web端 凭据"}
     try:
-        good = await dsw.verify(cred)
+        info = await dsw.probe_user(cred)
     except Exception as exc:
         return {"ok": False, "status": "error", "error": f"探测失败：{str(exc)[:120]}"}
-    if not good:
+    if not info.get("ok"):
         return {"ok": False, "status": "invalid", "error": "DeepSeek web端 token 已失效，请重新授权"}
     _ensure_expiry(acc)
+    until = float(info.get("mutedUntil") or 0)
+    import time as _time
+    if until > _time.time():
+        import datetime as _dt
+        txt = _dt.datetime.fromtimestamp(until, _dt.timezone(_dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+        return {"ok": True, "status": "active", "error": f"平台禁言中，解封时间 {txt}",
+                "mutedUntilMs": int(until * 1000)}
     return {"ok": True, "status": "active", "error": ""}
 
 

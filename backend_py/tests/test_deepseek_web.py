@@ -243,18 +243,24 @@ def test_save_credential_and_probe_hooks(monkeypatch):
     relay.save_credential("旧号", "", "t2", None, "a" * 32)
     assert len(store["accounts"]) == 2 and store["accounts"][0]["accessToken"] == "t2"
 
-    async def _true(cred):
-        return True
+    async def _ok(cred):
+        return {"ok": True, "mutedUntil": 0}
 
-    async def _false(cred):
-        return False
+    async def _invalid(cred):
+        return {"ok": False, "mutedUntil": 0, "error": "token 已失效"}
 
-    monkeypatch.setattr(relay.dsw, "verify", _true)
+    async def _muted(cred):
+        return {"ok": True, "mutedUntil": 1799189282.0}
+
+    monkeypatch.setattr(relay.dsw, "probe_user", _ok)
     res = asyncio.run(relay.probe({"accountId": "old"}))
-    assert res["ok"] is True and res["status"] == "active"
-    monkeypatch.setattr(relay.dsw, "verify", _false)
+    assert res["ok"] is True and res["status"] == "active" and not res.get("mutedUntilMs")
+    monkeypatch.setattr(relay.dsw, "probe_user", _invalid)
     res = asyncio.run(relay.probe({"accountId": "old"}))
     assert res["ok"] is False and res["status"] == "invalid" and "已失效" in res["error"]
+    monkeypatch.setattr(relay.dsw, "probe_user", _muted)
+    res = asyncio.run(relay.probe({"accountId": "old"}))
+    assert res["ok"] is True and res.get("mutedUntilMs") == 1799189282000 and "禁言" in res["error"]
 
     provider_hub.register("deepseek-web", {"platform": "DeepSeek web端", "probe": relay.probe})
     assert provider_hub.get("deepseek-web") is provider_hub.get("DeepSeek web端")

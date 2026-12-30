@@ -169,12 +169,49 @@ def _stream_timeout_ms() -> int:
 
 def _order_accounts(accounts: list[dict]) -> list[dict]:
     """可用账号排序：未冷却优先 → 健康优先 → 优先级；全部在冷却时仍按冷却最早结束的先试，避免全站 502。"""
+    now = time.time()
     def key(a):
         cid = str(a.get("id") or a.get("accountId"))
-        cool_until = _ACCOUNT_COOLDOWN.get(cid, 0)
-        cooling = 1 if cool_until > time.time() else 0
+        row_cd = int(a.get("cooldownUntil") or 0) / 1000.0
+        cool_until = max(_ACCOUNT_COOLDOWN.get(cid, 0), row_cd)
+        cooling = 1 if cool_until > now else 0
         return (cooling, cool_until, 0 if a.get("healthy") else 1, a.get("priority") or 100)
     return sorted(accounts, key=key)
+
+
+def _mark_account_cooldown(acc: dict, until_ms: int | None, reason: str = "muted") -> None:
+    """账号级冷却：写入 platform.json 账号行 cooldownUntil（毫秒），并同步内存冷却，供轮换排序与接口返回。"""
+    if not until_ms:
+        return
+    now_ms = int(time.time() * 1000)
+    if int(until_ms) <= now_ms:
+        return
+    aid = str(acc.get("id") or acc.get("accountId") or "")
+    if not aid:
+        return
+    try:
+        _mark_cooldown(aid, (int(until_ms) - now_ms) / 1000.0)
+    except Exception:
+        pass
+    try:
+        from .platform_state import update_platform
+
+        def _mut(d):
+            hit = None
+            for row in d.get("accounts") or []:
+                if str(row.get("id") or "") == aid or (
+                        acc.get("accountId") and str(row.get("accountId") or "") == str(acc.get("accountId"))):
+                    hit = row
+                    break
+            if hit is None:
+                return None
+            hit["cooldownUntil"] = int(until_ms)
+            hit["cooldownReason"] = reason
+            return True
+
+        update_platform(_mut)
+    except Exception:
+        pass
 
 
 def _is_balance_error(msg: str) -> bool:
@@ -718,7 +755,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         _mark_account_invalid(acc, "auth", str(e))
                     elif _is_muted_body(str(e)):
                         try:
-                            _freeze_account_model(acc, model_id, "muted", str(e), _parse_reset_simple(str(e)))
+                            _until = _parse_reset_simple(str(e))
+                            _freeze_account_model(acc, model_id, "muted", str(e), _until)
+                            _mark_account_cooldown(acc, _until, "muted")
                         except Exception:
                             pass
                     elif _upstream_gate_code(str(e)) is None and (
@@ -858,7 +897,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             # 不冷却账号、也不把后续请求拖进无意义的等待，直接交给下一个账号。
             if _is_muted_body(msg):
                 try:
-                    _freeze_account_model(acc, model_id, "muted", msg, _parse_reset_simple(msg))
+                    _until = _parse_reset_simple(msg)
+                    _freeze_account_model(acc, model_id, "muted", msg, _until)
+                    _mark_account_cooldown(acc, _until, "muted")
                 except Exception:
                     pass
             if _upstream_gate_code(msg) is None:

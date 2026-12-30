@@ -53,10 +53,19 @@ def apply_probe(acc: dict, res: dict) -> dict:
     expiring = bool(healthy and exp and exp > now_ms and exp - now_ms <= SEVEN_DAYS_MS)
     if expiring and not error:
         error = "凭据将在 7 天内到期，请及时续期"
+    # 平台禁言 → 账号冷却到解封时间（前端与接口统一读 cooldownUntil）
+    mute_ms = int(res.get("mutedUntilMs") or 0)
+    if mute_ms > now_ms:
+        acc["cooldownUntil"] = mute_ms
+        acc["cooldownReason"] = "muted"
+    elif mute_ms and str(acc.get("cooldownReason") or "") == "muted":
+        acc["cooldownUntil"] = 0
+        acc.pop("cooldownReason", None)
     acc.update({"healthy": healthy, "status": "active" if healthy else status,
                 "expiringSoon": expiring, "lastProbeAt": at, "lastProbeError": error})
     return {"id": acc.get("id"), "platform": acc.get("platform"), "account": acc.get("account"),
-            "ok": healthy, "status": status, "error": error, "expiringSoon": expiring, "probeAt": at}
+            "ok": healthy, "status": status, "error": error, "expiringSoon": expiring, "probeAt": at,
+            "cooldownUntil": acc.get("cooldownUntil"), "cooldownReason": acc.get("cooldownReason")}
 
 
 def _model_probe_settings() -> tuple[bool, int]:
