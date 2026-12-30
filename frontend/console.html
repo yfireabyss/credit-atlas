@@ -622,6 +622,10 @@ async function renderAccounts(){
   cache.settings=settings;
   var checkinHistory=[];try{var ckRaw=await api('/api/platform/checkins');checkinHistory=rows(ckRaw)}catch(e){}
   cache.checkins=checkinHistory;
+  // 今日积分口径唯一来源：overview.checkins。前端不再自己按签到历史重算——
+  // 历史上同一账号可能因为重新授权换了 accountId 留下多条记录，前端各自归并的结果
+  // 与后端必然不一致，页面就会出现两个不一样的「今日积分」。
+  var ovCheckins={};try{var ovRaw=await api('/api/platform/overview');ovCheckins=(ovRaw&&ovRaw.checkins)||{}}catch(e){}
   var enabled=cache.accounts.filter(function(a){return a.enabled!==false}).length;
   var healthy=cache.accounts.filter(function(a){return a.healthy===true}).length;
   var expiring=cache.accounts.filter(function(a){return a.expiringSoon===true||(a.expiresAtMs&&a.expiresAtMs>Date.now()&&a.expiresAtMs-Date.now()<=7*86400000)}).length;
@@ -631,16 +635,12 @@ async function renderAccounts(){
     +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>凭据到期</span><i class="kpi-icon">'+icon('clock')+'</i></div><div class="kpi-value" id="kpi-account-expiring">'+fmt(expiring)+'</div><div class="kpi-foot">7 日内到期（含已到期）</div></article>'
     +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>可续期账号</span><i class="kpi-icon">'+icon('refresh')+'</i></div><div class="kpi-value" id="kpi-account-refreshable">'+fmt(cache.accounts.filter(function(a){return a.refreshable===true}).length)+'</div><div class="kpi-foot">带 refreshToken 的账号；当前凭据无 refreshToken，需重新授权才能获得可续期凭据</div></article>';
   h+='<section class="kpi-grid" style="margin-bottom:16px">'+cards+'</section>';
-  // 今日积分获取统计（总积分 + 各平台）
-  var todayStr=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
-  var todayClaimed={};
-  (checkinHistory||[]).forEach(function(x){var day=String(x.finishedAt||x.startedAt||'');if(!day)return;var d8=new Date(Date.parse(day)+8*3600e3).toISOString().slice(0,10);if(d8!==todayStr)return;var st=String(x.status||'').toLowerCase();if(x.ok===true&&['claimed','success','ok','成功','成功领取'].includes(st)){var k=(x.platform||'')+'|'+(x.accountId||x.account||'');todayClaimed[k]=Math.max(Number(todayClaimed[k]||0),Number(x.credit||0))}});
-  var gainByPlat={};var gainTotal=0;var gainAccounts=Object.keys(todayClaimed).length;
-  Object.keys(todayClaimed).forEach(function(k){var pf=k.split('|')[0]||'未知';gainByPlat[pf]=(gainByPlat[pf]||0)+todayClaimed[k];gainTotal+=todayClaimed[k]});
+  // 今日积分获取统计（总积分 + 各平台）——直接取后端归并后的结果
+  var gainByPlat=ovCheckins.gainByPlatform||{};var gainTotal=n(ovCheckins.gainedToday);var gainAccounts=n(ovCheckins.claimedAccounts);
   var gainPlatHtml=Object.keys(gainByPlat).length?Object.keys(gainByPlat).sort(function(a,b){return gainByPlat[b]-gainByPlat[a]}).map(function(pf){return '<span class="badge info no-dot" style="margin-right:6px">'+esc(pf)+' +'+fmt(gainByPlat[pf])+'</span>'}).join(''):'<span class="muted">今日暂无成功领取的积分</span>';
   h+='<section class="card" id="today-gain-card" style="margin-bottom:16px"><div class="card-head"><div><h3>今日积分获取</h3><p>按账号去重后累加成功领取的积分（已签不重复计）</p></div></div><div class="card-body" style="display:flex;gap:18px;flex-wrap:wrap;align-items:center"><div><div class="kpi-value" style="font-size:26px;line-height:1.1">'+fmt(gainTotal)+'</div><div class="muted" style="font-size:12px">今日总获取积分 · 成功领取账号 '+fmt(gainAccounts)+' 个</div></div><div style="display:flex;gap:6px;flex-wrap:wrap">'+gainPlatHtml+'</div></div></section>';
   h+='<section class="card" style="margin-top:16px"><div class="toolbar"><div class="search">'+icon('search')+'<input id="account-search" value="'+esc(state.accountQuery)+'" placeholder="搜索账号、平台或 ID…" aria-label="搜索账号"></div><select id="account-platform" aria-label="按平台筛选"><option value="">全部平台</option>'+Array.from(new Set(PROVIDERS.map(function(p){return p.name}).concat(cache.accounts.map(function(a){return a.platform}).filter(Boolean)))).sort().map(function(p){return '<option value="'+esc(p)+'" '+(state.accountPlatform===p?'selected':'')+' style="color:'+pcolor(p)+'">'+esc(platform(p))+'</option>'}).join('')+'</select><button type="button" id="account-search-btn" class="btn primary small-btn" title="按当前搜索词与平台筛选并刷新数据">'+icon('search',14)+'搜索</button><span id="account-count" class="result-count">'+esc(accountCountText())+'</span></div><div id="accounts-table">'+accountsTable()+'</div></section>';
-  h+=checkinSection(cache.accounts,checkinHistory,settings);
+  h+=checkinSection(cache.accounts,checkinHistory,settings,ovCheckins);
   h+=autoManagePanel(settings);
   return h;
 }
@@ -679,31 +679,29 @@ function checkinRowHtml(a){
   return rowHtml;
 }
 
-function checkinSection(accounts,history,settings){
+function checkinSection(accounts,history,settings,summary){
   history=Array.isArray(history)?history:[];
   settings=settings||{};
+  // 积分与账号口径统一取 overview.checkins（后端已按当前账号池过滤、按账号归并），
+  // 前端只保留「记录条数」这类纯展示量，不再自己重算积分。
+  summary=summary||{};
   var cstDay=function(v){var t=Date.parse(v||'');if(!Number.isFinite(t))return '';return new Date(t+8*3600e3).toISOString().slice(0,10)};
   var today=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
   var todayList=history.filter(function(x){return cstDay(x.finishedAt||x.startedAt)===today});
   // 只统计「成功领取积分」：ok=true 且 claim 成功（claimed/success），已经签过（already）不重复计为成功领取
   var claimOkStatus=function(st){var k=String(st||'').toLowerCase();return k==='claimed'||k==='success'||k==='ok'||k==='成功'||k==='成功领取'};
   var okTodayList=todayList.filter(function(x){return x.ok===true&&claimOkStatus(x.status)});
-  var okToday=okTodayList.length;
-  // 今日获取积分：按账号取今日成功领取记录中的最大值再求和，避免同账号多次记录重复累计
-  var gainedByAccount={};
-  todayList.forEach(function(x){var st=String(x.status||'');if(x.ok===true&&claimOkStatus(st)){var k=(x.platform||'')+'|'+(x.accountId||x.account||'');gainedByAccount[k]=Math.max(Number(gainedByAccount[k]||0),Number(x.credit||0))}});
-  var gainedToday=Object.keys(gainedByAccount).reduce(function(sum,k){return sum+gainedByAccount[k]},0);
+  var okToday=summary.claimed!==undefined?n(summary.claimed):okTodayList.length;
+  var gainedToday=n(summary.gainedToday);
   // 参与自动签到的账号数（分母）；未启用/停用的不算
   var autoCount=accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
   // 自动签到已成功的账号数（按账号去重）
-  var okAccountKeys=Object.keys(gainedByAccount).length;
-  // 今日积分按平台拆解
-  var gainedByPlatform={};
-  Object.keys(gainedByAccount).forEach(function(k){var pf=k.split('|')[0]||'未知';gainedByPlatform[pf]=(gainedByPlatform[pf]||0)+gainedByAccount[k]});
+  var okAccountKeys=summary.claimedAccounts!==undefined?n(summary.claimedAccounts):Object.keys((function(){var m={};okTodayList.forEach(function(x){m[(x.platform||'')+'|'+(x.accountId||x.account||'')]=1});return m})()).length;
+  var todayCount=summary.today!==undefined?n(summary.today):todayList.length;
   // 当前参与自动签到的账号数：账号启用 + 账号级允许自动签到 + 账号存在
   var autoEnabled=settings.checkinEnabled!==false;
   var autoReady=accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
-  var html='<section class="card" id="account-checkin" style="margin-top:16px"><div class="card-head"><div><h3>签到</h3><p>平台签到执行与签到记录：今日已执行 '+fmt(todayList.length)+' 次、成功 '+fmt(okToday)+' 条；支持逐账号签到，或点页面顶部「全部账号签到」批量执行。</p></div></div>';
+  var html='<section class="card" id="account-checkin" style="margin-top:16px"><div class="card-head"><div><h3>签到</h3><p>平台签到执行与签到记录：今日已执行 '+fmt(todayCount)+' 次、成功 '+fmt(okToday)+' 条；支持逐账号签到，或点页面顶部「全部账号签到」批量执行。</p></div></div>';
   // KPI 卡片行
   html+='<div class="kpi-grid" style="margin-bottom:14px">'
     +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>今日获取积分</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(gainedToday)+'</div><div class="kpi-foot">今日签到成功领取累计（已领取不重复累计）</div></article>'

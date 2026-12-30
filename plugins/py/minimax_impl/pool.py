@@ -83,28 +83,41 @@ def access_token(account_id: str = "", label: str = "") -> str:
 
 
 def upsert(account: dict, credential: dict) -> dict:
-    """按 id/label 合并写入账号凭据；命中已有条目（同 id 或同手机号 label）时保留原 id，
-    只更新凭据等字段（同手机号重新授权不换池 id，避免 platform.json 账号行变孤儿）。"""
+    """按 id 优先、label 次之合并写入账号凭据；两条同号记录命中后立即合并成一条。
+
+    ⚠️ 命中顺序必须是 id 先于 label：给占位条目补全账号名时（label 由 ``MiniMax-``
+    改成手机号），新 label 与另一条已有记录的 label 相同。先按 label 匹配就会改到
+    那条正确记录上，占位条目原封不动留在池里，控制台因此多出一个账号。
+    命中两条时保留 id 命中的那条，另一条凭据补齐后删除 —— 同号重复只能有一条。
+    """
     pool = read_pool()
     pool.setdefault("schemaVersion", 1)
     rows = pool.setdefault("accounts", [])
     label = str(account.get("label") or account.get("account") or "").strip()
     account_id = str(account.get("id") or account.get("accountId") or "").strip()
 
-    idx = -1
+    idx_id = idx_label = -1
     for i, a in enumerate(rows):
         if not isinstance(a, dict):
             continue
-        if (account_id and str(a.get("id")) == account_id) or (label and str(a.get("label")) == label):
-            idx = i
-            break
+        if account_id and str(a.get("id")) == account_id:
+            idx_id = i
+        if label and idx_label < 0 and str(a.get("label")) == label:
+            idx_label = i
 
+    idx = idx_id if idx_id >= 0 else idx_label
+    dup = rows[idx_label] if (idx_id >= 0 and idx_label >= 0 and idx_label != idx_id) else None
     entry = dict(rows[idx]) if idx >= 0 and isinstance(rows[idx], dict) else {}
     if idx < 0:
         entry["id"] = account_id or f"acc_{os.urandom(4).hex()}"
     entry["label"] = label or entry.get("label") or entry["id"]
 
     cred = dict(entry.get("credential") or {})
+    # 被合并那条的凭据先垫底，只在 entry 缺该字段时补齐；entry 自己的值永远优先
+    if isinstance(dup, dict):
+        for key, value in (dup.get("credential") or {}).items():
+            if value and not cred.get(key):
+                cred[key] = value
     for key, value in (credential or {}).items():
         if value is None:
             continue
@@ -121,6 +134,8 @@ def upsert(account: dict, credential: dict) -> dict:
 
     if idx >= 0:
         rows[idx] = entry
+        if idx_label >= 0 and idx_label != idx:
+            rows.pop(idx_label)
     else:
         rows.append(entry)
     write_pool(pool)

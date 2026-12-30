@@ -108,8 +108,11 @@ async def api_platform_account_import(request: Request):
                          "accountId": account_id or existing.get("accountId"),
                          "present": True, "enabled": True})
     else:
+        # createdAt 必须在这里写：缺了它，这条行就没有稳定的创建时间，
+        # 事后排查「哪条是重复授权留下的」时只能靠手机号反推。
         accounts.append({"id": aid, "platform": platform, "account": account or account_id, "accountId": account_id,
                          "present": True, "enabled": True, "healthy": True, "status": "active",
+                         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
                          "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}})
     settings_map = data.setdefault("settings", {})
     settings_map["credentialOverrides"] = settings_map.get("credentialOverrides") or {}
@@ -516,4 +519,3 @@ async def api_credentials(request: Request):
     _, err = _require_admin(request)
     if err: return err
     return {"data": _decorate_accounts(get_platform().get("accounts") or [])}
-

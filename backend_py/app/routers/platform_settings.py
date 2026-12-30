@@ -222,26 +222,51 @@ async def api_platform_overview(request: Request):
     def _acct_key(c: dict) -> str:
         return f"{c.get('platform') or ''}|{c.get('accountId') or c.get('account') or ''}"
 
+    # 归并键：优先「平台|账号名」。重新授权会换 accountId，同一天的两条记录其实属于
+    # 同一个账号，只按 accountId 归并会把它们当成两个账号（积分重复或漏算）。
+    def _merge_key(c: dict) -> str:
+        plat = c.get("platform") or ""
+        acct = str(c.get("account") or "")
+        return f"{plat}|{acct}" if acct else _acct_key(c)
+
     # 只统计当前账号池里的账号：历史里可能还留着已删除账号的签到记录，
     # 不过滤会让「成功账号 + 失败账号」大于页面上的账号总数。
-    pool_ids = {str(a.get("id") or "") for a in accounts} | {str(a.get("accountId") or "") for a in accounts}
-    today_checkins = [c for c in raw_today
-                      if str(c.get("accountId") or "") in pool_ids or _acct_key(c) in pool_ids]
+    # ⚠️ 池内任一标识（id / accountId / account）在同平台下命中即算池内。早先只收裸 id
+    # 与裸 accountId、再拿 "platform|accountId" 去比，那个比较恒假，重新授权后换了
+    # accountId 的账号当天那一笔会被整条丢掉，gainedToday 因此少算。
+    pool_keys: set[tuple[str, str]] = set()
+    for a in accounts:
+        plat = str(a.get("platform") or "")
+        for field in ("id", "accountId", "account"):
+            val = str(a.get(field) or "")
+            if val:
+                pool_keys.add((plat, val))
+
+    def _in_pool(c: dict) -> bool:
+        plat = str(c.get("platform") or "")
+        return ((plat, str(c.get("accountId") or "")) in pool_keys
+                or (plat, str(c.get("account") or "")) in pool_keys)
+
+    today_checkins = [c for c in raw_today if _in_pool(c)]
     ok_status = {"claimed", "success", "ok", "成功", "成功领取"}
     claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
     already_list = [c for c in today_checkins if str(c.get("status") or "").lower() == "already"]
     failed_list = [c for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"]
-    claimed_accounts = {_acct_key(c) for c in claimed_list}
-    already_accounts = {_acct_key(c) for c in already_list}
+    claimed_accounts = {_merge_key(c) for c in claimed_list}
+    already_accounts = {_merge_key(c) for c in already_list}
     # 成功账号 = 今日「成功领取」或「已签（今天已领过）」的去重账号
     success_accounts = claimed_accounts | already_accounts
-    attempted_accounts = {_acct_key(c) for c in today_checkins}
+    attempted_accounts = {_merge_key(c) for c in today_checkins}
     failed_accounts = attempted_accounts - success_accounts
 
     by_account = {}
     for c in claimed_list:
-        k = _acct_key(c)
+        k = _merge_key(c)
         by_account[k] = max(by_account.get(k) or 0, float(c.get("credit") or 0))
+    by_platform_gain: dict[str, float] = {}
+    for k, v in by_account.items():
+        pf = k.split("|", 1)[0]
+        by_platform_gain[pf] = round(by_platform_gain.get(pf, 0.0) + v, 2)
 
     # 24h 网关请求统计
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -266,7 +291,8 @@ async def api_platform_overview(request: Request):
                          "alreadyAccounts": len(already_accounts),
                          "successAccounts": len(success_accounts),
                          "failedAccounts": len(failed_accounts),
-                         "gainedToday": round(sum(by_account.values()), 2)},
+                         "gainedToday": round(sum(by_account.values()), 2),
+                         "gainByPlatform": by_platform_gain},
             "gateway": {"requests24h": cnt24,
                         "successRate": round(ok24 / cnt24 * 1000) / 10 if cnt24 else 100,
                         "activeUpstreams": sum(1 for u in upstreams if u.get("enabled") is not False and u.get("status") == "healthy"),
@@ -298,4 +324,3 @@ async def api_register(request: Request):
     except Exception:
         pass
     return {"ok": True, "user": users_public()[0] if users_public() else {"name": name}}
-

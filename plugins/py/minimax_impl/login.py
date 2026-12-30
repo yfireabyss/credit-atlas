@@ -306,6 +306,9 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
         if existing:
             existing.update({k: v for k, v in record.items() if k != "createdAt"})
         else:
+            # createdAt 只在建行时写一次，之后任何 update 都不覆盖。
+            # 缺了它，这条行就没有稳定创建时间，事后无法区分「新建」与「重复授权残留」。
+            record["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
             accounts.append(record)
         return True
 

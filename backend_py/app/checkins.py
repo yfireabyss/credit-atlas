@@ -24,6 +24,8 @@ def _checkin_platforms() -> set[str]:
     return out
 _CN = ZoneInfo("Asia/Shanghai")
 _LOCK = asyncio.Lock()
+#: 单账号每日自动签到失败上限：偶发网络错误不该让同一个账号整天重复失败
+_FAIL_DAILY_CAP = 3
 
 
 def _now_iso() -> str:
@@ -104,6 +106,22 @@ async def run_checkins(account_id: str | None = None) -> dict:
 def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
     today = _today_cn()
     pending = []
+    # 当日失败次数按账号累计。自动签到每轮只命中一个账号，若不设上限，
+    # 一个必然失败的账号会每 gap_ms 被重试一次，一天刷出近 300 条 failed。
+    fails_today: dict[str, int] = {}
+    for c in data.get("checkins") or []:
+        if not isinstance(c, dict) or c.get("ok") is True:
+            continue
+        key = str(c.get("accountId") or "")
+        if not key:
+            continue
+        try:
+            dt = datetime.fromisoformat(
+                str(c.get("finishedAt") or c.get("startedAt") or "").replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if _today_cn(dt) == today:
+            fails_today[key] = fails_today.get(key, 0) + 1
     for acc in data.get("accounts") or []:
         if acc.get("present") is False or acc.get("enabled") is False:
             continue
@@ -111,6 +129,12 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
         if ck.get("enabled") is False:
             continue
         if str(acc.get("platform")) not in _checkin_platforms():
+            continue
+        # 探测已判失效（401 / 已过期）的账号不参与自动签到：命中它就是一次
+        # 注定失败的请求。手动签到走 run_checkins 的显式分支，不经过这里。
+        if acc.get("healthy") is False or str(acc.get("status") or "").lower() in ("invalid", "expired"):
+            continue
+        if fails_today.get(str(acc.get("id") or ""), 0) >= _FAIL_DAILY_CAP:
             continue
         last_status = str(ck.get("lastStatus") or "")
         last_at = 0
