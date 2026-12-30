@@ -132,6 +132,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T09:27:36Z",
+ "generatedAt": "2026-12-30T09:28:31Z",
  "version": "0.2.6"
 }
