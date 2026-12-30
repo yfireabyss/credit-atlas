@@ -919,6 +919,11 @@ def on_load(ctx):
         失败时返回空 dict，让核心回退本地估算。
         """
         payload = to_anthropic_payload(body or {}, cfg)
+        # 核心传进来的 body.model 是目录里的别名（如 minimax-m3.1-flash-minimax），
+        # 上游只认它自己的模型名（entry.upstreamModel / modelId 或插件配置的 model）。
+        up_model = str((entry or {}).get("upstreamModel") or (entry or {}).get("modelId") or "").strip()
+        if up_model:
+            payload["model"] = up_model
         payload.pop("stream", None)
         payload.pop("thinking", None)
         # 候选令牌：配置里的 apiKey 优先，失败则轮到凭据池的 OAuth 账号（两个端点鉴权不同，

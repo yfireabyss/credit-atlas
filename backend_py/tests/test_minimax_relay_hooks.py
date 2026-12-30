@@ -163,3 +163,25 @@ def test_count_tokens_hook_registered_and_returns_input_tokens(monkeypatch):
     out = asyncio.run(fn({"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}, {}))
     assert out == {"input_tokens": 199}
     assert captured["token"] == "sk-cfg"
+
+
+def test_count_tokens_hook_uses_entry_upstream_model(monkeypatch):
+    """核心传进来的 model 是目录别名（minimax-m3.1-flash-minimax），钩子要换成上游模型名。"""
+    mod = _load()
+    seen = {}
+
+    async def fake_ct(cfg, token, payload):
+        seen["model"] = payload.get("model")
+        return 200, {"input_tokens": 7}
+
+    monkeypatch.setattr(mod, "_call_count_tokens", fake_ct)
+    box = {}
+    mod.on_load({"register_route": lambda *a, **k: None, "auth": None,
+                 "config": {"apiKey": "sk-cfg", "site": "cn"},
+                 "register_provider": lambda pid, h: box.update({"hooks": h})})
+    fn = box["hooks"]["count_tokens"]
+    out = asyncio.run(fn({"model": "minimax-m3.1-flash-minimax",
+                          "messages": [{"role": "user", "content": "hi"}]},
+                         {"upstreamModel": "MiniMax-M3.1-Flash"}))
+    assert out == {"input_tokens": 7}
+    assert seen["model"] == "MiniMax-M3.1-Flash"
