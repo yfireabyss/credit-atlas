@@ -39,12 +39,15 @@ def load(uid: str) -> dict | None:
         return None
 
 
-def put_refresh(uid: str, refresh: str, *, expires_at_ms: int = 0) -> bool:
+def put_refresh(uid: str, refresh: str, *, expires_at_ms: int = 0,
+                refresh_expires_at_ms: int = 0) -> bool:
+    """写 refreshToken 密文。expires_at_ms = accessToken 到期；refresh_expires_at_ms = refreshToken 自身到期。"""
     if not uid or not refresh or not enabled():
         return False
     s = _store()
     try:
-        return bool(s.put_refresh(PLATFORM, uid, refresh, expires_at_ms=expires_at_ms)) if s else False
+        return bool(s.put_refresh(PLATFORM, uid, refresh, expires_at_ms=expires_at_ms,
+                                  refresh_expires_at_ms=refresh_expires_at_ms)) if s else False
     except Exception:
         return False
 
@@ -59,15 +62,29 @@ def mark_revoked(uid: str, revoked_at: str = "") -> bool:
         return False
 
 
+def get_refresh(uid: str) -> str:
+    """从加密库取 refreshToken 明文（**仅进程内**，禁止落盘）。
+
+    走编译后的二进制模块：解密与库读取都在 .so 内部完成，
+    明文只在调用方的内存里存在一瞬，用完即弃。
+    """
+    if not uid or not enabled():
+        return ""
+    try:
+        from app import _token_crypto as _crypto
+        return _crypto.get_refresh(PLATFORM, uid)
+    except Exception:
+        return ""
+
+
 def hydrate(uid: str, cred: dict) -> dict:
     """把库里的 refreshToken 解密补进内存凭据（仅进程内）；库里有值优先。"""
     if not isinstance(cred, dict) or not uid or not enabled():
         return cred
+    rt = get_refresh(uid)
+    if rt:
+        cred["refreshToken"] = rt
     tok = load(uid)
-    if not tok:
-        return cred
-    if tok.get("refreshToken"):
-        cred["refreshToken"] = tok["refreshToken"]
-    if tok.get("refreshRevoked"):
+    if tok and tok.get("refreshRevoked"):
         cred["refreshRevoked"] = True
     return cred

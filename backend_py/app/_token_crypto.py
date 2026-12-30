@@ -15,7 +15,12 @@
   available() -> bool
   encrypt(platform, account_id, plain) -> str
   decrypt(platform, account_id, blob) -> str
+  safe_decrypt(platform, account_id, blob) -> str
   key_fingerprint() -> str      # 密钥指纹（只读，用于核对是不是同一把密钥）
+
+⚠️ **明文只在进程内流转**：refreshToken 从库中读出（解密）→ 只在内存里用 →
+  换发到新值后立即加密写回。落盘路径（凭据文件、库表）永远只有密文；
+  唯一会出现明文的地方是「用户新增 / 重新授权」时的入参，那是必须的。
 """
 from __future__ import annotations
 
@@ -198,3 +203,63 @@ def safe_decrypt(platform: str, account_id: str, blob: str) -> str:
         return decrypt(platform, account_id, blob or "")
     except Exception:
         return ""
+
+
+# ── 令牌读写（进程内闭环：读密文 → 解密 → 用 → 加密写回）────────────────────
+def _db():
+    """取数据库句柄（延迟导入，避免与 token_store 的循环依赖）。"""
+    try:
+        from .db import db
+        return db
+    except Exception:
+        return None
+
+
+def get_refresh(platform: str, account_id: str) -> str:
+    """从令牌库取出 refreshToken 明文（**仅进程内**，调用方不得落盘）。
+
+    这是「自动续期」读取令牌的唯一入口：调用方拿到的是内存里的明文，
+    用完立刻丢；库表与凭据文件里始终只有密文。
+    """
+    plat = str(platform or "").strip()
+    uid = str(account_id or "").strip()
+    if not plat or not uid:
+        return ""
+    db = _db()
+    if db is None:
+        return ""
+    try:
+        row = db.one(
+            "SELECT refresh_token_enc FROM platform_tokens WHERE platform=%s AND account_id=%s",
+            (plat, uid),
+        )
+    except Exception:
+        return ""
+    if not row:
+        return ""
+    blob = row.get("refresh_token_enc") if hasattr(row, "get") else None
+    return safe_decrypt(plat, uid, blob or "")
+
+
+def store_refresh(platform: str, account_id: str, plain: str, *,
+                  expires_at_ms: int = 0, refresh_expires_at_ms: int = 0,
+                  refreshed_at_ms: int = 0) -> bool:
+    """把 refreshToken 加密后写入令牌库（进程内闭环的写回端）。
+
+    调用方拿到的是换发后的**明文**新值，交给这里之后就不再需要保管明文。
+    """
+    plat = str(platform or "").strip()
+    uid = str(account_id or "").strip()
+    raw = str(plain or "")
+    if not plat or not uid or not raw:
+        return False
+    db = _db()
+    if db is None:
+        return False
+    try:
+        from . import token_store as _ts
+        return bool(_ts.put_refresh(plat, uid, raw, expires_at_ms=expires_at_ms,
+                                    refresh_expires_at_ms=refresh_expires_at_ms,
+                                    refreshed_at_ms=refreshed_at_ms))
+    except Exception:
+        return False

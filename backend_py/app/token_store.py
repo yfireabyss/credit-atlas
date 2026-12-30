@@ -196,6 +196,7 @@ def put_refresh(
     account_id: str,
     refresh_token: str,
     expires_at_ms: int = 0,
+    refresh_expires_at_ms: int = 0,
     refreshed_at_ms: int = 0,
 ) -> bool:
     """只写 refreshToken（Trae / MiniMax 这类 accessToken 留文件、只加密 refreshToken 的平台用）。"""
@@ -219,6 +220,9 @@ def put_refresh(
             if expires_at_ms:
                 sets.append("expires_at_ms=%s")
                 args.append(int(expires_at_ms))
+            if refresh_expires_at_ms:
+                sets.append("refresh_expires_at_ms=%s")
+                args.append(int(refresh_expires_at_ms))
             if refreshed_at_ms:
                 sets.append("refreshed_at_ms=%s")
                 args.append(int(refreshed_at_ms))
@@ -232,8 +236,9 @@ def put_refresh(
                 "INSERT INTO platform_tokens (platform, account_id, access_token_enc, refresh_token_enc, "
                 "expires_at_ms, refresh_expires_at_ms, refreshed_at_ms, domain, nickname, "
                 "refresh_revoked, refresh_revoked_at, updated_at_ms) "
-                "VALUES (%s,%s,'',%s,%s,0,%s,'','',0,'',%s)",
-                (plat, uid, blob, int(expires_at_ms or 0), int(refreshed_at_ms or 0), now_ms),
+                "VALUES (%s,%s,'',%s,%s,%s,%s,'','',0,'',%s)",
+                (plat, uid, blob, int(expires_at_ms or 0), int(refresh_expires_at_ms or 0),
+                 int(refreshed_at_ms or 0), now_ms),
             )
         return True
     except Exception:

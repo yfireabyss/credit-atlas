@@ -75,6 +75,17 @@ def mark_revoked(uid: str, revoked_at: str = "") -> bool:
         return False
 
 
+def get_refresh(uid: str) -> str:
+    """从加密库取 refreshToken 明文（**仅进程内**，禁止落盘）。"""
+    if not uid or not enabled():
+        return ""
+    try:
+        from app import _token_crypto as _crypto
+        return _crypto.get_refresh(PLATFORM, uid)
+    except Exception:
+        return ""
+
+
 def hydrate(uid: str, auth: dict) -> dict:
     """把库里的密文令牌解出来补进 auth（仅在进程内使用）。
 
@@ -82,14 +93,14 @@ def hydrate(uid: str, auth: dict) -> dict:
     """
     if not isinstance(auth, dict) or not uid or not enabled():
         return auth
+    rt = get_refresh(uid)
+    if rt:
+        auth["refreshToken"] = rt
     tok = load(uid)
-    if not tok:
-        return auth
-    # 只有 refreshToken 走加密库；accessToken 留在 vault 文件里供中转直读
-    if tok.get("refreshToken"):
-        auth["refreshToken"] = tok["refreshToken"]
-    if tok.get("refreshRevoked"):
-        auth["refreshRevoked"] = True
-    if tok.get("refreshRevokedAt"):
-        auth["refreshRevokedAt"] = tok["refreshRevokedAt"]
+    if tok:
+        # 只有 refreshToken 走加密库；accessToken 留在 vault 文件里供中转直读
+        if tok.get("refreshRevoked"):
+            auth["refreshRevoked"] = True
+        if tok.get("refreshRevokedAt"):
+            auth["refreshRevokedAt"] = tok["refreshRevokedAt"]
     return auth

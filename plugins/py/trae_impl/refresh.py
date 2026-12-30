@@ -110,31 +110,21 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
                 "RefreshToken": str(c.get("refreshToken") or ""), "UserID": str(c.get("userId") or "")}
         priv = str(c.get("devicePrivateKey") or "")
         if priv:
-            # 新契约：DeviceInfo（带 DevicePublicKey）+ DeviceProof，走新端点
+            # 设备私钥存在 → 带上 DeviceProof 证明「持有同一把设备私钥」。
+            # ⚠️ 端点用旧契约（/cloudide/api/v3/trae/oauth/ExchangeToken）：实测新契约
+            #    （/trae/api/v3/oauth/ExchangeToken + DeviceInfo）一律返回
+            #    401 code=20403「Token device not match」——带上 DeviceInfo 就被拒，
+            #    与签名 canonical 的 path 取值无关（NEW/OLD/全 URL 四种都试过，同样 20403）；
+            #    而旧端点不带 DeviceInfo、带不带 DeviceProof 都实测 200 并换发到新令牌。
             try:
-                proof = _sign_device_proof(priv, str(c.get("refreshToken") or ""))
+                proof = _sign_device_proof(priv, str(c.get("refreshToken") or ""), EXCHANGE_PATH)
             except Exception as exc:
                 _log_error("trae_device_proof_sign_failed", exc, account=name)
                 proof = None
             if proof is not None:
-                host_new = NEW_HOST
-                url = f"{host_new}{NEW_EXCHANGE_PATH}"
                 headers["x-cloudide-token"] = ""
-                body = {
-                    "ClientID": TRAE_CLIENT_ID, "ClientSecret": "",
-                    "RefreshToken": str(c.get("refreshToken") or ""),
-                    "DeviceInfo": {
-                        "DeviceID": str(c.get("deviceId") or "0"),
-                        "MachineID": str(c.get("machineId") or ""),
-                        "PlatformCode": "IDE_PC", "DeviceType": "PC", "DeviceName": "credit-atlas-pc",
-                        "DeviceModel": "", "ClientVersion": "1.107.1",
-                        "DevicePublicKey": str(c.get("devicePublicKey") or ""),
-                        "DeviceBrand": "", "DeviceCPU": "",
-                        "OSInfo": "linux", "OSVersion": "Ubuntu 26.04.1 LTS",
-                    },
-                    "DeviceProof": proof,
-                    "IDEVersion": "1.107.1",
-                }
+                body["DeviceProof"] = proof
+                body["IDEVersion"] = "1.107.1"
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, json=body, headers=headers)
@@ -174,13 +164,17 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
             continue
 
         new_exp = int(result.get("TokenExpireAt") or result.get("ExpireAt") or 0) or (now + 86400000)
+        # refreshToken 自身的到期时间（上游返回 RefreshExpireAt）：以前被丢弃了，
+        # 导致库里 refresh_expires_at_ms 恒为 0，看不出 refreshToken 何时过期。
+        new_ref_exp = int(result.get("RefreshExpireAt") or 0)
         new_refresh = str(result.get("RefreshToken") or c.get("refreshToken") or "")
         stored_refresh = False
         try:
             from . import token_store as _ts
             uid_s = str(c.get("userId") or c.get("accountName") or "")
             if _ts.enabled() and uid_s and new_refresh:
-                stored_refresh = _ts.put_refresh(uid_s, new_refresh, expires_at_ms=new_exp)
+                stored_refresh = _ts.put_refresh(uid_s, new_refresh, expires_at_ms=new_exp,
+                                                 refresh_expires_at_ms=new_ref_exp)
         except Exception as exc:
             _log_error("trae_refresh_store_write_failed", exc, account=name)
         synced = 0
