@@ -1,5 +1,11 @@
 # 变更记录
 
+## [0.2.2] - 2026-12-30
+
+### 更新链路与模型排序
+- `scripts/update.sh` 修复并完善：保留部署现用的 `docker-compose.yml`（不覆盖线上定制）、健康检查地址优先取 `.env` 的 `PUBLIC_BASE_URL`、初始化 `SRC`、兼容平铺发布资产解压、回滚循环适配 `set -e`。
+- 模型列表排序修正为：上游供应商顺序（WorkBuddy→Trae→MiniMax→DeepSeek web）→ 供应商内模型名称 a-z → 同名按版本号升序；auto 固定最前；控制台帮助文案同步更新。
+
 ## [0.2.1] - 2026-12-30
 
 ### 账号可用性列表与多 worker
