@@ -12,6 +12,15 @@ CST = timezone(timedelta(hours=8))
 TRAE_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="trae", plugin_id="trae",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 def _local_parts(ts: float) -> tuple[str, int]:
     d = datetime.fromtimestamp(ts, CST)
     return d.strftime("%Y-%m-%d"), d.hour
@@ -27,8 +36,8 @@ def _display_name(raw: str, uid: str = "") -> str:
                 return str(mp[uid])
             if raw and mp.get(raw):
                 return str(mp[raw])
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("trae_phone_map_read_failed", exc, uid=uid)
     return raw
 
 

@@ -6,6 +6,16 @@ from zoneinfo import ZoneInfo
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        from ._core import core
+        core("error_log").error(event, exc, component="trae", plugin_id="trae",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 ORIGIN = "https://api5-normal.mchost.guru"
 CREATE_PATH = "/api/agent/v3/create_agent_task"
 DEFAULT_BASE_KEY_HEX = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955"
@@ -132,8 +142,8 @@ def _tool_specs(payload: dict) -> dict:
         if isinstance(fn.get("parameters"), str):
             try:
                 schema = json.dumps(json.loads(fn["parameters"]), ensure_ascii=False)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_error("trae_tool_schema_parse_failed", exc, tool=name)
         elif isinstance(fn.get("parameters"), dict):
             schema = json.dumps(fn["parameters"], ensure_ascii=False)
         specs.append({"name": name, "label": name, "full_label": "client_" + name,
@@ -325,8 +335,8 @@ async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: i
             j = json.loads(text)
             if j.get("message") or j.get("error"):
                 msg = f"code={j.get('code','')} {j.get('message') or json.dumps(j.get('error'), ensure_ascii=False)}"
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_error("trae_error_body_parse_failed", exc, status=resp.status_code)
         raise RuntimeError(f"Trae HTTP {resp.status_code} · {msg[:240]}")
     events = parse_sse_events(text)
     content, reasoning, tool_calls = "", "", []
@@ -388,8 +398,8 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
                     j = json.loads(text)
                     if j.get("message") or j.get("error"):
                         msg = f"code={j.get('code','')} {j.get('message') or json.dumps(j.get('error'), ensure_ascii=False)}"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_error("trae_stream_error_body_parse_failed", exc, status=resp.status_code)
                 raise RuntimeError(f"Trae HTTP {resp.status_code} · {msg[:240]}")
             name = ""
             data_lines: list[str] = []

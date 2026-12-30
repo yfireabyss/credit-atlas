@@ -13,6 +13,15 @@ TRAE_CALLBACK_URL = "http://127.0.0.1:1/authorize"
 TRAE_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="trae", plugin_id="trae",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     """生成 PKCE 与 Trae 授权链接（授权码模式）。
 
@@ -99,8 +108,8 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
             if isinstance(v, str) and v.strip().startswith("{"):
                 try:
                     _from_json(json.loads(v))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_error("trae_auth_code_info_parse_failed", exc)
 
     # 4) 纯 JSON
     if text.startswith("{"):
@@ -108,8 +117,8 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
             _from_json(json.loads(text))
             if out["code"]:
                 return out
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_error("trae_auth_code_json_parse_failed", exc)
 
     # 2/3) URL 或 query 串：统一解析成 query 字典
     q: dict[str, list[str]] = {}
@@ -130,8 +139,8 @@ def _extract_auth_code(raw: str) -> dict[str, Any]:
                 s = unquote(v)
                 try:
                     _from_json(json.loads(s))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_error("trae_auth_code_query_json_parse_failed", exc)
                 if out["code"]:
                     break
         for name in ("AuthCode", "authCode", "auth_code", "code"):

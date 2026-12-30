@@ -21,11 +21,9 @@ def _get(ctx, key, default=None):
 
 
 def _platform_module():
-    try:
-        from app import platform_state  # 容器内：/app/app
-    except ImportError:
-        from backend_py.app import platform_state
-    return platform_state
+    """取核心 platform_state（走插件白名单内的 _core.core，不直接 import app.*）。"""
+    from trae_impl._core import core
+    return core("platform_state")
 
 
 def _admin_guard(auth, request):
@@ -73,7 +71,8 @@ def on_load(ctx):
             return {}
 
     def _accounts(data):
-        return [a for a in (data.get("accounts") or []) if str(a.get("platform") or "").lower() == "trae"]
+        from trae_impl._core import core as _core_fn
+        return _core_fn("accounts").accounts_for_platform(data, "Trae")
 
     def status(request):
         try:
@@ -96,6 +95,15 @@ def on_load(ctx):
                 "accounts": {"total": len(accounts), "enabled": len(enabled), "healthy": len(healthy)}}
 
     def accounts_view(request):
+        try:
+            return _accounts_view_impl(request)
+        except Exception as exc:
+            from trae_impl._core import core as _core
+            _core("error_log").error("plugin_handler_failed", exc, component="trae", plugin_id="trae",
+                                     origin="plugin", path=getattr(getattr(request, "url", None), "path", ""))
+            raise
+
+    def _accounts_view_impl(request):
         denied = _admin_guard(auth, request)
         if denied:
             return denied
@@ -148,8 +156,13 @@ def on_load(ctx):
             reg("trae", hooks)
         elif hub is not None and hasattr(hub, "register"):
             hub.register("trae", hooks)
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from trae_impl._core import core as _core
+            _core("error_log").error("provider_register_failed", exc, component="trae",
+                                     plugin_id="trae", origin="plugin")
+        except Exception:
+            pass
     return status
 
 
