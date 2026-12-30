@@ -347,3 +347,17 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 保留的 `except ... : pass` 仅限 `_log_error` 辅助函数自身（错误日志写入失败绝不抛出，PLUGIN_SPEC 第 10 节）与已带语义返回值的解析分支（`except Exception: return None` 不属静默）。
 
 验证：246 passed，`guard.sh PASS`（路由 132 条）。
+
+## 十七、MiniMax 插件剩余静默 except 收口（2026-12-30）
+
+在第十二节基础上补查剩余异常点，全部接统一错误日志：
+
+| 位置 | 处理 |
+|---|---|
+| `minimax.py::on_load` 的 `mm_collect.set_db(ctx.db)` 失败 | `minimax_set_db_failed`（component=minimax / plugin_id=minimax / origin=plugin） |
+| `minimax.py::on_load` 的 provider 注册失败（`register_provider` / `provider_hub.register`） | `provider_register_failed` |
+| `minimax_impl/media.py` WebSocket `task_finish` 发送失败 | `minimax_ws_task_finish_send_failed` |
+
+注：`_log_error` 辅助函数自身的 `except Exception: pass` 为"日志写入失败绝不抛出"的兜底（PLUGIN_SPEC 第 10 节允许）；`minimax_impl/pool.py` 写入失败时 `os.unlink(tmp)` 的兜底同样属于清理路径且原样 re-raise。其余解析分支均为带语义返回值的 `except ...: return 默认值`，不属静默 pass。
+
+验证：246 passed，`guard.sh PASS`；t430 已同步 `minimax.py` / `minimax_impl/media.py` 并热重载 `loaded=11 failed=0`，`/api/plugins/minimax|workbuddy|trae|deepseek-web` 全部 200。
