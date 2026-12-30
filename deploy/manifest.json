@@ -1,7 +1,7 @@
 {
  "algorithm": "sha256",
  "files": {
-  "VERSION": "e959f750e92dbb7614ae28ac96f0a37272caed81d8bbb758791af7bfbb6106a0",
+  "VERSION": "be3c6d2c6c406a64d44f0b6464a887e290416dd90c524094485b1be00936d6d7",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "caa868fe07a4429e38ad4a360f85e87ed2dd7b926933b38f7c2e8f31548bf1ad",
   "backend_py/app/account_probe.py": "0c431aca1c8c3354b10685c3376502e6734842269a26a7f90e59cda82e8add1a",
@@ -57,7 +57,7 @@
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
   "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
-  "frontend/console.html": "a86e4c73e3adacf52d7e63fad40f6685d6c8c5da93d2b8b27a6b88c3a91f0ec0",
+  "frontend/console.html": "f71c31b1de69b66cdf19bac26d5437d5af7803190eb937105c75a14e74b73895",
   "frontend/server.py": "4caa35a812c29fa004e0efc8af5cbe823a938b5b2d9d23c62f38caeac0ff38d2",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -132,6 +132,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "5bac0d298a746e50d5690d2b107777e6d950ee93be4d5df9019c42d1cde4919d"
  },
- "generatedAt": "2026-12-30T07:24:41Z",
- "version": "0.2.5"
+ "generatedAt": "2026-12-30T07:25:52Z",
+ "version": "0.2.6"
 }
