@@ -308,6 +308,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 
 - 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
 - 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/*_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
+- 插件可用的核心内部接口只有这些模块（`core("模块名")`）：`platform_state`（`get_platform`/`save_platform`/`update_platform`/`get_settings`）、`accounts`（`find_account`/`find_account_by_any`/`account_identity_keys`/`accounts_for_platform`/`grant_account_keys`）、`device`（设备身份）、`gateway`（冷却/冻结）、`account_login`（会话）、`config`、`error_log`。**插件不得 import `app.api` / `routers/*`；不得反向 import 核心路由函数**；需要新的核心能力时先加到对应领域模块并在 `ARCHITECTURE.md` 第五节「模块间调用接口」登记，再通过 `core(name)` 调用。
 - 供应商实现位于 `plugins/py/workbuddy.py` + `workbuddy_impl/`、`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`；核心 `backend_py/app` 不再包含平台协议代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
 
 
