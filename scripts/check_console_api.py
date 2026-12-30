@@ -7,6 +7,13 @@ html = open(os.path.join(ROOT, "frontend", "console.html"), encoding="utf-8").re
 src = open(os.path.join(ROOT, "backend_py", "app", "api.py"), encoding="utf-8").read()
 called = {c.lstrip("'") for c in re.findall(r"'/api/[a-zA-Z0-9_/\-{}]+", html)}
 routes = set(re.findall(r'@app\.(?:get|post|put|patch|delete)\("(/api/[^"]+)"', src))
+# APIRouter 分域路由（backend_py/app/routers/*.py）
+routers_dir = os.path.join(ROOT, "backend_py", "app", "routers")
+if os.path.isdir(routers_dir):
+    for fn in os.listdir(routers_dir):
+        if fn.endswith(".py"):
+            rsrc = open(os.path.join(routers_dir, fn), encoding="utf-8").read()
+            routes.update(re.findall(r'@router\.(?:get|post|put|patch|delete)\("(/api/[^"]+)"', rsrc))
 # 插件路由：register_route("GET", "/api/...", handler)
 plug_dir = os.path.join(ROOT, "plugins", "py")
 if os.path.isdir(plug_dir):

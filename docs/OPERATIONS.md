@@ -72,3 +72,9 @@ curl -s http://192.168.188.11:3100/health
 2. 拉取代码后运行 `bash scripts/guard.sh`（Python 全栈守卫）；
 3. 构建并启动容器：`docker compose up -d --build`；
 4. 访问 `/health` 与页面确认正常；确认无异常后再清理旧备份。
+
+
+## 部署注意事项（scp 与镜像构建）
+
+- 用 `scp` 把源码传到 t430 时，文件属主变成 `root` 且权限是 `600`；容器镜像构建读不到 `600` 的 root 文件，镜像里会出现**0 字节**文件，容器启动时报 `ImportError/AttributeError`（例如 `module app.accounts has no attribute ...`）。
+- 因此 `scp` 之后必须 `chmod 644` 所有新/改的 `backend_py/app/*.py`、`plugins/py/**/*.py`；构建前可 `find backend_py/app -name '*.py' -size 0` 自查，必要时 `docker compose build --no-cache credit-pool-service-mcp`。

@@ -80,92 +80,12 @@ MODEL_PROBE_TASK: asyncio.Task | None = None
 
 
 # ---------- 基础工具 ----------
-def _json(data: Any, status: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
-    return JSONResponse(status_code=status, content=data, headers=headers)
-
-
-def _err(message: str, status: int = 400, headers: dict[str, str] | None = None) -> JSONResponse:
-    return _json({"error": str(message)}, status, headers)
-
-
-def _not_implemented(name: str) -> JSONResponse:
-    return _err(f"{name} 模块尚未实现（501）", 501)
-
-
-def _client_ip(request: Request) -> str:
-    return str(request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-               or request.client.host if request.client else "")
-
-
-async def _body(request: Request) -> dict:
-    try:
-        data = await request.json()
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _allowed_origins() -> list[str]:
-    out: list[str] = []
-    for origin in list(settings.cors_origins or []) + [settings.frontend_origin or ""]:
-        value = str(origin).strip().rstrip("/")
-        if value and value not in out:
-            out.append(value)
-    return out
-
-
-def _cors_origin(request: Request) -> str | None:
-    origin = str(request.headers.get("origin") or "").rstrip("/")
-    allowed = _allowed_origins()
-    if "*" in allowed:
-        return origin or "*"
-    return origin if origin in allowed else None
-
-
-def _service(name: str) -> Any:
-    if _security is None:
-        return None
-    return getattr(_security, name, None)
-
-
-def _auth_svc() -> Any:
-    return getattr(_security, "AuthService", None)() if _security else None
-
-
-def _identify(request: Request) -> dict | None:
-    fn = _service("identify")
-    if fn is None:
-        return None
-    try:
-        return fn(request, request.query_params.get("token"))
-    except Exception:
-        return None
-
-
-def _role_of(identity: dict | None) -> str:
-    if not identity:
-        return ""
-    return str(identity.get("role") or (identity.get("user") or {}).get("role") or "user").lower()
-
-
-def _is_admin(identity: dict | None) -> bool:
-    return _role_of(identity) in ("admin", "superadmin")
-
-
-def _require_auth(request: Request) -> tuple[dict | None, JSONResponse | None]:
-    ident = _identify(request)
-    if not ident:
-        return None, _err("未授权：请登录或提供 API Key", 401)
-    return ident, None
-
-
-def _require_admin(request: Request) -> tuple[dict | None, JSONResponse | None]:
-    ident, err = _require_auth(request)
-    if err:
-        return None, err
-    if not _is_admin(ident):
-        return ident, _err("需要管理员权限", 403)
-    return ident, None
+# ---------- 基础工具（实现统一在 backend_py/app/api_deps.py） ----------
+from .api_deps import (  # noqa: E402
+    _json, _err, _not_implemented, _client_ip, _body,
+    _service, _auth_svc, _identify, _role_of, _is_admin,
+    _require_auth, _require_admin,
+)
 
 
 def _issue_login(request: Request, user: str, password: str, totp: str | None = None,
@@ -397,6 +317,27 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Credit Atlas API", version="2.0.0", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+# ---------- 路由模块（APIRouter 分域，见 docs/ARCHITECTURE.md） ----------
+from .routers import monitoring as _routers_monitoring  # noqa: E402
+from .routers import security_extra as _routers_security_extra  # noqa: E402
+
+app.include_router(_routers_monitoring.router)
+app.include_router(_routers_security_extra.router)
+
+# 旧函数名重导出（测试与控制台兼容）
+api_dashboard = _routers_monitoring.api_dashboard
+api_query = _routers_monitoring.api_query
+api_balances = _routers_monitoring.api_balances
+api_credits_detail = _routers_monitoring.api_credits_detail
+api_expiring = _routers_monitoring.api_expiring
+api_monitor_stream = _routers_monitoring.api_monitor_stream
+api_security_totp_setup = _routers_security_extra.api_security_totp_setup
+api_security_totp_enable = _routers_security_extra.api_security_totp_enable
+api_security_totp_disable = _routers_security_extra.api_security_totp_disable
+api_security_oauth_start = _routers_security_extra.api_security_oauth_start
+api_security_passkey_challenge = _routers_security_extra.api_security_passkey_challenge
+
 _APP = app
 
 
@@ -1322,100 +1263,6 @@ async def api_platform_overview(request: Request):
             "virtualKeys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
             "recentCheckins": (data.get("checkins") or [])[:20],
             "syncErrors": data.get("syncErrors") or []}
-
-
-# ---------- 统计、余额与监控 ----------
-@app.get("/api/dashboard")
-@app.get("/v1/api/dashboard")
-async def api_dashboard(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    try:
-        return dashboard()
-    except Exception as exc:
-        return {"date": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d"),
-                "total": 0, "calls": 0, "yesterday": {"total": 0, "calls": 0},
-                "byPlatform": [], "byHour": [], "byModel": [], "byAccount": [],
-                "trend": [], "accountCount": 0, "error": str(exc)}
-
-
-@app.get("/api/query")
-@app.get("/v1/api/query")
-async def api_query(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    q = request.query_params
-    try:
-        data = usage_query(group=q.get("group", "day"), limit=int(q.get("limit") or 5000),
-                           platform=q.get("platform") or "", from_ts=q.get("from") or "",
-                           to_ts=q.get("to") or "")
-        return {"data": data}
-    except Exception:
-        return {"data": []}
-
-
-@app.get("/api/balances")
-@app.get("/v1/api/balances")
-async def api_balances(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    try:
-        return {"data": balances()}
-    except Exception:
-        return {"data": []}
-
-
-@app.get("/api/credits/detail")
-@app.get("/v1/api/credits/detail")
-async def api_credits_detail(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    q = request.query_params
-    try:
-        return credits_detail(limit=int(q.get("limit") or 500), platform=q.get("platform") or "",
-                              month=q.get("month") or "", account_id=q.get("accountId") or "")
-    except Exception:
-        return {"rows": [], "total": 0, "totalCredit": 0}
-
-
-@app.get("/api/expiring")
-@app.get("/v1/api/expiring")
-async def api_expiring(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    try:
-        return {"data": expiring(int(request.query_params.get("days") or 30))}
-    except Exception:
-        return {"data": []}
-
-
-@app.get("/api/monitor/stream")
-@app.get("/v1/api/monitor/stream")
-async def api_monitor_stream(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-
-    async def events():
-        try:
-            while True:
-                try:
-                    snap = monitor_snapshot()
-                except Exception:
-                    snap = {"ts": int(time.time() * 1000), "recent": []}
-                yield f"data: {json.dumps(snap, ensure_ascii=False, default=str)}\n\n"
-                await asyncio.sleep(1.5)
-        except asyncio.CancelledError:
-            return
-
-    return StreamingResponse(events(), media_type="text/event-stream; charset=utf-8",
-                             headers={"cache-control": "no-cache, no-transform",
-                                      "connection": "keep-alive", "x-accel-buffering": "no"})
 
 
 # ---------- 模型网关（虚拟 Key 鉴权） ----------
@@ -3621,84 +3468,3 @@ def users_public_name(name: str) -> dict:
             "lastLoginAt": u.get("lastLoginAt")}
 
 
-# ---------- TOTP 双因素认证 ----------
-_TOTP_PENDING: dict[str, str] = {}
-
-
-@app.post("/api/security/totp/setup")
-@app.post("/v1/api/security/totp/setup")
-async def api_security_totp_setup(request: Request):
-    ident, err = _require_admin(request)
-    if err: return err
-    user = str(ident.get("username") or "")
-    secret = _security.generate_totp_secret()
-    _TOTP_PENDING[user] = secret
-    return {"ok": True, "secret": secret, "uri": _security.totp_uri(user, secret),
-            "code": _security.totp_generate(secret)}
-
-
-@app.post("/api/security/totp/enable")
-@app.post("/v1/api/security/totp/enable")
-async def api_security_totp_enable(request: Request):
-    ident, err = _require_admin(request)
-    if err: return err
-    user = str(ident.get("username") or "")
-    body = await _body(request)
-    code = str(body.get("code") or "").strip()
-    secret = _TOTP_PENDING.get(user) or (_security.AuthService().get_mfa(user) or {}).get("totp_secret")
-    if not secret: return _err("请先生成 TOTP 密钥", 400)
-    if not _security.totp_verify(secret, code): return _err("验证码不正确", 400)
-    try:
-        db.execute("INSERT INTO auth_mfa (username, totp_secret, totp_enabled) VALUES (%s, %s, 1) "
-                   "ON DUPLICATE KEY UPDATE totp_secret=VALUES(totp_secret), totp_enabled=1", (user, secret))
-    except Exception as exc:
-        return _err(f"保存 TOTP 失败：{str(exc)[:100]}", 500)
-    _TOTP_PENDING.pop(user, None)
-    return {"ok": True, "totpEnabled": True}
-
-
-@app.post("/api/security/totp/disable")
-async def api_security_totp_disable(request: Request):
-    ident, err = _require_admin(request)
-    if err: return err
-    user = str(ident.get("username") or "")
-    try:
-        db.execute("UPDATE auth_mfa SET totp_enabled=0 WHERE username=%s", (user,))
-    except Exception:
-        pass
-    return {"ok": True, "totpEnabled": False}
-
-
-# ---------- OAuth PKCE 辅助 / Passkey 挑战 ----------
-_OAUTH_STATES: dict[str, dict] = {}
-_PASSKEY_CHALLENGES: dict[str, str] = {}
-
-
-@app.post("/api/security/oauth/start")
-@app.post("/v1/api/security/oauth/start")
-async def api_security_oauth_start(request: Request):
-    ident, err = _require_admin(request)
-    if err: return err
-    import base64, hashlib, secrets as _secrets
-    state = _secrets.token_urlsafe(24)
-    verifier = _secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    _OAUTH_STATES[state] = {"codeVerifier": verifier, "at": int(time.time())}
-    body = await _body(request)
-    provider = str(body.get("provider") or "credit-atlas")
-    return {"ok": True, "state": state, "codeVerifier": verifier, "codeChallenge": challenge,
-            "codeChallengeMethod": "S256", "provider": provider,
-            "authorizeUrl": f"{settings.public_base_url}/api/auth/oauth/callback?state={state}"}
-
-
-@app.post("/api/security/passkey/challenge")
-@app.post("/v1/api/security/passkey/challenge")
-async def api_security_passkey_challenge(request: Request):
-    ident, err = _require_admin(request)
-    if err: return err
-    import secrets as _secrets, base64
-    user = str(ident.get("username") or "")
-    challenge = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode().rstrip("=")
-    _PASSKEY_CHALLENGES[user] = challenge
-    return {"ok": True, "challenge": challenge, "rp": {"name": "Credit Atlas"},
-            "user": {"id": user, "name": user}, "timeout": 60000}

@@ -65,7 +65,7 @@
 | 规范项（PLUGIN_SPEC 第 8/10 节） | WorkBuddy | Trae | MiniMax | DeepSeek web端 |
 |---|---|---|---|---|
 | 单账号协议级 attempt（prepare/stream/complete） | ✓ | ✓ | ✓ | ✓ |
-| refresh 只做令牌交换、接收核心 `account_ids` 白名单、内含串行锁 | ✓ | ✓ | ✓ | 不支持（无刷新凭据） |
+| refresh 只做令牌交换、接收核心 `account_ids` 白名单、内含串行锁 | ✓ | ✓ | ✓ | ✓（2026-12-30 补：探活成功后顺延 3 天软有效期，无 refresh 端点） |
 | 禁止插件直接写 `healthy/status` | ✓（已修复） | ✓（已修复） | ✓ | ✓ |
 | 禁止自起定时器 / 账号轮换 | ✓ | ✓ | ✓ | ✓ |
 | 签到 / 探测 / 费率 / 采集只做单账号或只读 | ✓ | ✓ | ✓ | 仅 probe |

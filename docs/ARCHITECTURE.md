@@ -90,7 +90,9 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 | 模块 | 只做这件事 | 不得越界 |
 |---|---|---|
-| `api.py` | HTTP 路由注册与参数校验，薄委托 | 不新增业务逻辑实现、不直接拼数据读写 |
+| `api.py` | 应用装配（lifespan/middleware/include_router）与尚未拆出的路由；新路由不进 api.py | 不新增业务逻辑实现、不直接拼数据读写 |
+| `api_deps.py` | 路由公共依赖：`_json` / `_err` / `_body` / `_require_admin` / `_identify` 等 | 不写业务逻辑 |
+| `routers/*.py` | **APIRouter 分域路由**：一个域一个文件（`router = APIRouter()`），api.py 用 `include_router` 挂载 | 不重复实现鉴权/响应构造，统一从 `api_deps` 导入 |
 | `accounts.py` | **账号身份与查找的唯一实现**：`find_account` / `find_account_by_any` / `account_identity_keys` / `find_duplicate_accounts` / `deduplicate_accounts` / `grant_account_keys` | 其它模块不得再内联「遍历 accounts 找 id」 |
 | `platform_state.py` | JSON 存储统一入口：`get_platform` / `save_platform` / `update_platform`（原子读改写）/ `get_settings` + users/apikeys/auth-settings | 其它模块不直接 `open(platform.json)`；需「读→await→写」时必须用 `update_platform`，禁止旧快照整份覆盖 |
 | `gateway.py` | 统一转发引擎：选号/轮换/冷却/并发/亲和/流式/日志 | 不写平台协议细节（在插件） |
@@ -126,7 +128,29 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | 热点统计 | `DATA_DIR/efficiency.json`、`lot-baseline.json`、`lot-snapshot.json`、`phone-map.json` | 采集/展示缓存 |
 | 去重基准 | `accounts.find_duplicate_accounts` 动态计算，不落盘 | 不存副本 |
 
-### 三、扩展新功能时的自检
+### 三、路由模块化（APIRouter 分域，参考 FastAPI 官方 Bigger Applications 与社区实践）
+
+GitHub 上大型 FastAPI 项目的通行做法：**按业务域拆 APIRouter 模块，每个模块自带 `router = APIRouter()`，主应用只做 `include_router`**（FastAPI 官方文档 `bigger-applications.md`；`fastapi-best-practices` 的「每个 domain 一个 router.py」；社区 ADR 的「route modules + server.include_router」模式），而不是把几百条路由堆在 `main.py`/`api.py`。共享依赖（鉴权、响应构造、请求体解析）抽到公共 deps 模块，各 router 从 deps 导入，避免循环依赖和重复实现。
+
+本项目落地约定：
+
+```
+backend_py/app/
+├── api.py                 # FastAPI 实例、middleware、lifespan、include_router
+├── api_deps.py            # 公共依赖：_json/_err/_body/_require_admin/_identify ...
+├── routers/
+│   ├── __init__.py
+│   ├── monitoring.py      # /api/dashboard、/api/query、/api/balances、/api/credits/detail、/api/expiring、/api/monitor/stream
+│   ├── security_extra.py  # TOTP、OAuth PKCE、Passkey 挑战
+│   └── <新域>.py          # 新增：一个业务域一个文件
+```
+
+- 每个 `routers/<域>.py` 顶层 `router = APIRouter()`，路由用 `@router.get/post/patch/delete`，双前缀（`/api/...` 与 `/v1/api/...`）照旧各写一个装饰器。
+- `api.py` 末尾 `app.include_router(xxx.router)`（或用统一循环挂载），并把旧函数名重导出（`api_dashboard = _routers_monitoring.api_dashboard`）保持测试与调用方兼容。
+- 守卫 `scripts/check_console_api.py` 同时扫描 `api.py` 的 `@app.` 与 `routers/*.py` 的 `@router.`。
+- 业务实现继续留在各自领域模块（`gateway.py`/`accounts.py`/`checkins.py`/`store.py`…），router 文件只做参数校验与调用。
+
+### 四、扩展新功能时的自检
 
 1. 这个任务归类到哪个现有模块？已有就放进去，不再新建平行实现。
 2. 这段数据属于上表哪一类？归到该位置，不新开散落文件。
