@@ -1,5 +1,11 @@
 # 变更记录
 
+## [0.2.5] - 2026-12-30
+
+### 登录稳定性与更新修复
+- DeepSeek web 无头 Chromium 登录增加全局并发上限（同一时间仅 1 个浏览器实例，跨 worker 文件锁；结束/异常都释放并关闭浏览器），避免内存紧张时多个 Chromium 抢资源。
+- `update.sh` 在 `docker compose up -d --build` 成功后执行 `docker compose restart`，修复整目录替换后前端 bind mount 旧 inode 导致 18080 页面加载失败的问题。
+
 ## [0.2.4] - 2026-12-30
 
 ### 授权凭据安全收口
