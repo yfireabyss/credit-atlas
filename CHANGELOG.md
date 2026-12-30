@@ -1,5 +1,13 @@
 # 变更记录
 
+## [0.2.6.52eec78] - 2026-12-30 · 未发布
+
+### 账号轮换策略插件化，核心保留「同模型积分最多优先」兜底
+- 新增插件 `plugins/py/account_rotation.py`：原核心 `rotation_state.py` 的多级优先级 / 权重 / 轮询 / 最久未用 / 自定义策略排序、选号运行态计数、连续失败阈值冷却及 `/api/platform/account-rotation` 等管理路由整体迁出为可热插拔插件。
+- 核心新增 `rotation_hub` 扩展点：`gateway._order_accounts` 优先调用插件排序；插件停用、缺失或异常时自动回退 `rotation_fallback`——同模型候选账号中 `balances` 表最新积分余额最多的优先（冷却/不健康账号排后）。
+- 策略字段 `balance` 排序前从余额快照补齐到候选账号副本，修复自定义策略「临期优先/余额多优先」因账号行无余额而恒按 lastUsedAt 回退的问题。
+- WorkBuddy 账号探测：计费/签到接口返回 401/403 时用只读 `/v2/chat/busy` 复核，复核成功判为有效，避免把可用账号批量误标 invalid 导致模型 503「无可轮换账号」。
+
 ## [0.2.6.3952762] - 2026-12-30 · 未发布
 
 ### MiniMax refreshToken 到期入账 + 到期前自动续期
