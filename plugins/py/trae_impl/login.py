@@ -554,12 +554,23 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
     except Exception:
         pool = {"credentials": []}
     creds = pool.setdefault("credentials", [])
+    info = dict(body or {})
+    refresh_tok = str(info.get("refreshToken") or info.get("refresh_token") or "")
+    stored = False
+    if refresh_tok and account_id:
+        try:
+            from . import token_store as _ts
+            if _ts.enabled():
+                stored = _ts.put_refresh(account_id, refresh_tok, expires_at_ms=int(info.get("expiresAtMs") or 0))
+        except Exception:
+            stored = False
     for c in creds:
         if str(c.get("userId")) == account_id:
             c["accessToken"] = token
+            c.pop("refreshToken", None)
             break
     else:
         creds.append({"userId": account_id, "accessToken": token, "host": "https://api.trae.cn"})
     os.makedirs(settings.cred_dir, exist_ok=True)
     json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
-    return {"ok": True}
+    return {"ok": True, "refreshStored": stored}

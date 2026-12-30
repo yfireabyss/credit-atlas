@@ -13,6 +13,22 @@ from ..accounts import grant_account_keys as _grant_account_keys
 
 router = APIRouter()
 
+_SENSITIVE_KEYS = ("refreshToken", "refresh_token", "accessToken", "access_token", "cookie", "cookies")
+
+
+def _sanitize_login_result(result: dict) -> dict:
+    """授权轮询响应脱敏：refreshToken/accessToken 已由插件加密入库，绝不返回给客户端。"""
+    if not isinstance(result, dict):
+        return result
+    out = dict(result)
+    acc = out.get("account")
+    if isinstance(acc, dict):
+        out["account"] = {k: v for k, v in acc.items() if k not in _SENSITIVE_KEYS}
+    persisted = out.get("persisted")
+    if isinstance(persisted, dict):
+        out["persisted"] = {k: v for k, v in persisted.items() if k not in _SENSITIVE_KEYS}
+    return out
+
 
 @router.post("/api/platform/account-login/start")
 @router.post("/v1/api/platform/account-login/start")
@@ -115,7 +131,7 @@ async def api_account_login_poll(login_id: str, request: Request):
                 result["checkin"] = {"ok": bool(ck.get("ok")), "results": ck.get("results") or []}
         except Exception:
             pass
-    return result
+    return _sanitize_login_result(result)
 
 
 @router.post("/api/platform/account-login/{login_id}/cancel")
