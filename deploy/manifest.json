@@ -1,7 +1,7 @@
 {
  "algorithm": "sha256",
  "files": {
-  "VERSION": "5b57e3b8c153d1d33b0c0f1ee29d3de1bf93232ed95aa78b80fe885e99faa915",
+  "VERSION": "be3c6d2c6c406a64d44f0b6464a887e290416dd90c524094485b1be00936d6d7",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "caa868fe07a4429e38ad4a360f85e87ed2dd7b926933b38f7c2e8f31548bf1ad",
   "backend_py/app/account_probe.py": "0c431aca1c8c3354b10685c3376502e6734842269a26a7f90e59cda82e8add1a",
@@ -39,7 +39,7 @@
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "743d46dae47e7137f26714c06e12ee1ecfdcf7206beda96f670cdc2ab0377163",
   "backend_py/app/routers/gateway.py": "09263bb5d4580584d748194bc39280792221d1d8d61bc1e84803395e960a0e9d",
-  "backend_py/app/routers/health.py": "38aa4ebd4fb52a2c22fb0b92860d3fcb75ec4189723afb022a9049cd364c4eda",
+  "backend_py/app/routers/health.py": "d9747e587aa90be363805c29d33ddff2bd011c3914efa227d4505e02af0193f0",
   "backend_py/app/routers/monitoring.py": "5ba5955e2b70659b81b9997325f163937318e541eb77de641317c1dda7821d2b",
   "backend_py/app/routers/platform_settings.py": "029ebdba74b0e2190531e77314369c30fc0644097716ac46cb45f3291c73fd7e",
   "backend_py/app/routers/plugins.py": "d1fe4cbc7b9da1c97fc70d018a1223b668212eb387e427bd0148b7155fa64a2c",
@@ -55,7 +55,7 @@
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
   "backend_py/app/token_store.py": "8a99fc48b00f7d6a8dd5d819efb62ba655cd30e3d9e6fe5f42d7d1003e005905",
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
-  "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
+  "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
   "frontend/console.html": "f71c31b1de69b66cdf19bac26d5437d5af7803190eb937105c75a14e74b73895",
   "frontend/server.py": "4caa35a812c29fa004e0efc8af5cbe823a938b5b2d9d23c62f38caeac0ff38d2",
@@ -126,12 +126,12 @@
   "scripts/check_console_api.py": "5b697ab8399183f5e18e9f62646fa8663be320bc4304c42964e3fae432ac714d",
   "scripts/check_imports.py": "ccab5985749cb8a47d23a9428d0688b094756908a4b9f1021814311a339bc682",
   "scripts/check_openapi.py": "bcdd6fdd1e74d66df8adf5666a99150d54714a08d832cc26bf3d3f425fdc0133",
-  "scripts/gen_manifest.py": "f27c8b2133c6d209b0ea6bdf91b85c137ae60075e3bc87e7e37bc14a848bf0a7",
+  "scripts/gen_manifest.py": "1455817d958f659e34ecef05bc5638465eb6dd8444c0a54b11e0e4d5ad0d64cf",
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
-  "scripts/update.sh": "5bac0d298a746e50d5690d2b107777e6d950ee93be4d5df9019c42d1cde4919d"
+  "scripts/update.sh": "5cc518c69dc5bed36abce9e4d7e83e7ce99f483ad93b65b9b1c948f65d5615ba"
  },
- "generatedAt": "2026-12-30T07:31:55Z",
- "version": "0.2.7"
+ "generatedAt": "2026-12-30T07:42:18Z",
+ "version": "0.2.6"
 }
