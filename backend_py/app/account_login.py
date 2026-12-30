@@ -317,10 +317,14 @@ async def _plugin_login_poll(login_id: str) -> dict | None:
             continue
         if not isinstance(result, dict):
             continue
+        # 只接受插件自持会话的 poll 契约（state=pending/done/error）。
+        # 有些插件的 login_poll 是给核心会话 dict 用的（传 login_id 字符串时返回
+        # {"done": False} 之类），不能把它当成「本次轮询结果」而截断后续插件。
+        if result.get("state") not in ("pending", "done", "error"):
+            continue
         err = str(result.get("error") or "")
         if result.get("state") == "error" and "不存在" in err:
             continue
         return result
     return None
-
 

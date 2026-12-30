@@ -55,6 +55,7 @@ from minimax_impl import pool as _mm_pool  # noqa: E402
 from minimax_impl import probe as _mm_probe  # noqa: E402
 from minimax_impl import profile as _mm_profile  # noqa: E402
 from minimax_impl import refresh as _mm_refresh  # noqa: E402
+from minimax_impl import token_store as _mm_token_store  # noqa: E402
 
 # ⚠️ 插件热重载时 Python 会复用 sys.modules 里已缓存的子模块，
 # 直接 import 会拿到旧代码（表现为「改了插件文件但线上行为没变」）。
@@ -68,6 +69,7 @@ mm_pool = importlib.reload(_mm_pool)
 mm_probe = importlib.reload(_mm_probe)
 mm_profile = importlib.reload(_mm_profile)
 mm_refresh = importlib.reload(_mm_refresh)
+mm_token_store = importlib.reload(_mm_token_store)
 
 # ---------------------------------------------------------------------------
 # 常量（官方协议值）

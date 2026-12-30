@@ -81,6 +81,9 @@ def hydrate(uid: str, cred: dict) -> dict:
     if rt:
         cred["refreshToken"] = rt
     tok = load(uid)
-    if tok and tok.get("refreshRevoked"):
-        cred["refreshRevoked"] = True
+    if tok:
+        if tok.get("refreshRevoked"):
+            cred["refreshRevoked"] = True
+        else:
+            cred.pop("refreshRevoked", None)
     return cred

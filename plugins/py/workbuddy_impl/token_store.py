@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from ._core import core
 
+PLATFORM = "WorkBuddy"
+
 
 def _settings():
     try:
@@ -32,7 +34,7 @@ def load(uid: str) -> dict | None:
         return None
     s = _store()
     try:
-        return s.load_tokens("WorkBuddy", uid) if s else None
+        return s.load_tokens(PLATFORM, uid) if s else None
     except Exception:
         return None
 
@@ -44,7 +46,7 @@ def put(uid: str, access: str, refresh: str, *, expires_at_ms: int = 0,
         return False
     s = _store()
     try:
-        return bool(s.put_tokens("WorkBuddy", uid, access, refresh, expires_at_ms=expires_at_ms,
+        return bool(s.put_tokens(PLATFORM, uid, access, refresh, expires_at_ms=expires_at_ms,
                                  refresh_expires_at_ms=refresh_expires_at_ms,
                                  refreshed_at_ms=refreshed_at_ms,
                                  domain=domain, nickname=nickname)) if s else False
@@ -58,7 +60,7 @@ def update_expiry(uid: str, *, expires_at_ms: int = 0, refresh_expires_at_ms: in
         return False
     s = _store()
     try:
-        return bool(s.update_expiry("WorkBuddy", uid, expires_at_ms=expires_at_ms,
+        return bool(s.update_expiry(PLATFORM, uid, expires_at_ms=expires_at_ms,
                                     refresh_expires_at_ms=refresh_expires_at_ms,
                                     refreshed_at_ms=refreshed_at_ms)) if s else False
     except Exception:
@@ -70,7 +72,7 @@ def mark_revoked(uid: str, revoked_at: str = "") -> bool:
         return False
     s = _store()
     try:
-        return bool(s.mark_revoked("WorkBuddy", uid, revoked_at)) if s else False
+        return bool(s.mark_revoked(PLATFORM, uid, revoked_at)) if s else False
     except Exception:
         return False
 
@@ -101,6 +103,10 @@ def hydrate(uid: str, auth: dict) -> dict:
         # 只有 refreshToken 走加密库；accessToken 留在 vault 文件里供中转直读
         if tok.get("refreshRevoked"):
             auth["refreshRevoked"] = True
-        if tok.get("refreshRevokedAt"):
-            auth["refreshRevokedAt"] = tok["refreshRevokedAt"]
+            if tok.get("refreshRevokedAt"):
+                auth["refreshRevokedAt"] = tok["refreshRevokedAt"]
+        else:
+            # 库里已恢复正常（重新授权/续期成功）时，清掉文件里的陈旧吊销标记
+            auth.pop("refreshRevoked", None)
+            auth.pop("refreshRevokedAt", None)
     return auth

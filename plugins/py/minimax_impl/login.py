@@ -258,6 +258,11 @@ def persist_account(acc: dict) -> dict:
                             None)
         if existing:
             existing.update({k: v for k, v in record.items() if k != "createdAt"})
+            # 重新授权成功：旧的吊销/失效标记必须清掉，否则界面上仍显示
+            # 「refresh token 已被吊销」并拒绝发起续期。
+            for k in ("refreshRevoked", "refreshRevokedAt", "lastError",
+                      "lastProbeError", "invalidReason"):
+                existing.pop(k, None)
         else:
             record["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
             accounts.append(record)
@@ -305,6 +310,9 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
                         None)
         if existing:
             existing.update({k: v for k, v in record.items() if k != "createdAt"})
+            for k in ("refreshRevoked", "refreshRevokedAt", "lastError",
+                      "lastProbeError", "invalidReason"):
+                existing.pop(k, None)
         else:
             # createdAt 只在建行时写一次，之后任何 update 都不覆盖。
             # 缺了它，这条行就没有稳定创建时间，事后无法区分「新建」与「重复授权残留」。
@@ -435,7 +443,12 @@ def sync_accounts() -> dict:
         winner["label"] = label
         merged.append(winner)
 
-    pool.write_pool({"schemaVersion": 1, "enabled": True, "accounts": merged})
+    # 保留池文件其它顶层字段（如 currentId），只替换 accounts 列表
+    pool_doc = pool.read_pool()
+    pool_doc["schemaVersion"] = pool_doc.get("schemaVersion") or 1
+    pool_doc["enabled"] = pool_doc.get("enabled", True)
+    pool_doc["accounts"] = merged
+    pool.write_pool(pool_doc)
 
     # ── 2. platform.json 账号行重建（原子读改写，只改 MiniMax 行） ──
     stats: dict[str, int] = {}

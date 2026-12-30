@@ -80,28 +80,55 @@ def read_pool() -> dict:
 def write_pool(pool: dict) -> str:
     path = pool_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    # 落文件前：refreshToken 先入加密库，再从内存 JSON 里清掉，文件永不出现明文
+    # 落文件前：refreshToken 先入加密库，再写入「去掉明文 refreshToken 的副本」。
+    # ⚠️ 不能原地清空调用方传进来的 pool：upsert 返回的 entry 与 sync_accounts 的
+    # merged 列表都引用同一批 credential 字典，原地清空会让紧随其后的
+    # refreshable 计算全变成 False（重新授权后账号行显示「没有 refreshToken」）。
     ts = _token_store()
-    if ts:
-        for a in pool.get("accounts") or []:
-            if not isinstance(a, dict):
-                continue
-            cred = a.get("credential")
-            if not isinstance(cred, dict):
-                continue
+    out = dict(pool)
+    accounts_out: list = []
+    for a in pool.get("accounts") or []:
+        if not isinstance(a, dict):
+            accounts_out.append(a)
+            continue
+        item = dict(a)
+        cred = a.get("credential")
+        if isinstance(cred, dict):
+            cred_out = dict(cred)
             uid = str(a.get("id") or a.get("label") or "")
             rt = str(cred.get("refreshToken") or "")
-            if uid and rt:
-                try:
-                    ts.put_refresh(uid, rt, expires_at_ms=int(cred.get("expiresAtMs") or 0))
-                except Exception:
-                    pass
-            if "refreshToken" in cred and cred.get("refreshToken"):
-                cred["refreshToken"] = ""
+            if rt and uid:
+                stored = False
+                if ts is not None:
+                    # 库里已经是同一枚 refreshToken 时不再重写：put_refresh 会顺带
+                    # 把 refresh_revoked 清零、覆盖到期时间，不能由另一次普通写池触发。
+                    same = False
+                    try:
+                        cur = ts.get_refresh(uid)
+                        same = bool(cur) and cur == rt
+                    except Exception:
+                        same = False
+                    if same:
+                        stored = True
+                    else:
+                        try:
+                            stored = bool(ts.put_refresh(
+                                uid, rt,
+                                expires_at_ms=int(cred.get("expiresAtMs") or 0),
+                                refresh_expires_at_ms=int(cred.get("refreshExpiresAtMs") or 0),
+                            ))
+                        except Exception:
+                            stored = False
+                # 开关关闭或入库失败：保留明文回退（凭据文件 0600），绝不能把令牌丢掉
+                if stored:
+                    cred_out["refreshToken"] = ""
+            item["credential"] = cred_out
+        accounts_out.append(item)
+    out["accounts"] = accounts_out
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".minimax-pool-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(pool, f, ensure_ascii=False, indent=2)
+            json.dump(out, f, ensure_ascii=False, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except Exception:
