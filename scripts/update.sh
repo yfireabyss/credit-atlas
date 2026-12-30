@@ -72,13 +72,15 @@ if [ -n "$SOURCE_DIR" ]; then
 fi
 
 NEWER=0
-python3 - "$CURRENT" "$TARGET" <<'PY' || NEWER=$?
+python3 - "$CURRENT" "$TARGET" "${REF:-}" <<'PY' || NEWER=$?
 import sys, re
 def v(s):
     nums = re.findall(r"\d+", s or "")
     return tuple(int(x) for x in nums[:3]) or (0,)
 cur, tgt = v(sys.argv[1]), v(sys.argv[2])
-print(f"[update] 当前 {sys.argv[1]} → 目标 {sys.argv[2]}")
+ref = sys.argv[3] if len(sys.argv) > 3 else ""
+label = f"{sys.argv[1]}+{ref}" if ref else sys.argv[2]
+print(f"[update] 当前 {sys.argv[1]} → 目标 {label}")
 sys.exit(0 if tgt > cur else (3 if tgt == cur else 4))
 PY
 if [ "$MODE" = "check" ]; then
