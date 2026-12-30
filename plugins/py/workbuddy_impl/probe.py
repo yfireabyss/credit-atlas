@@ -22,8 +22,7 @@ async def probe_workbuddy(acc: dict) -> dict:
         return {"ok": False, "status": "invalid", "error": "缺少 WorkBuddy accessToken"}
     domain = str(auth.get("domain") or "")
     base = _wb_base(domain)
-    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
-    hdrs = headers.billing_headers(doc, salt)
+    hdrs = headers.billing_headers(doc)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(f"{base}/v2/billing/meter/checkin-activity-status", headers=hdrs, content=b"{}")

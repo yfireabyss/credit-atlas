@@ -19,8 +19,7 @@ async def checkin_workbuddy(account: dict) -> dict:
     doc = found["doc"]
     domain = str((doc.get("auth") or {}).get("domain") or "")
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in domain else "https://www.codebuddy.cn"
-    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
-    headers = headers.billing_headers(doc, salt)
+    headers = headers.billing_headers(doc)
     async with httpx.AsyncClient() as client:
         st = await _post(client, f"{base}/v2/billing/meter/checkin-activity-status", headers)
         try: sj = st.json()
