@@ -40,14 +40,15 @@ def load(uid: str) -> dict | None:
 
 
 def put_refresh(uid: str, refresh: str, *, expires_at_ms: int = 0,
-                refresh_expires_at_ms: int = 0) -> bool:
+                refresh_expires_at_ms: int = 0, refreshed_at_ms: int = 0) -> bool:
     """写 refreshToken 密文。expires_at_ms = accessToken 到期；refresh_expires_at_ms = refreshToken 自身到期。"""
     if not uid or not refresh or not enabled():
         return False
     s = _store()
     try:
         return bool(s.put_refresh(PLATFORM, uid, refresh, expires_at_ms=expires_at_ms,
-                                  refresh_expires_at_ms=refresh_expires_at_ms)) if s else False
+                                  refresh_expires_at_ms=refresh_expires_at_ms,
+                                  refreshed_at_ms=refreshed_at_ms)) if s else False
     except Exception:
         return False
 
