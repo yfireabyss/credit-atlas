@@ -35,7 +35,14 @@ def test_probe_finds_rebuilt_row_by_identity_keys(monkeypatch):
     store = _store()
     saved = []
     monkeypatch.setattr(al, "get_platform", lambda: store)
-    monkeypatch.setattr(al, "save_platform", lambda d: saved.append(d))
+
+    def _fake_update(mutate):
+        # 原子读-改-写接口的打桩：就地改 store 并返回 mutate 的返回值。
+        r = mutate(store)
+        saved.append(store)
+        return r
+
+    monkeypatch.setattr(al, "update_platform", _fake_update)
 
     async def fake_probe(acc):
         return {"ok": True, "status": "active", "error": ""}
@@ -59,7 +66,14 @@ def test_probe_ignores_cross_platform_hit(monkeypatch):
     store = _store()
     saved = []
     monkeypatch.setattr(al, "get_platform", lambda: store)
-    monkeypatch.setattr(al, "save_platform", lambda d: saved.append(d))
+
+    def _fake_update(mutate):
+        # 原子读-改-写接口的打桩：就地改 store 并返回 mutate 的返回值。
+        r = mutate(store)
+        saved.append(store)
+        return r
+
+    monkeypatch.setattr(al, "update_platform", _fake_update)
 
     async def fake_probe(acc):  # 不应被调用
         raise AssertionError("跨平台误探")

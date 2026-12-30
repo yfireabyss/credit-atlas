@@ -11,7 +11,7 @@ import time
 
 from ..api_deps import _require_admin, _body, _err, _json, _public_key
 from ..config import settings
-from ..platform_state import get_platform, save_platform
+from ..platform_state import get_platform, save_platform, update_platform
 from .. import provider_hub
 from .. import accounts as _accounts_mod
 from .. import device as _device
@@ -142,8 +142,19 @@ async def api_platform_account_import(request: Request):
             target = _find_account(data, aid)
             if target is not None:
                 probe_res = await _account_probe.probe_account(target)
-                _account_probe.apply_probe(target, probe_res, data)
-                save_platform(data)
+
+                def _apply(d: dict) -> dict:
+                    row = None
+                    for x in d.get("accounts") or []:
+                        if str(x.get("id") or x.get("accountId") or "") == str(aid):
+                            row = x
+                            break
+                    if row is None:
+                        row = dict(target)
+                        d.setdefault("accounts", []).append(row)
+                    return _account_probe.apply_probe(row, probe_res, d)
+
+                update_platform(_apply)
         except Exception:
             pass
     # 新增账号成功后立即签到一次（核心统一负责，失败不影响账号落库）
@@ -346,8 +357,19 @@ async def api_platform_accounts_probe(request: Request):
         if not acc:
             return _err("账号不存在", 404)
         res = await _account_probe.probe_account(acc)
-        out = _account_probe.apply_probe(acc, res, data)
-        save_platform(data)
+
+        def _apply(d: dict) -> dict:
+            row = None
+            for r in d.get("accounts") or []:
+                if str(r.get("id") or r.get("accountId") or "") == str(acc.get("id") or acc.get("accountId") or ""):
+                    row = r
+                    break
+            if row is None:
+                row = dict(acc)
+                d.setdefault("accounts", []).append(row)
+            return _account_probe.apply_probe(row, res, d)
+
+        out = update_platform(_apply)
         out["account"] = acc.get("account")
         out["error"] = out.get("error") or ""
         return out
@@ -358,13 +380,24 @@ async def api_platform_accounts_probe(request: Request):
     async def one(acc: dict) -> dict:
         async with sem:
             r = await _account_probe.probe_account(acc)
-        out = _account_probe.apply_probe(acc, r, data)
+
+        def _apply(d: dict) -> dict:
+            row = None
+            for x in d.get("accounts") or []:
+                if str(x.get("id") or x.get("accountId") or "") == str(acc.get("id") or acc.get("accountId") or ""):
+                    row = x
+                    break
+            if row is None:
+                row = dict(acc)
+                d.setdefault("accounts", []).append(row)
+            return _account_probe.apply_probe(row, r, d)
+
+        out = update_platform(_apply)
         out["account"] = acc.get("account")
         return out
 
     if targets:
         results = list(await asyncio.gather(*[one(a) for a in targets]))
-    save_platform(data)
     available = sum(1 for r in results if r.get("ok"))
     return {"ok": True, "total": len(results), "available": available,
             "unavailable": len(results) - available, "results": results,
