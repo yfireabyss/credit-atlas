@@ -336,3 +336,10 @@ def test_keepalive_scheduler_runs_only_idle_accounts(monkeypatch):
         assert set(called) == {"ds1", "ds2"}
     finally:
         provider_hub.clear()
+
+
+def test_api_middleware_helpers_exported():
+    """拆出 api_deps 后，api.py 的中间件依赖名仍可用（曾漏 _cors_origin 导致全站 500）。"""
+    from app import api
+    for name in ("_cors_origin", "_allowed_origins", "_set_cors", "_json", "_err", "_require_admin", "_body"):
+        assert callable(getattr(api, name)), name

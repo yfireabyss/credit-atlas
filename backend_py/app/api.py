@@ -83,6 +83,7 @@ MODEL_PROBE_TASK: asyncio.Task | None = None
 # ---------- 基础工具（实现统一在 backend_py/app/api_deps.py） ----------
 from .api_deps import (  # noqa: E402
     _json, _err, _not_implemented, _client_ip, _body,
+    _allowed_origins, _cors_origin,
     _service, _auth_svc, _identify, _role_of, _is_admin,
     _require_auth, _require_admin,
 )
