@@ -308,3 +308,21 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 文档：PLUGIN_SPEC 第 11 节「插件专有身份键」补 DeepSeek web端 行（手机号提取，已在 `identity_keys` 钩子实现）。
 
 验证：239 passed，`guard.sh PASS`；生产 `loaded=11 failed=0`，`/api/plugins/deepseek-web` 200（accounts 1）。
+
+## 十五、Trae 插件按新文档收口（2026-12-30）
+
+对照 PLUGIN_SPEC 第 8/10/10b 节与 ARCHITECTURE 第五节逐条核对 Trae 插件（`plugins/py/trae.py` + `trae_impl/`）：
+
+| 检查项 | 结果 |
+|---|---|
+| `core("...")` 白名单 | ✓ 只用 `platform_state` / `accounts` / `account_login` / `config` / `error_log` / `data_paths` |
+| 禁止直接 import app.* | 整改：`_platform_module()` 由 `from app import platform_state` 改为 `_core.core("platform_state")` |
+| 账号筛选不内联 | 整改：`_accounts()` 改调 `accounts.accounts_for_platform(data, "Trae")` |
+| 禁止 `save_platform(` 整份覆盖 | ✓ 走 `platform_state.update_platform`（上轮已改） |
+| 禁止插件写 `healthy`/`status` | ✓ 未写（探测写回由核心 `apply_probe`） |
+| 状态路由与钩子注册异常接 error_log | 整改：`accounts_view` 包 try/except → `plugin_handler_failed`；provider 注册失败 → `provider_register_failed` |
+| 静默 `except: pass` | 整改 4 处：`collect._display_name` phone-map 读取 → `trae_phone_map_read_failed`；`direct` 工具 schema 解析 → `trae_tool_schema_parse_failed`、两处错误体 JSON 解析 → `trae_error_body_parse_failed`/`trae_stream_error_body_parse_failed`；`login._extract_auth_code` 三处 JSON 解析 → `trae_auth_code_*_parse_failed` |
+| 落盘缓存归 `DATA_DIR/cache/` | 本插件无落盘缓存，无需迁移；`_data_paths.resolve_read("phone-map.json")` 已走归档区 |
+| `identity_keys` | ✓ accountId / userId（第 11 节） |
+
+验证：243 passed，`guard.sh PASS`（路由 132 条）；t430 四个文件 md5 与本地一致，热重载 `loaded=11 failed=0`，`/api/plugins/trae` 200（total 9 / enabled 8 / healthy 5）。
