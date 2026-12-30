@@ -93,6 +93,8 @@ button,a,select,input,textarea{touch-action:manipulation}
 .accounts-table .tdv{min-width:0}
 .acct-first{position:relative}
 .acct-first:before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:2px;border-radius:2px;background:var(--pc,var(--line))}
+@keyframes rowfresh{0%{background:rgba(115,226,189,.17)}100%{background:transparent}}
+.table tbody tr.row-fresh{animation:rowfresh 2.4s ease-out}
 .acct-id{min-width:0;flex:1}
 .acct-name{display:block;font-size:13.5px;font-weight:600;color:var(--text);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:280px}
 .acct-meta{display:flex;align-items:center;gap:8px;margin-top:5px;min-width:0}
@@ -624,10 +626,10 @@ async function renderAccounts(){
   var healthy=cache.accounts.filter(function(a){return a.healthy===true}).length;
   var expiring=cache.accounts.filter(function(a){return a.expiringSoon===true||(a.expiresAtMs&&a.expiresAtMs>Date.now()&&a.expiresAtMs-Date.now()<=7*86400000)}).length;
   var h=pageHead('账号管理','添加账号、可用性检测、重新授权、续期、删除、启停、路由权重、自动管理与签到都在这一页管理。','<button class="btn primary" data-action="add-account">'+icon('plus')+'添加账号</button><button class="btn" data-action="probe-all-accounts">'+icon('shield')+'一键检测全部账号</button><button class="btn" data-action="run-checkins">'+icon('play')+'全部账号签到</button><button class="btn" data-action="refresh-view">'+icon('refresh')+'刷新状态</button>');
-  var cards='<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>账号总数</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value">'+fmt(cache.accounts.length)+'</div><div class="kpi-foot"><b>'+fmt(enabled)+'</b> 个已启用</div></article>'
-    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>健康账号</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value">'+fmt(healthy)+'</div><div class="kpi-foot">共 '+fmt(cache.accounts.length)+' 个账号</div></article>'
-    +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>凭据到期</span><i class="kpi-icon">'+icon('clock')+'</i></div><div class="kpi-value">'+fmt(expiring)+'</div><div class="kpi-foot">7 日内到期（含已到期）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>可续期账号</span><i class="kpi-icon">'+icon('refresh')+'</i></div><div class="kpi-value">'+fmt(cache.accounts.filter(function(a){return a.refreshable===true}).length)+'</div><div class="kpi-foot">带 refreshToken 的账号；当前凭据无 refreshToken，需重新授权才能获得可续期凭据</div></article>';
+  var cards='<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>账号总数</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value" id="kpi-account-total">'+fmt(cache.accounts.length)+'</div><div class="kpi-foot"><b id="kpi-account-enabled">'+fmt(enabled)+'</b> 个已启用</div></article>'
+    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>健康账号</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value" id="kpi-account-healthy">'+fmt(healthy)+'</div><div class="kpi-foot">共 '+fmt(cache.accounts.length)+' 个账号</div></article>'
+    +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>凭据到期</span><i class="kpi-icon">'+icon('clock')+'</i></div><div class="kpi-value" id="kpi-account-expiring">'+fmt(expiring)+'</div><div class="kpi-foot">7 日内到期（含已到期）</div></article>'
+    +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>可续期账号</span><i class="kpi-icon">'+icon('refresh')+'</i></div><div class="kpi-value" id="kpi-account-refreshable">'+fmt(cache.accounts.filter(function(a){return a.refreshable===true}).length)+'</div><div class="kpi-foot">带 refreshToken 的账号；当前凭据无 refreshToken，需重新授权才能获得可续期凭据</div></article>';
   h+='<section class="kpi-grid" style="margin-bottom:16px">'+cards+'</section>';
   // 今日积分获取统计（总积分 + 各平台）
   var todayStr=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
@@ -743,6 +745,50 @@ function refreshAccountsTable(){
   var count=document.getElementById('account-count');
   if(count)count.textContent=accountCountText();
 }
+// 授权（新增或重新授权）成功后的就地刷新：只更新被授权的那一个账号，
+// 表格、KPI 与签到行各自重绘，搜索词、平台筛选与页面滚动位置全部保留。
+function updateAccountKpis(){
+  var list=cache.accounts||[];var now=Date.now();
+  var set=function(id,v){var el=document.getElementById(id);if(el)el.textContent=fmt(v)};
+  set('kpi-account-total',list.length);
+  set('kpi-account-enabled',list.filter(function(a){return a.enabled!==false}).length);
+  set('kpi-account-healthy',list.filter(function(a){return a.healthy===true}).length);
+  set('kpi-account-expiring',list.filter(function(a){return a.expiringSoon===true||(a.expiresAtMs&&a.expiresAtMs>now&&a.expiresAtMs-now<=7*86400000)}).length);
+  set('kpi-account-refreshable',list.filter(function(a){return a.refreshable===true}).length);
+}
+async function refreshAccountAfterGrant(accountId,account){
+  var key=String(accountId||(account&&(account.id||account.accountId))||'');
+  var fresh=null;
+  try{
+    // 以服务端列表为准：重新授权会改写凭据与到期时间，新增账号会多出一行，
+    // 但只重绘账号表格与 KPI，不重建整页视图。
+    var list=rows(await api('/api/platform/accounts'));
+    if(Array.isArray(list)&&list.length){cache.accounts=list;state.accounts=list}
+    if(key)fresh=cache.accounts.find(function(x){return String(x.id)===key||String(x.accountId||'')===key})||null;
+    if(!fresh&&account)fresh=cache.accounts.find(function(x){return (account.account&&x.account===account.account&&String(x.platform)===String(account.platform))||(account.accountId&&String(x.accountId)===String(account.accountId))})||null;
+    if(fresh)key=String(fresh.id);
+  }catch(e){/* 拉取失败仍用轮询返回值做最小回填 */}
+  if(!fresh&&key&&account){
+    var idx=-1;
+    for(var i=0;i<cache.accounts.length;i++){if(String(cache.accounts[i].id)===key){idx=i;break}}
+    if(idx>=0){cache.accounts[idx]=Object.assign({},cache.accounts[idx],account,{id:cache.accounts[idx].id});fresh=cache.accounts[idx]}
+  }
+  refreshAccountsTable();updateAccountKpis();
+  if(fresh){
+    var q=String(fresh.id).replace(/"/g,'\\"');
+    var ckTr=document.querySelector('tr[data-checkin-account="'+q+'"]');
+    if(ckTr)ckTr.outerHTML=checkinRowHtml(fresh);
+    else{
+      var ckBody=document.querySelector('#account-checkin tbody');
+      if(ckBody)ckBody.insertAdjacentHTML('afterbegin',checkinRowHtml(fresh));
+    }
+  }
+  if(key){
+    var tr=document.querySelector('tr[data-account-row="'+key.replace(/"/g,'\\"')+'"]');
+    if(tr){tr.classList.add('row-fresh');setTimeout(function(){tr.classList.remove('row-fresh')},2400);try{tr.scrollIntoView({block:'nearest'})}catch(e){}}
+  }
+  return fresh;
+}
 function accountsTable(){
   var list=filteredAccounts();
   // 排序：默认按账号名称正向（A-Z）；点击列头在正向/逆向间切换
@@ -762,7 +808,7 @@ function accountsTable(){
     var refreshTxt=a.refreshRevoked===true?'refreshToken 已失效，请重新授权':(a.refreshable?'支持自动刷新':'不可自动刷新（无 refreshToken）');
     var statusTxt=a.enabled===false?'已停用':(a.status==='active'?'已启用':(a.status==='invalid'?'凭据无效':(a.status==='expired'?'已过期':(a.status||''))));
     var probeTxt=a.lastProbeAt?('<span class="acct-sub" title="'+esc(a.lastProbeError||'')+'">最近检测 '+esc(dt(a.lastProbeAt))+(a.lastProbeError?' · '+esc(String(a.lastProbeError).slice(0,40)):'')+'</span>'):'<span class="acct-sub">尚未检测</span>';
-    return '<tr>'
+    return '<tr data-account-row="'+esc(a.id)+'">'
       +'<td data-label="账号" class="acct-first" style="--pc:'+pcolor(a.platform)+'"><div class="tdv"><div class="account-cell">'+glyph(a.platform)+'<div class="acct-id"><b class="acct-name" title="'+esc(acctLabel(a))+'">'+esc(acctLabel(a)||'未命名账号')+'</b><div class="acct-meta">'+ptag(a.platform)+'<span class="acct-uid" title="'+esc(a.id)+'">'+esc(shortId(a.id))+'</span>'+phoneCopyTextBtn(a,'复制手机号')+'</div></div></div></div></td>'
       +'<td data-label="状态"><div class="tdv"><div class="acct-state">'+healthBadge(a)+'</div><span class="acct-sub">'+esc(statusTxt)+'</span>'+probeTxt+'</div></td>'
       +'<td data-label="路由配置"><div class="tdv"><div class="stat-line"><span class="stat-chip" title="优先级">P<b>'+esc(a.priority===undefined?'—':a.priority)+'</b></span><span class="stat-chip" title="权重">W<b>'+esc(a.weight===undefined?'—':a.weight)+'</b></span></div><span class="acct-sub" title="'+esc(upStream)+'">'+esc(upStream)+'</span></div></td>'
@@ -1162,7 +1208,7 @@ async function openReauthorizeModal(accountId){
     try{
       var pb={};var ci=layer.querySelector('#reauth-code');if(needAuthCode&&ci&&ci.value.trim())pb.code=ci.value.trim();
       var r=await api('/api/platform/account-login/'+encodeURIComponent(loginId)+'/poll',{method:'POST',body:pb,timeout:60000});
-      if(r&&r.state==='done'){stop();setStatus('授权成功，已更新账号凭据。','ok');toast('重新授权成功',(acc.platform||'')+' · '+(acctLabel(acc)||'')+' 凭据已更新');closeModal();await loadView();return}
+      if(r&&r.state==='done'){stop();setStatus('授权成功，已更新账号凭据。','ok');toast('重新授权成功',(acc.platform||'')+' · '+(acctLabel(acc)||'')+' 凭据已更新');closeModal();await refreshAccountAfterGrant(accountId,r.account);return}
       if(r&&r.state==='error'){stop();setStatus('授权失败：'+(r.error||'未知错误'),'err');return}
       if(r&&r.pendingMessage)setStatus(r.pendingMessage,'warn');
     }catch(e){/* 轮询失败不阻断 */}
@@ -1225,7 +1271,7 @@ function openAddAccountModal(){
         stopTimer();
         setStatus('授权成功：已写入账号「'+(r.account.account||r.account.accountId||'新账号')+'」。','ok');
         toast('账号已添加',(r.account.platform||'')+' · '+(r.account.account||'')+' 已加入账号池。');
-        closeModal(); await loadView(); return;
+        closeModal(); await refreshAccountAfterGrant(r.account.id||r.account.accountId,r.account); return;
       }
       if(r&&r.state==='error'){ stopTimer(); setStatus('授权失败：'+(r.error||'未知错误'),'err'); return; }
       if(r&&r.pendingMessage){ if(spl&&spl.ui&&spl.ui.authCode&&!pollBody.code&&r.pendingMessage.indexOf('等待浏览器')===0)setStatus('请先在浏览器完成授权，并把页面显示的授权码粘贴到上方输入框，再点「我已完成授权」。','warn'); else setStatus(r.pendingMessage,'warn'); }
