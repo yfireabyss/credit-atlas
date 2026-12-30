@@ -394,7 +394,11 @@ def test_overview_checkins_use_cst_date_and_account_counts(monkeypatch):
     from app.routers import platform_settings as ps_router
     monkeypatch.setattr(ps_router, "_require_admin", lambda request: ({"user": "admin"}, None))
     # 02:00Z = 10:00 CST 今天；23:30Z 昨天 = 07:30 CST 今天（属于今天）；15:00Z 昨天 = 23:00 CST 昨天
-    data = {"accounts": [], "settings": {}, "upstreams": [], "virtualKeys": [],
+    data = {"accounts": [
+                {"id": "1", "platform": "WorkBuddy", "account": "a", "present": True, "enabled": True},
+                {"id": "2", "platform": "WorkBuddy", "account": "b", "present": True, "enabled": True},
+                {"id": "3", "platform": "Trae", "account": "c", "present": True, "enabled": True},
+            ], "settings": {}, "upstreams": [], "virtualKeys": [],
             "checkins": [
                 {"platform": "WorkBuddy", "account": "a", "accountId": "1", "ok": True,
                  "status": "claimed", "credit": 100, "finishedAt": "2026-12-30T00:10:00.000Z"},
@@ -408,6 +412,9 @@ def test_overview_checkins_use_cst_date_and_account_counts(monkeypatch):
                  "status": "failed", "finishedAt": "2026-12-30T00:30:00.000Z"},
                 {"platform": "Trae", "account": "d", "accountId": "4", "ok": False,
                  "status": "failed", "finishedAt": "2026-12-29T15:00:00.000Z"},
+                # 已被删除的账号（不在 accounts 里）：不计入今日统计
+                {"platform": "Trae", "account": "ghost", "accountId": "999", "ok": False,
+                 "status": "failed", "finishedAt": "2026-12-30T00:40:00.000Z"},
             ]}
     monkeypatch.setattr(ps_router, "get_platform", lambda: data)
     monkeypatch.setattr(ps_router.db, "one", lambda sql, args=None: {"count": 0, "ok": 0})

@@ -214,16 +214,21 @@ async def api_platform_overview(request: Request):
     day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     # checkins 的 finishedAt/startedAt 是 UTC ISO 字符串；直接 startswith(day) 只匹配
     # UTC 当天 00:00Z 之后的记录，等于把 CST 00:00–08:00 的签到漏掉。必须换算到 CST 再比日期。
-    today_checkins = [c for c in (data.get("checkins") or [])
-                      if _cst_date(c.get("finishedAt") or c.get("startedAt")) == day]
-    ok_status = {"claimed", "success", "ok", "成功", "成功领取"}
-    claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
-    already_list = [c for c in today_checkins if str(c.get("status") or "").lower() == "already"]
-    failed_list = [c for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"]
+    raw_today = [c for c in (data.get("checkins") or [])
+                 if _cst_date(c.get("finishedAt") or c.get("startedAt")) == day]
 
     def _acct_key(c: dict) -> str:
         return f"{c.get('platform') or ''}|{c.get('accountId') or c.get('account') or ''}"
 
+    # 只统计当前账号池里的账号：历史里可能还留着已删除账号的签到记录，
+    # 不过滤会让「成功账号 + 失败账号」大于页面上的账号总数。
+    pool_ids = {str(a.get("id") or "") for a in accounts} | {str(a.get("accountId") or "") for a in accounts}
+    today_checkins = [c for c in raw_today
+                      if str(c.get("accountId") or "") in pool_ids or _acct_key(c) in pool_ids]
+    ok_status = {"claimed", "success", "ok", "成功", "成功领取"}
+    claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
+    already_list = [c for c in today_checkins if str(c.get("status") or "").lower() == "already"]
+    failed_list = [c for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"]
     claimed_accounts = {_acct_key(c) for c in claimed_list}
     already_accounts = {_acct_key(c) for c in already_list}
     # 成功账号 = 今日「成功领取」或「已签（今天已领过）」的去重账号
