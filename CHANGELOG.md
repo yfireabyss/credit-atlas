@@ -1,5 +1,14 @@
 # 变更记录
 
+## [0.2.6.WBHEADERS] - 2026-12-30 · 未发布
+
+### WorkBuddy 探活/签到/账点头对齐 DSH 插件 billingHeaders（修授权后被上游吊销）
+- 根因：`probe_workbuddy` 用裸 `User-Agent: WorkBuddy`、没有 `Accept-Language` / `X-Agent-Purpose` / `X-IDE-Name` / `X-IDE-Type` / `X-IDE-Version` / `X-Product`，也没有 `X-Machine-ID` / `X-Session-ID`；`checkin_workbuddy` 同缺 attribution 头且 UA 无版本。授权完成的同一个请求里立即发出这两条，账号随即 401 吊销。
+- 新增 `direct.billing_headers(doc, salt)`：与 dsh-connect-workbuddy `billingHeaders()`（balanced 档）逐字段一致——`WorkBuddy/5.8.3` UA、Accept-Language、attribution 五头、派生设备对（盐缺席整对不发）。
+- `probe.py` / `checkin.py` / `collect.py` 全部改走 `billing_headers`。
+- `busy.py`（模型负载探针 `/v2/chat/busy`）改回 DSH `legacyCommonHeaders` 形状（CLI UA、Accept `application/json, text/plain, */*`、无归属头）。
+- 新增 `test_workbuddy_billing_headers.py` 回归测试。
+
 ## [0.2.6.5ed8b44] - 2026-12-30 · 未发布
 
 ### MiniMax 续期口径按 12 小时处理

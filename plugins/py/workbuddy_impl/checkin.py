@@ -18,27 +18,8 @@ async def checkin_workbuddy(account: dict) -> dict:
     doc = found["doc"]
     domain = str((doc.get("auth") or {}).get("domain") or "")
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in domain else "https://www.codebuddy.cn"
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    auth = doc.get("auth") or {}
-    headers = {
-        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "WorkBuddy",
-        "X-Requested-With": "XMLHttpRequest",
-        "X-CodeBuddy-Request": "1",
-        "Origin": base,
-        "Referer": base + "/",
-    }
-    if uid:
-        headers["X-User-Id"] = uid
-    if domain:
-        headers["X-Domain"] = domain
-    dev = account.get("device") or {}
-    if dev.get("machineId"):
-        headers["X-Machine-ID"] = str(dev["machineId"])
-    if dev.get("sessionId"):
-        headers["X-Session-ID"] = str(dev["sessionId"])
+    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
+    headers = direct.billing_headers(doc, salt)
     async with httpx.AsyncClient() as client:
         st = await _post(client, f"{base}/v2/billing/meter/checkin-activity-status", headers)
         try: sj = st.json()

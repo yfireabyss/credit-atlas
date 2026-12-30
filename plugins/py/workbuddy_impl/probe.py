@@ -21,17 +21,8 @@ async def probe_workbuddy(acc: dict) -> dict:
         return {"ok": False, "status": "invalid", "error": "缺少 WorkBuddy accessToken"}
     domain = str(auth.get("domain") or "")
     base = _wb_base(domain)
-    headers = {
-        "Authorization": f"Bearer {token}", "Accept": "application/json",
-        "Content-Type": "application/json", "User-Agent": "WorkBuddy",
-        "X-Requested-With": "XMLHttpRequest", "X-CodeBuddy-Request": "1",
-        "Origin": base, "Referer": f"{base}/",
-    }
-    uid = (doc.get("account") or {}).get("uid")
-    if uid:
-        headers["X-User-Id"] = str(uid)
-    if domain:
-        headers["X-Domain"] = domain
+    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
+    headers = direct.billing_headers(doc, salt)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(f"{base}/v2/billing/meter/checkin-activity-status", headers=headers, content=b"{}")
