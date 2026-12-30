@@ -50,11 +50,13 @@ def on_load(ctx):
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
                                 refresh as refresh_mod, direct_test)
     from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod, media as media_mod
+    from workbuddy_impl import tokens as tokens_mod
     # 热重载时 sys.modules 会缓存子模块，强制 reload 新加的续期/成长模块（同 trae/minimax 做法）
     refresh_mod = importlib.reload(refresh_mod)
     growth_mod = importlib.reload(growth_mod)
     busy_mod = importlib.reload(busy_mod)
     media_mod = importlib.reload(media_mod)
+    tokens_mod = importlib.reload(tokens_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
     def _log_error(event, exc=None, **context):
@@ -330,6 +332,7 @@ def on_load(ctx):
         "search_status": search_mod.search_status,
         "free_quota_tick": free_quota_mod.free_quota_tick,
         "tick": free_quota_mod.free_quota_tick,
+        "count_tokens": tokens_mod.count_tokens,
         "direct_test": direct_test.direct_test,
     }
     reg = _get(ctx, "register_provider")

@@ -342,7 +342,7 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 | 静默 `except: pass` | 本轮整改 17 处：`workbuddy.py` 的 `_platform_module` 失败 → `workbuddy_platform_module_failed`、`_data` 读平台失败 → `workbuddy_platform_read_failed`、`_core_cfg` → `workbuddy_config_module_failed`；`direct.py` 流式 chunk 解析（两处）→ `workbuddy_stream_chunk_parse_failed` / `workbuddy_tail_chunk_parse_failed`、`_stable_conversation_id` → `workbuddy_stable_conversation_id_failed`、设备盐读取 → `workbuddy_device_salt_read_failed`、vault 读取 → `workbuddy_vault_doc_read_failed`（两处）、综述搜索 synthesis 解析 → `workbuddy_search_synthesis_parse_failed`；`collect.py` phone-map 读 → `workbuddy_phone_map_read_failed`、vault 文档读 → `workbuddy_vault_doc_read_failed`；`rates.py` 倍率解析 → `workbuddy_credits_parse_failed`、文档读 → `workbuddy_rates_doc_read_failed`；`login.py` 资料接口 → `workbuddy_login_profile_fetch_failed`；`free_quota.py` 倍率/重置时间解析 → `workbuddy_free_quota_rate_parse_failed` / `workbuddy_free_quota_reset_parse_failed`；`refresh.py` vault 读 → `workbuddy_refresh_vault_doc_read_failed`；`relay.py` `on_success`/`on_rate_limit` 的免费窗口记账 → `workbuddy_free_quota_note_failed` |
 | 落盘缓存归 `DATA_DIR/cache/` | 本插件无落盘缓存（无跨重启缓存需求），无需迁移；`collect._display_name` 已走 `_data_paths.resolve_read("phone-map.json")` |
 | `identity_keys` | ✓ `device.sourceMachineId` / `device.machineId`（第 11 节） |
-| `count_tokens` 钩子 | 未补（可选钩子）：WorkBuddy 无官方 token 计数接口，核心回退本地估算 |
+| `count_tokens` 钩子 | 补：`workbuddy_impl/tokens.py` 本地估算（WorkBuddy 无官方计数端点，实测 13 条候选路径全 404），注册为 `count_tokens` 钩子；按 Anthropic Messages 字段计（CJK 1 字 1 token、ASCII 4 字符 1 token、image 1600、tool schema 计入） |
 
 保留的 `except ... : pass` 仅限 `_log_error` 辅助函数自身（错误日志写入失败绝不抛出，PLUGIN_SPEC 第 10 节）与已带语义返回值的解析分支（`except Exception: return None` 不属静默）。
 
