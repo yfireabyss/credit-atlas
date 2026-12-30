@@ -4,11 +4,18 @@
 登录接口带 shumei 图形点选与设备指纹，纯 HTTP POST 拿不到会话。只有真实 chromium
 把登录页跑完，才能取出可复用的凭据。
 
-流程（与核心 account_login 契约一致）：
-- ``start_login(payload)``：前端只给手机号 + 密码，这里起一个后台 asyncio 任务驱动
-  chromium；会话登记到核心 ``account_login._SESSIONS``（**不含密码**，密码只留内存）。
-- ``poll_login(session)``：核心轮询时调用，返回 pending / done（带 account）/ error。
-- ``submit_code(session, code)``：未注册手机号首次登录要短信验证码时提交。
+⚠️ 执行模型约束（本插件踩过的坑，务必遵守）：
+**插件钩子在独立子进程里执行，每次调用都是新进程**（实测两次调用拿到的
+``app.account_login`` 模块 id 不同）。因此：
+1. 插件内**不能有跨请求的内存态**（模块全局变量、asyncio 任务一律不可靠）；
+2. 登录流程必须在**一次调用内同步 await 跑完**（浏览器开着的时候把结果落盘）；
+3. 需要人工介入（短信验证码）时，把状态写磁盘，由**下一次 start 调用**带着验证码重跑。
+
+流程：
+- ``start_login(payload)``：入参 ``{phone, password, code?}``；同步跑完登录，
+  成功则落库并写状态文件；需要短信验证码则写状态文件并返回 ``needSms``。
+- ``poll_login(login_id)``：读状态文件返回 pending / done（带 account+persisted）/ error。
+- ``submit_code(session, code)``：把验证码写进状态文件（主流程用再次 start 代替）。
 - ``persist_account(acc)``：凭据写 ``deepseek-web.json``，账号行按 accountId 归并
   （同一手机号重新验证只更新原行，不新增）。
 
@@ -30,7 +37,6 @@ from . import direct as dsw
 
 PLATFORM = "DeepSeek web端"
 SIGN_IN_URL = "https://chat.deepseek.com/sign_in"
-LOGIN_TTL_MS = 10 * 60 * 1000
 BROWSER_WAIT_MS = 180000
 
 PROFILE_ROOT = (os.environ.get("DEEPSEEK_WEB_PROFILE_DIR") or "").strip() or os.path.join(
@@ -38,8 +44,52 @@ PROFILE_ROOT = (os.environ.get("DEEPSEEK_WEB_PROFILE_DIR") or "").strip() or os.
 HEADLESS = (os.environ.get("DEEPSEEK_WEB_HEADLESS") or "1").strip().lower() not in (
     "0", "false", "no", "off")
 
-# loginId → 后台任务状态（只在内存里，容器重启即失效；密码只存这里）
-_TASKS: dict[str, dict[str, Any]] = {}
+SEND_CODE_LABELS = ("发送验证码", "获取验证码")
+
+
+class NeedSms(Exception):
+    """需要短信验证码：把提示抛给上层，由上层落状态并回前端。"""
+
+
+# ==================== 状态落盘 ====================
+
+
+def _state_dir() -> str:
+    try:
+        base = str(core("config").settings.data_dir)
+    except Exception:
+        base = os.environ.get("DATA_DIR") or "/app/data"
+    path = os.path.join(base, "deepseek-web-login")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception as exc:
+        _log_error("deepseek_login_state_dir_failed", exc, path=path)
+    return path
+
+
+def _state_path(login_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(login_id or "unknown"))
+    return os.path.join(_state_dir(), f"{safe}.json")
+
+
+def _save_state(login_id: str, data: dict) -> None:
+    path = _state_path(login_id)
+    try:
+        tmp = f"{path}.tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception as exc:
+        _log_error("deepseek_login_state_write_failed", exc, loginId=login_id)
+
+
+def _load_state(login_id: str) -> dict:
+    try:
+        with open(_state_path(login_id), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
 
 
 # ==================== 内部工具 ====================
@@ -66,7 +116,10 @@ def _digits(text: Any) -> str:
 
 def _profile_dir(phone: str) -> str:
     path = os.path.join(PROFILE_ROOT, phone or "unknown")
-    os.makedirs(path, exist_ok=True)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception as exc:
+        _log_error("deepseek_login_profile_dir_failed", exc, phone=phone)
     return path
 
 
@@ -196,6 +249,13 @@ async def _click_exact(page, label: str) -> bool:
     return False
 
 
+async def _click_send_code(page) -> bool:
+    for label in SEND_CODE_LABELS:
+        if await _click_exact(page, label):
+            return True
+    return False
+
+
 async def _solve_captcha(page, color: str, shape: str, task: dict) -> None:
     """自动点选 shumei 图形验证码里的目标色块。"""
     img = page.locator("img.shumei_captcha_loaded_img_bg")
@@ -228,12 +288,17 @@ async def _solve_captcha(page, color: str, shape: str, task: dict) -> None:
     await page.wait_for_timeout(1500)
 
 
-async def _wait_login(page, task: dict) -> None:
-    """等登录完成；中途可能需要图形点选或短信验证码。"""
+async def _wait_login(page, task: dict, code: str = "") -> None:
+    """等登录完成；中途可能需要图形点选或短信验证码。
+
+    - 传了 ``code``：验证码框一出现就填入并「验证并登录」。
+    - 没传 ``code``：遇到验证码框就发一次短信验证码，然后抛 NeedSms 让用户填码后重来。
+    """
     deadline = time.time() + BROWSER_WAIT_MS / 1000.0
     sms_sent = False
+    filled = False
     while time.time() < deadline:
-        url = page.url()
+        url = page.url  # playwright async API：url 是属性，不是方法
         if "/sign_in" not in url:
             task["pendingMessage"] = "登录成功，正在读取凭据…"
             return
@@ -241,35 +306,38 @@ async def _wait_login(page, task: dict) -> None:
         if not body:
             await page.wait_for_timeout(1200)
             continue
-        if re.search(r"密码错误|账号不存在|手机号或密码不正确|请输入正确的密码|账号已存在", body):
+        if re.search(r"密码错误|账号不存在|手机号或密码不正确|请输入正确的密码|账号已存在|登录失败", body):
             raise RuntimeError("DeepSeek 拒绝了这次密码登录：手机号或密码不正确")
         m = re.search(r"点击图中最小的(.)色([\u4e00-\u9fa5]+)", body)
         if m:
             await _solve_captcha(page, m.group(1), m.group(2), task)
             continue
-        code_input = page.locator("input[placeholder*='验证码']")
-        has_code_box = await code_input.count() > 0
-        if has_code_box or "发送验证码" in body:
-            if not sms_sent:
-                if await _click_exact(page, "发送验证码"):
-                    sms_sent = True
-                    task["pendingMessage"] = "验证码已发送，请把短信验证码填到输入框后点「提交验证码」"
-                    await page.wait_for_timeout(1500)
-                    continue
-            code = str(task.get("sms_code") or "").strip()
-            if code and has_code_box:
-                task["sms_code"] = ""
-                await code_input.first.fill(code)
-                await page.wait_for_timeout(400)
+        has_code_box = await page.locator("input[placeholder*='验证码']").count() > 0
+        if has_code_box:
+            if code and not filled:
+                await page.locator("input[placeholder*='验证码']").first.fill(code)
+                filled = True
+                task["pendingMessage"] = "已提交短信验证码，正在登录…"
                 if not await _click_exact(page, "验证并登录"):
                     await _click_exact(page, "登录")
-                task["pendingMessage"] = "已提交短信验证码，正在登录…"
                 await page.wait_for_timeout(5000)
                 continue
-            if sms_sent:
-                task["pendingMessage"] = "等待短信验证码（填入上方输入框后点「提交验证码」）"
+            if not sms_sent:
+                if await _click_send_code(page):
+                    sms_sent = True
+                    task["pendingMessage"] = "验证码已发送，请把短信验证码填入上方输入框"
+                    await page.wait_for_timeout(2000)
+                    continue
+            if not code:
+                raise NeedSms("验证码已发送到该手机号，请把短信验证码填入上方输入框，再点一次「登录并添加」。")
+            task["pendingMessage"] = "等待短信验证码…"
             await page.wait_for_timeout(1500)
             continue
+        if "发送验证码" in body and not sms_sent:
+            if await _click_send_code(page):
+                sms_sent = True
+                await page.wait_for_timeout(1500)
+                continue
         task["pendingMessage"] = "正在登录 DeepSeek 网页端…"
         await page.wait_for_timeout(1200)
     raise RuntimeError("登录超时（3 分钟内未完成），请检查容器出网后重试")
@@ -309,7 +377,7 @@ async def _extract_credentials(ctx, page, phone: str) -> dict[str, Any]:
     return acc
 
 
-async def _browser_login(phone: str, password: str, task: dict) -> dict[str, Any]:
+async def _browser_login(phone: str, password: str, code: str, task: dict) -> dict[str, Any]:
     """在无头 chromium 里跑完 DeepSeek 登录，返回凭据。"""
     from playwright.async_api import async_playwright
     task["pendingMessage"] = "正在启动无头浏览器…"
@@ -334,15 +402,18 @@ async def _browser_login(phone: str, password: str, task: dict) -> dict[str, Any
                 raise RuntimeError("登录页没有出现手机号输入框（页面结构变了），请重试")
             await phone_box.first.fill(phone)
             pwd_box = page.locator("input[type='password']")
-            if not await pwd_box.count():
-                raise RuntimeError("登录页没有出现密码输入框（未切到密码登录），请重试")
-            await pwd_box.first.fill(password)
-            await page.wait_for_timeout(400)
-            if not await _click_exact(page, "登录"):
-                raise RuntimeError("找不到「登录」按钮（页面结构变了），请重试")
-            task["pendingMessage"] = "正在登录 DeepSeek 网页端…"
-            await page.wait_for_timeout(3500)
-            await _wait_login(page, task)
+            if await pwd_box.count():
+                await pwd_box.first.fill(password)
+                await page.wait_for_timeout(400)
+                if not await _click_exact(page, "登录"):
+                    raise RuntimeError("找不到「登录」按钮（页面结构变了），请重试")
+                task["pendingMessage"] = "正在登录 DeepSeek 网页端…"
+                await page.wait_for_timeout(3500)
+            else:
+                # 已经是验证码表单：先让平台把验证码发到这个手机号
+                await _click_send_code(page)
+                await page.wait_for_timeout(2000)
+            await _wait_login(page, task, code)
             return await _extract_credentials(ctx, page, phone)
         finally:
             try:
@@ -351,107 +422,112 @@ async def _browser_login(phone: str, password: str, task: dict) -> dict[str, Any
                 _log_error("deepseek_login_ctx_close_failed", exc)
 
 
-async def _run_login(login_id: str, phone: str, password: str) -> None:
-    task = _TASKS.setdefault(login_id, {})
-    try:
-        acc = await _browser_login(phone, password, task)
-        task["account"] = acc
-        task["done"] = True
-        task["error"] = ""
-    except Exception as exc:
-        task["done"] = True
-        task["error"] = str(exc)[:200] or exc.__class__.__name__
-        _log_error("deepseek_login_failed", exc, phone=phone)
-
-
 # ==================== 核心钩子 ====================
 
 
-async def start_login(payload: Any = None) -> dict[str, Any]:
-    """开始「手机号 + 密码」登录。
+def _new_login_id() -> str:
+    try:
+        return str(core("account_login")._new_login_id("dsw"))
+    except Exception:
+        return f"dsw_{int(time.time() * 1000):x}"
 
-    payload 可以是：
-    - ``{"phone": ..., "password": ...}``：添加账号 / 重新验证时前端传来的表单；
-    - 账号 dict（含 account/accountId，但无 password）：重新验证时由路由带来的账号行。
+
+async def start_login(payload: Any = None) -> dict[str, Any]:
+    """开始「手机号 + 密码」登录（一次调用内跑完浏览器流程）。
+
+    payload：``{"phone": ..., "password": ..., "code": ...}``。
+    - 登录成功 → 落库 + 写状态文件，返回 ok 与 loginId（随后 poll 会给出 account）。
+    - 需要短信验证码 → 返回 ``needSms``，前端把验证码填回再调一次本钩子。
     """
-    al = core("account_login")
     data = payload if isinstance(payload, dict) else {}
-    password = str(data.get("password") or "").strip()
-    account_row = data.get("accountRow") if isinstance(data.get("accountRow"), dict) else None
-    if account_row is None and isinstance(data.get("account"), dict):
-        account_row = data.get("account")
     phone = _digits(data.get("phone")) or _digits(data.get("phoneField"))
     if not phone:
-        # 重新验证时账号行里带账号名（「DeepSeek web端 · 152…」），从里面抠手机号
         phone = _digits(data.get("account")) or _digits(data.get("accountId"))
-    if not phone and account_row is not None:
-        phone = _digits(account_row.get("phone")) or _digits(account_row.get("credentialPhone")) \
-            or _digits(account_row.get("account")) or _digits(account_row.get("accountId"))
+    password = str(data.get("password") or "")
+    code = str(data.get("code") or "").strip()
     if not phone:
         return {"ok": False, "error": "请填写手机号（11 位）"}
     if not password:
         return {"ok": False, "error": "请填写该手机号的登录密码"}
-    login_id = al._new_login_id("dsw")
-    _TASKS[login_id] = {"phone": phone, "password": password, "done": False, "error": "",
-                         "account": None, "sms_code": "", "pendingMessage": "正在启动无头浏览器…"}
-    # 会话登记到核心（**不写密码**，密码只在 _TASKS 内存里）
-    al._SESSIONS[login_id] = {
-        "platform": PLATFORM, "loginId": login_id, "authUrl": "", "authMode": "password",
-        "phone": phone, "createdAtMs": al._now_ms(),
-        "expiresAtMs": al._now_ms() + al.LOGIN_TTL_MS,
-        "done": False, "error": "", "account": None,
-    }
-    asyncio.create_task(_run_login(login_id, phone, password))
-    return {
-        "ok": True, "loginId": login_id, "platform": PLATFORM, "authMode": "password",
-        "authUrl": "", "expiresInSec": al.LOGIN_TTL_MS // 1000,
-        "instruction": "正在用无头浏览器登录 DeepSeek 网页端，请稍候…",
-        "pendingMessage": "正在启动无头浏览器…",
-        "needSms": False,
-    }
+
+    login_id = _new_login_id()
+    task: dict[str, Any] = {"pendingMessage": "正在启动无头浏览器…"}
+    try:
+        acc = await _browser_login(phone, password, code, task)
+    except NeedSms as exc:
+        msg = str(exc.message or exc)
+        _save_state(login_id, {"phone": phone, "done": False, "needSms": True,
+                               "error": "", "account": None, "pendingMessage": msg,
+                               "updatedAtMs": _now_ms()})
+        return {"ok": True, "loginId": login_id, "platform": PLATFORM, "authMode": "password",
+                "needSms": True, "pendingMessage": msg, "instruction": msg,
+                "expiresInSec": 600}
+    except Exception as exc:
+        msg = str(exc)[:200] or exc.__class__.__name__
+        _log_error("deepseek_login_failed", exc, phone=phone)
+        _save_state(login_id, {"phone": phone, "done": True, "needSms": False,
+                               "error": msg, "account": None,
+                               "pendingMessage": msg, "updatedAtMs": _now_ms()})
+        return {"ok": True, "loginId": login_id, "platform": PLATFORM, "authMode": "password",
+                "error": msg, "pendingMessage": msg, "expiresInSec": 600}
+
+    saved = persist_account(acc)
+    _save_state(login_id, {"phone": phone, "done": True, "needSms": False, "error": "",
+                           "account": acc, "persisted": saved,
+                           "pendingMessage": "登录成功", "updatedAtMs": _now_ms()})
+    return {"ok": True, "loginId": login_id, "platform": PLATFORM, "authMode": "password",
+            "state": "done", "needSms": False, "pendingMessage": "登录成功",
+            "instruction": "登录成功，正在写入账号池…", "expiresInSec": 600}
 
 
 async def poll_login(session: Any) -> dict[str, Any]:
-    """核心轮询钩子：session 可能是核心会话 dict，也可能是 loginId 字符串。"""
+    """轮询钩子：session 可能是核心会话 dict，也可能是 loginId 字符串（插件自持路径）。"""
     if isinstance(session, dict):
         login_id = str(session.get("loginId") or "")
     else:
         login_id = str(session or "")
-    task = _TASKS.get(login_id)
-    if not task:
-        return {"done": True, "error": "登录会话不存在或已过期，请重新发起。"}
-    if task.get("done"):
-        if task.get("error"):
-            return {"done": True, "error": str(task.get("error"))}
-        return {"done": True, "account": task.get("account")}
-    return {"done": False, "pendingMessage": str(task.get("pendingMessage") or "正在登录 DeepSeek 网页端…")}
+    st = _load_state(login_id)
+    if not st:
+        return {"state": "error", "error": "登录会话不存在或已过期，请重新发起登录。"}
+    if st.get("needSms"):
+        return {"state": "pending", "pendingMessage": str(st.get("pendingMessage") or
+                                                         "请填写短信验证码后再次提交。")}
+    if st.get("done"):
+        if st.get("account"):
+            out = {"state": "done", "account": st.get("account")}
+            if isinstance(st.get("persisted"), dict):
+                out["persisted"] = st["persisted"]
+            return out
+        return {"state": "error", "error": str(st.get("error") or "登录失败")}
+    return {"state": "pending", "pendingMessage": str(st.get("pendingMessage") or "正在登录 DeepSeek 网页端…")}
 
 
 def submit_code(session: Any, code: str) -> dict[str, Any]:
-    """提交短信验证码（未注册手机号首次登录走这条路）。"""
+    """记录短信验证码（主流程用「再次调用 start 带 code」代替，这里只做状态留痕）。"""
     if isinstance(session, dict):
         login_id = str(session.get("loginId") or "")
     else:
         login_id = str(session or "")
-    task = _TASKS.get(login_id)
-    if not task:
-        return {"ok": False, "error": "登录会话不存在或已过期，请重新发起。"}
+    st = _load_state(login_id)
+    if not st:
+        return {"ok": False, "error": "登录会话不存在或已过期，请重新发起登录。"}
     value = str(code or "").strip()
     if not value:
         return {"ok": False, "error": "请填写短信验证码。"}
-    task["sms_code"] = value
-    task["pendingMessage"] = "已收到验证码，正在提交…"
+    st.update({"smsCode": value, "needSms": False, "done": False, "error": "",
+               "pendingMessage": "验证码已收到，正在重新登录…", "updatedAtMs": _now_ms()})
+    _save_state(login_id, st)
     return {"ok": True, "message": "验证码已提交"}
 
 
 def get_session_info(login_id: str) -> dict[str, Any]:
     """给核心 GET /account-login/{id} 用的会话快照。"""
-    task = _TASKS.get(str(login_id or ""))
-    if not task:
+    st = _load_state(str(login_id or ""))
+    if not st:
         return {}
     return {"loginId": str(login_id), "platform": PLATFORM, "authUrl": "", "authMode": "password",
-            "done": bool(task.get("done")), "error": str(task.get("error") or ""),
-            "pendingMessage": str(task.get("pendingMessage") or "")}
+            "done": bool(st.get("done")), "error": str(st.get("error") or ""),
+            "pendingMessage": str(st.get("pendingMessage") or "")}
 
 
 # ==================== 凭据落库 ====================

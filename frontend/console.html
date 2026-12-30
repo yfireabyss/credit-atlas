@@ -1296,14 +1296,24 @@ async function openPasswordReauthorizeModal(acc){
     var pw=String(layer.querySelector('#reauth-password').value||'');
     if(!/^\d{11}$/.test(ph)){setStatus('请填写 11 位手机号','err');return}
     if(!pw){setStatus('请填写登录密码','err');return}
+    var codeIn=layer.querySelector('#reauth-code');
+    var bodyOut={phone:ph,password:pw};
+    if(codeIn&&codeIn.value.trim())bodyOut.code=codeIn.value.trim();
     var btn=layer.querySelector('#reauth-submit');btn.disabled=true;
     setStatus('正在启动无头浏览器登录…','warn');
     try{
-      var res=await api('/api/platform/accounts/'+pathId(acc.id)+'/reauthorize',{method:'POST',body:{phone:ph,password:pw},timeout:120000});
+      var res=await api('/api/platform/accounts/'+pathId(acc.id)+'/reauthorize',{method:'POST',body:bodyOut,timeout:150000});
       if(!res||!res.ok){setStatus('启动失败：'+((res&&res.error)||'未知错误'),'err');return}
       loginId=res.loginId;
+      if(res.needSms){
+        layer.querySelector('#reauth-code-row').style.display='block';
+        btn.innerHTML=icon('key',15)+'提交验证码并登录';
+        setStatus(res.pendingMessage||'验证码已发送，请填入短信验证码后再次点击。','warn');
+        return;
+      }
+      if(res.error){setStatus('登录失败：'+res.error,'err');return}
       setStatus(res.instruction||'正在登录…','warn');
-      stop();timer=setInterval(pollOnce,3000);pollOnce();
+      stop();await pollOnce();
     }catch(e){setStatus('启动失败：'+(e.message||String(e)),'err')}
     finally{btn.disabled=false}
   });
@@ -1359,7 +1369,7 @@ function openAddAccountModal(){
     if(!state.loginId)return;
     try{
       var codeInput=layer.querySelector('#login-auth-code');
-      var pollBody={};var spl=providerOf(state.platform);if(spl&&spl.ui&&(spl.ui.authCode||spl.ui.smsCode)&&codeInput&&codeInput.value.trim())pollBody.code=codeInput.value.trim();
+      var pollBody={};var spl=providerOf(state.platform);if(spl&&spl.ui&&spl.ui.authCode&&codeInput&&codeInput.value.trim())pollBody.code=codeInput.value.trim();
       var r=await api('/api/platform/account-login/'+encodeURIComponent(state.loginId)+'/poll',{method:'POST',body:pollBody,timeout:60000});
       if(r&&r.state==='done'&&r.account){
         stopTimer();
@@ -1383,11 +1393,29 @@ function openAddAccountModal(){
       if(!/^\d{11}$/.test(ph))throw new Error('请填写 11 位手机号');
       if(!pw)throw new Error('请填写该手机号的登录密码');
       startBody.phone=ph;startBody.password=pw;
+      var codeBox=layer.querySelector('#login-auth-code');
+      if(codeBox&&codeBox.value.trim())startBody.code=codeBox.value.trim();
     }
     startBtn.disabled=true;
     try{
-      var res=await api('/api/platform/account-login/start',{method:'POST',body:startBody,timeout:60000});
-      if(!res||!res.ok)throw new Error((res&&res.error)||'生成授权链接失败');
+      var res=await api('/api/platform/account-login/start',{method:'POST',body:startBody,timeout:150000});
+      if(!res||!res.ok)throw new Error((res&&res.error)||'登录失败');
+      if(isPwdLogin){
+        // 「手机号 + 密码」平台：后台一次调用内跑完无头浏览器登录
+        state.loginId=res.loginId;state.platform=res.platform;
+        layer.querySelector('#login-device-code').textContent=res.loginId||'—';
+        if(res.needSms){
+          var cr=layer.querySelector('#login-code-row');
+          if(cr){cr.style.display='block';layer.querySelector('#login-code-row-label').textContent='短信验证码（未注册手机号首次登录需要）';}
+          startBtn.innerHTML=icon('key',15)+'提交验证码并登录';
+          setStatus(res.pendingMessage||'验证码已发送，请填入短信验证码后再次点击。','warn');
+          return;
+        }
+        if(res.error){setStatus('登录失败：'+res.error,'err');return}
+        setStatus('登录成功，正在写入账号池…','ok');
+        await pollOnce();
+        return;
+      }
       stopTimer();
       state.loginId=res.loginId;state.platform=res.platform;state.expiresAtMs=Date.now()+(Number(res.expiresInSec)||600)*1000;
       box.style.display='block';
