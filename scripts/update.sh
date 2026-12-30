@@ -26,7 +26,12 @@ TARGET=""
 MODE="update"
 SOURCE_DIR=""
 SRC=""
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3100/health}"
+_health_default="http://127.0.0.1:3100/health"
+if [ -z "${HEALTH_URL:-}" ] && [ -f .env ]; then
+  _pub="$(grep -E '^PUBLIC_BASE_URL=' .env | head -1 | cut -d= -f2- | tr -d '\r')"
+  [ -n "$_pub" ] && _health_default="${_pub%/}/health"
+fi
+HEALTH_URL="${HEALTH_URL:-$_health_default}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -170,7 +175,12 @@ replace_file() {
   mv "$ROOT/$rel.new" "$ROOT/$rel"
 }
 for d in backend_py frontend plugins scripts deploy; do replace_dir "$d"; done
-for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do replace_file "$f"; done
+for f in VERSION Dockerfile CHANGELOG.md .env.example; do replace_file "$f"; done
+if [ -f docker-compose.yml ]; then
+  say "保留现有 docker-compose.yml（部署定制版不覆盖；需要更新 compose 请手动对比）"
+else
+  replace_file docker-compose.yml
+fi
 say "源码已替换为 $TARGET"
 
 # 6) 重建启动 + 健康闸门；失败自动回滚
