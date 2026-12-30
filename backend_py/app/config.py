@@ -29,7 +29,7 @@ class Settings:
     poll_ms: int = int(os.getenv("POLL_MS", "600000"))
     days: int = int(os.getenv("DAYS", "30"))
     hot_reload_interval_ms: int = int(os.getenv("HOT_RELOAD_INTERVAL_MS", "60000"))
-    default_web_timeout_ms: int = int(os.getenv("WEB_UPSTREAM_TIMEOUT_MS", "45000"))
+    default_web_timeout_ms: int = int(os.getenv("WEB_UPSTREAM_TIMEOUT_MS", "300000"))
     # 平台令牌加密存储：TOKEN_STORE=1 时把 refreshToken 放 MySQL（兼容旧名 WB_TOKEN_STORE）
     token_store_enabled: bool = _TS_ENV == "1"
     token_key: str = _TK_ENV

@@ -13,7 +13,7 @@
   "backend_py/app/cache_store.py": "f0309254b17efc89c39124f4817a40823d1086be4d8b8eec04ad60dcd7b749bb",
   "backend_py/app/checkins.py": "9813220c5f25e19bcb5a4aef24f7221252d1a72d1aa607a94a346baad15bda8c",
   "backend_py/app/collectors.py": "a920d71f39a097af85c4f2180f09280748b3b86f872df90aefd2bcf9dc3a4850",
-  "backend_py/app/config.py": "16170a0f25f98ded25ae9da6de0ae620fffd8187c30ebd7cfe6c16f0ad6cc6a5",
+  "backend_py/app/config.py": "f633ba8a13b5a332d6acdc81a805aa3c258ce5069f16eb6844c5bb6f1dba6b48",
   "backend_py/app/data_paths.py": "f8923f37125879b8affee80bfb32ca2271e71c294fcc05e614cf4efc05f7bb5b",
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
   "backend_py/app/device.py": "a66bae3384a092761d03bfb65f006910a35a6b01e9ee1e028f16cbbcc31f3bf4",
@@ -57,7 +57,7 @@
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "9eb05891ca728a7a215632e230b5b775f692aae8b0ffcdc13ea7ac62bc45dd3b",
-  "frontend/console.html": "b91af479a11cad65a1ec6a6d0da06b7633a360f762a257eb0d9016f0d970d1e1",
+  "frontend/console.html": "737af5be6e6c6ef284acf52c92301fdd48f23357503220081d00c640ccd83c5c",
   "frontend/server.py": "8c92a2019b6586eb4d6b7dd71e8ba63101dd796476838b1b949075132b97e5ce",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -134,6 +134,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T10:01:54Z",
+ "generatedAt": "2026-12-30T10:17:04Z",
  "version": "0.2.6"
 }
