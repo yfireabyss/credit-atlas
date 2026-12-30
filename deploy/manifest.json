@@ -83,7 +83,7 @@
   "plugins/py/minimax_impl/probe.py": "13bc29561bf547c269ac609e9ddd80df42b34f70de0ae7dc37afe85ea3a37e30",
   "plugins/py/minimax_impl/profile.py": "e943b32d6ae0a57a65365ad3f831be553e33071162a1df4ee37c920d883785fe",
   "plugins/py/minimax_impl/refresh.py": "fbc142b7e6724e77aea1767cca4067ca9da6a46c590e6253913a173f523b9fd2",
-  "plugins/py/minimax_impl/token_store.py": "50e4a99409896887288534b7fbae4fca4990dcfdc444842195b987b68594bb56",
+  "plugins/py/minimax_impl/token_store.py": "44aede27886c032faa04387469aa501ae72858718b1e8e03bc732ebf430e1fca",
   "plugins/py/monitor.py": "b7081db1e340b1c8caf8529a7a526575bae71f518546aa50b15884ccc0d45fc6",
   "plugins/py/provider_registry.py": "f35fb2367557e67ab003e01b9c0371f2ce58746c36bce1c3259200cff799feaf",
   "plugins/py/relay.py": "69f7b33de9273aea5f3f7e198cfac51493ba19027c4ce1f5eb878dc5c3e93d7c",
@@ -99,7 +99,7 @@
   "plugins/py/trae_impl/rates.py": "c167fa9fa52054f5daa3d239e4883fd5703bd437270a825d14477499389f4b66",
   "plugins/py/trae_impl/refresh.py": "55f20cd9aa298a263f612b61b34b0ca5e71d1e863d9c034c75fccaf5f43a24d5",
   "plugins/py/trae_impl/relay.py": "66dac734cbf33a67727564053bf75f66a9979f45e38536b948afc7deb3c66cb2",
-  "plugins/py/trae_impl/token_store.py": "4733cc6c7e11f1d89cf9af6f45e9e771cb1e1dd29f183eba16a5e55635adec21",
+  "plugins/py/trae_impl/token_store.py": "6802b2f53105f08f54a8ff88267c94cea432c2e9b926d96f92af585b22852cc1",
   "plugins/py/user_management.py": "7de8d9e9ed26b010492bb6415dbcfdf8907f069849786834105e95b2e85724bb",
   "plugins/py/workbuddy.py": "89c08259dd54635cda45e6267bfc0ed4fca0f36e43fdfa8640c2f4cb701fe309",
   "plugins/py/workbuddy_impl/__init__.py": "9228d7687b4e5793fa14c7bf705e65741442ad2355563c332a71a2d33f897ee2",
@@ -132,6 +132,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T09:24:54Z",
+ "generatedAt": "2026-12-30T09:27:36Z",
  "version": "0.2.6"
 }
