@@ -78,6 +78,39 @@ git tag v0.2.2 && git push origin v0.2.2
 `.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →
 打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
 
+## 版本号与提交编号
+
+**版本号只在发版时更新**：`VERSION` 只在打 `vX.Y.Z` tag 发布 Release 时改动。其余改动不动版本号、
+不打 tag、不建 Release，改用「发布版本 + 提交码」命名，形如 `0.2.6.5805fd5`。
+
+| 载体 | 内容 | 谁写 |
+|---|---|---|
+| `VERSION` | 发布版号（`0.2.6`） | 仅发版时改 |
+| `COMMIT` | 当前部署内容的提交号 | `update.sh` 部署成功后写；发布包由 `release.yml` 写入 |
+| `/health` 的 `version` / `build` / `commit` | 发布版号 / 开发版标识 / 提交号 | `app/version.py` 读取 |
+
+判定规则：
+
+- **版本号不同** → 正常升级；
+- **版本号相同、提交编号不同** → 也要更新（内容变了，只是没发版）；
+- **版本号与提交编号都相同** → `update.sh` 直接退出，不做无谓重建。
+
+### 两条部署通道
+
+```bash
+./scripts/update.sh --check              # 只看有没有新版本 / 同版本新提交
+./scripts/update.sh --version 0.2.6       # 发布通道：拉发布版（tag 对应的 Release 资产）
+./scripts/update.sh --ref main            # 开发通道：部署分支最新提交（版本号不变）
+```
+
+`--ref` 走 GitHub 分支 tarball，并用分支 HEAD 的提交号写入 `COMMIT`；未发布的改动就是这样上线的，
+不需要为每次改动发一个 Release。输出形如：
+
+```
+[update] 目标：0.2.6.5805fd5｜当前：0.2.6.33065f5
+[update] 更新完成：0.2.6.33065f5 → 0.2.6.5805fd5 ✔
+```
+
 ## 构建缓存（更新快慢的关键）
 
 更新时 `update.sh` 会在部署机上执行 `docker compose up -d --build`。**构建耗时几乎全部来自

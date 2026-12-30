@@ -11,6 +11,7 @@
 #   ./scripts/update.sh --check         # 只检查是否有新版本（不安装）
 #   ./scripts/update.sh --version 0.2.2 # 更新到指定版本
 #   ./scripts/update.sh --source DIR    # 用本地已解压的发布包目录（离线更新）
+#   ./scripts/update.sh --ref main     # 部署分支最新提交（未发布改动：版本号不变，按提交编号指代）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,7 +23,11 @@ die() { printf '\033[1;31m[update] %s\033[0m\n' "$*" >&2; exit 1; }
 REPO="${UPDATE_REPO:-yfireabyss/credit-atlas}"
 API="https://api.github.com/repos/$REPO"
 CURRENT="$(head -1 VERSION 2>/dev/null | tr -d '[:space:]' || echo 0.0.0)"
+# 版本号只在发版时变化；日常改动一律以提交编号指代（COMMIT 文件或源码清单哈希）
+CURRENT_COMMIT="$(head -1 COMMIT 2>/dev/null | tr -d '[:space:]' || true)"
+[ -z "$CURRENT_COMMIT" ] && CURRENT_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 TARGET=""
+REF=""
 MODE="update"
 SOURCE_DIR=""
 SRC=""
@@ -38,13 +43,19 @@ while [ $# -gt 0 ]; do
     --check) MODE="check"; shift ;;
     --version) TARGET="${2:-}"; shift 2 ;;
     --source) SOURCE_DIR="${2:-}"; shift 2 ;;
+    --ref) REF="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "未知参数：$1" ;;
   esac
 done
 
 # 1) 解析目标版本
-if [ -z "$TARGET" ] && [ -z "$SOURCE_DIR" ]; then
+if [ -n "$REF" ]; then
+  say "目标来源：分支 $REF（未发布改动按提交编号指代，不改版本号）"
+  REF_SHA="$(curl -fsSL -m 15 "$API/commits/$REF" 2>/dev/null | python3 -c 'import json,sys;print((json.load(sys.stdin) or {}).get("sha","") or "")' 2>/dev/null || true)"
+  [ -n "$REF_SHA" ] || die "无法解析分支 $REF 的提交编号"
+  TARGET="dev"
+elif [ -z "$TARGET" ] && [ -z "$SOURCE_DIR" ]; then
   say "查询最新 Release：$REPO"
   json="$(curl -fsSL -m 15 "$API/releases/latest" 2>/dev/null || true)"
   [ -n "$json" ] || die "无法访问 $API（检查网络或 UPDATE_REPO）"
@@ -60,23 +71,23 @@ if [ -n "$SOURCE_DIR" ]; then
   TARGET="$(head -1 "$SOURCE_DIR/VERSION" | tr -d '[:space:]')"
 fi
 
-python3 - "$CURRENT" "$TARGET" <<'PY' || true
+NEWER=0
+python3 - "$CURRENT" "$TARGET" <<'PY' || NEWER=$?
 import sys, re
 def v(s):
     nums = re.findall(r"\d+", s or "")
     return tuple(int(x) for x in nums[:3]) or (0,)
 cur, tgt = v(sys.argv[1]), v(sys.argv[2])
 print(f"[update] 当前 {sys.argv[1]} → 目标 {sys.argv[2]}")
-sys.exit(0 if tgt > cur else 3)
+sys.exit(0 if tgt > cur else (3 if tgt == cur else 4))
 PY
-NEWER=$?
 if [ "$MODE" = "check" ]; then
-  if [ "$NEWER" = "3" ]; then say "已是最新版本（$CURRENT）"; else say "有可用更新：$CURRENT → $TARGET"; fi
+  case "$NEWER" in
+    0) say "有可用更新：$CURRENT → $TARGET" ;;
+    3) say "版本号相同（$CURRENT）；同版本的新提交请执行 ./scripts/update.sh --version $TARGET" ;;
+    *) say "本地版本 $CURRENT 不低于目标 $TARGET，无需更新" ;;
+  esac
   [ -n "${NOTES:-}" ] && printf '%s\n' "$NOTES"
-  exit 0
-fi
-if [ -n "$TARGET" ] && [ "$TARGET" = "$CURRENT" ]; then
-  say "当前已是 $CURRENT，无需更新"
   exit 0
 fi
 
@@ -116,8 +127,12 @@ except Exception: pass' 2>/dev/null || true)"
       say "SHA256 校验通过"
     fi
   else
-    say "Release 未附资产，改用源码包 v$TARGET"
-    curl -fsSL -m 120 -o "$WORK/src.tar.gz" "$API/tarball/v$TARGET"
+    if [ -n "$REF" ]; then
+      say "下载源码包：$REF（${REF_SHA:0:12}）"
+    else
+      say "Release 未附资产，改用源码包 v$TARGET"
+    fi
+    curl -fsSL -m 120 -o "$WORK/src.tar.gz" "$API/tarball/${REF:-v$TARGET}"
     mkdir -p "$WORK/src"
     tar tzf "$WORK/src.tar.gz" > "$WORK/list.txt" 2>/dev/null || true
     if grep -qx 'VERSION' "$WORK/list.txt"; then
@@ -141,9 +156,26 @@ except Exception: pass' 2>/dev/null || true)"
   fi
 fi
 
+# 2.5) 内容身份比对：版本号相同但提交不同，也要更新；两者都同则无需更新
+if [ -n "$REF" ] && [ -n "$REF_SHA" ]; then
+  printf '%s\n' "$REF_SHA" > "$SRC/COMMIT"
+fi
+_cur_id="$(head -1 COMMIT 2>/dev/null | tr -d '[:space:]' || true)"
+[ -z "$_cur_id" ] && _cur_id="$(sha256sum deploy/manifest.json 2>/dev/null | cut -c1-40)"
+_tgt_commit="$(head -1 "$SRC/COMMIT" 2>/dev/null | tr -d '[:space:]' || true)"
+_tgt_id="$_tgt_commit"
+[ -z "$_tgt_id" ] && _tgt_id="$(sha256sum "$SRC/deploy/manifest.json" 2>/dev/null | cut -c1-40)"
+_TGT_VER="$(head -1 "$SRC/VERSION" 2>/dev/null | tr -d '[:space:]' || echo "$TARGET")"
+[ -n "$REF" ] && TARGET="$_TGT_VER"
+if [ "$CURRENT" = "$_TGT_VER" ] && [ -n "$_cur_id" ] && [ "$_cur_id" = "$_tgt_id" ]; then
+  say "当前已是最新（$CURRENT.${_cur_id:0:7}）"
+  exit 0
+fi
+say "目标：${_TGT_VER}.${_tgt_id:0:7}｜当前：${CURRENT}.${_cur_id:0:7}"
+
 # 3) 指纹校验：新包内所有文件必须与 manifest 逐一匹配，且版本号一致
 say "校验发布包指纹…"
-[ "$(head -1 "$SRC/VERSION" | tr -d '[:space:]')" = "$TARGET" ] || die "发布包版本与目标不符"
+[ "$(head -1 "$SRC/VERSION" | tr -d '[:space:]')" = "$_TGT_VER" ] || die "发布包版本与目标不符"
 # 用新包自带的 gen_manifest 校验（新版本可能新增了要跳过的源文件，如 _token_crypto.py）
 VERIFY_PY="$ROOT/scripts/gen_manifest.py"
 if [ -f "$SRC/scripts/gen_manifest.py" ]; then VERIFY_PY="$SRC/scripts/gen_manifest.py"; fi
@@ -158,7 +190,7 @@ mkdir -p "$BACKUP"
 for d in backend_py frontend plugins scripts deploy; do
   [ -d "$d" ] && cp -a "$d" "$BACKUP/"
 done
-for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do
+for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example COMMIT; do
   [ -f "$f" ] && cp -a "$f" "$BACKUP/"
 done
 say "已备份当前代码到 $BACKUP（不含 data/）"
@@ -188,6 +220,13 @@ else
 fi
 say "源码已替换为 $TARGET"
 
+# 提交编号先落地：容器通过 /app/COMMIT、/app/release-src/COMMIT 回报它，
+# 健康闸门要靠它判断「已经是新内容」（同版本不同提交）。
+if [ -n "$_tgt_commit" ]; then
+  printf '%s\n' "$_tgt_commit" > "$ROOT/COMMIT"
+  if [ -d "$ROOT/release-src" ]; then printf '%s\n' "$_tgt_commit" > "$ROOT/release-src/COMMIT" || true; fi
+fi
+
 # 6) 重建启动 + 健康闸门；失败自动回滚
 DC="docker compose"
 docker compose version >/dev/null 2>&1 || DC="docker-compose"
@@ -197,6 +236,7 @@ APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%
     say "构建失败，回滚到 $CURRENT"
     for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
     for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
+    if [ -f "$BACKUP/COMMIT" ]; then cp -a "$BACKUP/COMMIT" "$ROOT/COMMIT"; fi
     $DC up -d --build || true
     die "更新失败，已回滚到 $CURRENT"
   }
@@ -210,7 +250,16 @@ for i in $(seq 1 60); do
   body="$(curl -fsS -m 3 "$HEALTH_URL" 2>/dev/null || true)"
   if [ -n "$body" ]; then
     ver="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
-    if [ "$ver" = "$TARGET" ]; then OK=1; break; fi
+    hcommit="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("commit","") or "")' 2>/dev/null || true)"
+    if [ -n "$REF" ]; then
+      if [ -n "$hcommit" ] && [ "${_tgt_commit:0:12}" = "${hcommit:0:12}" ]; then OK=1; break; fi
+    elif [ "$ver" = "$TARGET" ]; then
+      # 目标提交已知且线上回报了提交编号时，两者必须一致（同版本不同提交也算内容变化）
+      if [ -n "$_tgt_commit" ] && [ -n "$hcommit" ] && [ "${_tgt_commit:0:12}" != "${hcommit:0:12}" ]; then
+        sleep 2; continue
+      fi
+      OK=1; break
+    fi
   fi
   sleep 2
 done
@@ -218,9 +267,10 @@ if [ "$OK" != "1" ]; then
   say "新版本未就绪，回滚到 $CURRENT"
   for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
   for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
+  if [ -f "$BACKUP/COMMIT" ]; then cp -a "$BACKUP/COMMIT" "$ROOT/COMMIT"; fi
   APP_VERSION="$CURRENT" $DC up -d --build || true
   die "健康检查未通过，已回滚到 $CURRENT"
 fi
 
-say "更新完成：$CURRENT → $TARGET ✔"
+say "更新完成：${CURRENT}.${_cur_id:0:7} → ${_TGT_VER}.${_tgt_id:0:7} ✔"
 if [ -n "${NOTES:-}" ]; then printf '\n===== 本次更新内容 =====\n%s\n' "$NOTES"; fi

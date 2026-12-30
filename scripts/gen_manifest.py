@@ -35,7 +35,7 @@ SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules", ".git"}
 SKIP_SUFFIX = (".pyc", ".pyo", ".png", ".jpg", ".log")
 
 # 加密实现源码只在开发仓，发行包只带编译产物 .so；清单不收录源码以免发行版校验失败
-SKIP_NAMES = {"_token_crypto.py"}
+SKIP_NAMES = {"_token_crypto.py", "COMMIT"}
 
 
 def _sha256(path: str) -> str:

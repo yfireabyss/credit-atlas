@@ -39,8 +39,39 @@ def version() -> str:
 
 
 def commit() -> str:
-    """构建时的提交短哈希；未注入时返回空串。"""
-    return (os.getenv("APP_COMMIT") or "").strip()[:40]
+    """构建时的提交编号。
+
+    版本号只在发版时变化，日常改动以提交编号指代，因此这里要尽量取到真实提交：
+    1) 环境变量 APP_COMMIT（compose 注入）
+    2) 部署目录写下的 COMMIT 文件（镜像根 /app/COMMIT、release-src 挂载 /app/release-src/COMMIT）
+    3) 仓库根的 COMMIT 文件（开发态）
+    都取不到时返回空串。
+    """
+    env = (os.getenv("APP_COMMIT") or "").strip()
+    if env:
+        return env[:40]
+    for path in ("/app/COMMIT", "/app/release-src/COMMIT", os.path.join(_ROOT, "COMMIT")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read().strip()
+        except Exception:
+            continue
+        if text:
+            return text.splitlines()[0].strip()[:40]
+    return ""
+
+
+def build_id() -> str:
+    """开发版标识：发布版本 + 提交码，形如 ``0.2.6.5805fd5``。
+
+    规约：版本号只在发版时更新；未发布的改动不改版本号，用这个标识区分。
+    提交号未知时退化为纯版本号。
+    """
+    ver = version()
+    sha = commit()
+    if not sha:
+        return ver
+    return f"{ver}.{sha[:7]}"
 
 
 def build_time() -> str:
@@ -86,6 +117,7 @@ def info() -> dict:
     return {
         "name": "Credit Atlas",
         "version": version(),
+        "build": build_id(),
         "commit": commit(),
         "buildTime": build_time(),
         "repo": repo(),

@@ -53,6 +53,8 @@ jobs:
           ver="$(head -1 VERSION | tr -d '[:space:]')"
           name="credit-atlas-${ver}.tar.gz"
           mkdir -p dist
+          # 版本号只在发版时变化；包内带提交编号，便于同版本下区分内容差异
+          printf '%s\n' "$(git rev-parse HEAD)" > COMMIT
           # 发布包 = 运行所需源码与部署材料（不含 data/、凭据、测试缓存、大型无关文件）
           # 加密实现源码不进发行包（发行版只带镜像里编译好的 .so）
           tar --exclude-vcs \
@@ -61,7 +63,7 @@ jobs:
               --exclude='.tmp' --exclude='data' --exclude='node_modules' \
               --exclude='dist' --exclude='.pytest_cache' \
               -czf "dist/${name}" \
-              VERSION CHANGELOG.md LICENSE README.md \
+              VERSION CHANGELOG.md LICENSE README.md COMMIT \
               deploy scripts backend_py plugins frontend \
               Dockerfile docker-compose.yml .env.example DEPLOY.md docs
           (cd dist && sha256sum "${name}" > SHA256SUMS)
@@ -88,6 +90,8 @@ jobs:
           print(body.strip())
           PY
           [ -s release-notes.md ] || echo "请查看 CHANGELOG.md" > release-notes.md
+          # 附上提交编号：同版本号下靠它区分不同内容
+          printf '\n提交编号：%s\n' "$(git rev-parse --short HEAD)" >> release-notes.md
 
       - name: 创建 GitHub Release
         env:

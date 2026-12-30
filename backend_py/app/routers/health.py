@@ -32,6 +32,7 @@ async def health():
                 "pluginSummary": summary,
                 # 版本唯一来源：VERSION 文件 / 构建注入。部署脚本据此核对线上版本与文件指纹。
                 "version": _version.version(),
+                "build": _version.build_id(),
                 "commit": _version.commit(),
                 "buildTime": _version.build_time(),
                 "manifestFiles": _version.file_count(),
