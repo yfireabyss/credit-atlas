@@ -262,3 +262,31 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 - 核心 `/v1/messages/count_tokens` 走插件钩子返回官方值 203（此前回退本地估算只给 42）。
 
 遗留（核心侧，未改）：`gateway.py::_write_request_log` 的 `INSERT INTO requests` 只写 input_tokens/output_tokens，表里已有的 `cache_read`/`cache_write` 列恒 0 —— 缓存命中在响应里给到调用方，但没落库，看板统计不到。
+
+## 十三、DATA_DIR 散落文件归档（2026-12-30）
+
+盘点「散在 DATA_DIR 根目录」的文件 → 逐个查读写方 → 统一归到 `DATA_DIR/archive/` 四个子目录（见 `backend_py/app/data_paths.py`）。
+
+| 文件 | 是什么 | 谁写 / 谁读 | 归到 |
+|---|---|---|---|
+| `efficiency.json` | 三平台积分效率系数（1 积分≈多少 token） | 离线脚本 `analyze_efficiency.py` 生成；**运行时无读方** | `archive/analysis/` |
+| `lot-baseline.json` / `lot-snapshot.json` | MiniMax 额度包（lot）基线 / 快照，用于「累计消耗差分拆到每日」 | 人工核验脚本用（`verify_minimax.py`）；运行时无读方 | `archive/analysis/` |
+| `session-map.json` | 「计费 session → 主机·会话名」映射（1.8MB） | `build_session_map.py` 生成；运行时无读方 | `archive/analysis/` |
+| `tokens/`、`sessions/` | 各主机每小时 SSH 抓的 token / 会话扫描快照 | `fetch_hosts.sh`（t430 crontab `17 * * * *`）写；运行时无读方 | `archive/hosts/{tokens,sessions}/` |
+| `audit.log` | 旧审计日志（642KB，12-29 后不再写） | `/api/platform/audit` 读末 200 行 | `archive/legacy/` |
+| `hot-reload.json` | 旧热重载状态（旧 Node 版遗留，已无人写） | `/api/hot-reload/status` 读 | `archive/legacy/` |
+| `usage.sqlite` | 旧账单 sqlite（**0 字节**，已停写） | 离线审计脚本（audit_*.py 等） | `archive/legacy/` |
+| `task-plugins/` | 旧空目录 | 无 | `archive/legacy/task-plugins/` |
+| `plugin-errors.log` | 旧插件错误日志（现统一写 `logs/plugins/<id>/`），仅兜底 | `plugin_manager` 兜底写 | `archive/legacy/` |
+| `phone-map.json` | 账号→完整手机号映射（1.4KB） | 脚本 `build_phone_map.py` 生成；`accounts._load_phone_map`、trae/workbuddy `collect._display_name` 读 | `archive/reference/` |
+
+**为什么散落**：它们是不同时期各写各的（Node 版遗留、离线一次性分析脚本、外部 shell 脚本 `fetch_hosts.sh`），没有统一归档规则。
+
+**为什么之前没乱改**：这些都是运行时仍在读（`phone-map` / `audit.log` / `hot-reload.json`）或脚本仍需读的东西，挪位必须同时改读写方。
+
+**归档做法**：
+- `data_paths.py`：`archive_path()` / `legacy_path()` / `resolve()`（先归档、再回退旧根路径，兼容迁移前后的读）/ `migrate()`（幂等搬运）/ `list_legacy_leftovers()`。
+- 读方改走 `data_paths.resolve(...)`：`accounts._load_phone_map`、trae/workbuddy `collect.py`（经新 `_data_paths.py` helper）、`routers/rotation.py`(audit)、`routers/plugins.py`(hot-reload)、`plugin_manager` 兜底日志。
+- 写方改到归档：`fetch_hosts.sh`（`$DATA/archive/hosts/{tokens,sessions}`、`archive/legacy/usage.sqlite`、`archive/analysis/session-map.json`）、`analyze_efficiency.py`、`build_session_map.py`、`build_trae_map.py`、`migrate_phone.py` 及 7 个 audit_*.py。
+- 管理接口：`GET /api/data/archive/status`（各分区文件数/字节 + `leftover`）、`POST /api/data/archive/migrate`。
+- 已线上执行迁移：`analysis 4 / hosts 6 / legacy 4(+task-plugins) / reference 1`，`leftover: []`；`/api/platform/accounts`、`/api/dashboard`、`/api/platform/audit`、`/api/hot-reload/status`、`/api/platform/accounts/keepalive`、`duplicates` 全部 200，`loaded=11 failed=0`。239 passed，guard PASS。
