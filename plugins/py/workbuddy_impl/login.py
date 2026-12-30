@@ -150,6 +150,8 @@ def persist_account(acc: dict) -> dict:
     if exp_ms:
         entry["expiresAtMs"] = exp_ms
 
+    kept: dict = {}
+
     def _mut(data):
         # 账号查找走核心 accounts 模块（ARCHITECTURE 第五节：不得内联遍历 accounts）
         matched = [a for a in accounts.accounts_for_platform(data, "WorkBuddy") if isinstance(a, dict) and _same(a)]
@@ -167,9 +169,16 @@ def persist_account(acc: dict) -> dict:
             keeper.update(upd)
             for k in ("refreshRevoked", "refreshRevokedAt", "lastError", "lastProbeError", "invalidReason"):
                 keeper.pop(k, None)
+            kept["id"] = str(keeper.get("id") or aid)
+            kept["file"] = str(keeper.get("file") or file_rel)
             return True
         data.setdefault("accounts", []).append(entry)
+        kept["id"] = str(aid)
+        kept["file"] = str(file_rel)
         return True
 
     ps.update_platform(_mut)
-    return {"platform": "WorkBuddy", "account": nickname, "accountId": uid, "id": aid}
+    final_id = kept.get("id") or str(aid)
+    return {"platform": "WorkBuddy", "account": nickname, "accountId": uid,
+            "id": final_id, "file": kept.get("file") or str(file_rel),
+            "reused": bool(final_id) and final_id != str(aid)}
