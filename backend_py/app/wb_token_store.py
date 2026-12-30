@@ -30,8 +30,11 @@ def _settings_key() -> str:
 
 
 def _b64d(s: str) -> bytes | None:
+    """解 base64 密钥；容忍缺失尾部 '=' 填充（配置文件手写/切字符串时常见）。"""
     try:
-        raw = base64.b64decode(s, validate=True)
+        t = str(s).strip()
+        t += "=" * (-len(t) % 4)
+        raw = base64.b64decode(t)
         return raw if len(raw) in (16, 24, 32) else None
     except Exception:
         return None
@@ -49,23 +52,25 @@ def _key_file_path() -> str:
 
 
 def _key_from_file(create: bool = True) -> bytes | None:
+    """读取密钥文件。
+
+    安全约束：文件已存在但内容不是合法密钥时，**绝不重新生成覆盖**（否则用旧密钥
+    加密的密文会永久不可解）；只在文件不存在且 create=True 时才新建。
+    """
     path = _key_file_path()
-    try:
-        with open(path, "rb") as f:
-            raw = f.read().strip()
-        key = _b64d(raw.decode("ascii", "ignore"))
-        if key:
-            return key
-    except FileNotFoundError:
-        pass
-    except Exception:
-        return None
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as f:
+                raw = f.read().strip()
+        except Exception:
+            return None
+        return _b64d(raw.decode("ascii", "ignore"))
     if not create:
         return None
     try:
         key = os.urandom(32)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(base64.b64encode(key))
         return key
@@ -154,9 +159,8 @@ def put_tokens(
             # 只覆盖非空令牌字段：手动导入 accessToken 时不能把已有 refreshToken 清掉
             sets = ["updated_at_ms=%s"]
             args: list[Any] = [now_ms]
-            if access_token:
-                sets.append("access_token_enc=%s")
-                args.append(_enc(uid, access_token) or "")
+            sets.append("access_token_enc=%s")
+            args.append(_enc(uid, access_token) or "")
             if refresh_token:
                 sets.append("refresh_token_enc=%s")
                 args.append(_enc(uid, refresh_token) or "")
@@ -254,20 +258,24 @@ def load_tokens(account_id: str) -> dict | None:
         return None
     if not row:
         return None
-    try:
-        return {
-            "accessToken": _dec(uid, row.get("access_token_enc") or ""),
-            "refreshToken": _dec(uid, row.get("refresh_token_enc") or ""),
-            "expiresAtMs": int(row.get("expires_at_ms") or 0),
-            "refreshExpiresAtMs": int(row.get("refresh_expires_at_ms") or 0),
-            "refreshedAtMs": int(row.get("refreshed_at_ms") or 0),
-            "domain": str(row.get("domain") or ""),
-            "nickname": str(row.get("nickname") or ""),
-            "refreshRevoked": bool(row.get("refresh_revoked")),
-            "refreshRevokedAt": str(row.get("refresh_revoked_at") or ""),
-        }
-    except Exception:
-        return None
+    # 逐列独立解密：某列密文解不开（例如换过密钥的旧值）不得拖死整条记录
+    def _safe_dec(blob) -> str:
+        try:
+            return _dec(uid, blob or "")
+        except Exception:
+            return ""
+
+    return {
+        "accessToken": _safe_dec(row.get("access_token_enc")),
+        "refreshToken": _safe_dec(row.get("refresh_token_enc")),
+        "expiresAtMs": int(row.get("expires_at_ms") or 0),
+        "refreshExpiresAtMs": int(row.get("refresh_expires_at_ms") or 0),
+        "refreshedAtMs": int(row.get("refreshed_at_ms") or 0),
+        "domain": str(row.get("domain") or ""),
+        "nickname": str(row.get("nickname") or ""),
+        "refreshRevoked": bool(row.get("refresh_revoked")),
+        "refreshRevokedAt": str(row.get("refresh_revoked_at") or ""),
+    }
 
 
 def meta(account_id: str) -> dict | None:
