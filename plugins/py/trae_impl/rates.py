@@ -100,12 +100,15 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                         if rate is not None and mid not in merged:
                             merged[mid] = rate
                         cw = parse_trae_context_window(row.get("context_window_tokens"))
-                        if cw and mid not in contexts:
-                            contexts[mid] = cw
+                        if cw:
+                            # 同一模型在不同 function 下返回的档位不同（solo_work_remote 200000、
+                            # solo_agent_remote/chat_v3 350000/1000000）：逐档取最大值合并。
+                            cur = contexts.setdefault(mid, {})
+                            for k, v in cw.items():
+                                cur[k] = max(int(cur.get(k) or 0), int(v))
                 except Exception as exc:
                     failed = str(exc)[:160]
             if any_ok and (merged or contexts):
                 return {"ok": True, "rates": merged, "contexts": contexts, "error": ""}
             last_error = failed or "Trae 目录未返回费率"
     return {"ok": False, "rates": {}, "contexts": {}, "error": f"Trae 费率读取失败：{last_error}"}
-
