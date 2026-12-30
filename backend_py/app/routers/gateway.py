@@ -259,7 +259,7 @@ async def _relay_responses(request: Request) -> Any:
 
 
 async def _relay_audio_speech(request: Request) -> Any:
-    """OpenAI /v1/audio/speech：经 comfyfleet 调度 TTS（默认夏一可声纹），返回音频字节。"""
+    """OpenAI /v1/audio/speech：经 音频队列服务 调度 TTS（默认夏一可声纹），返回音频字节。"""
     from .. import audio as _audio
     _relay_vkey(request)
     try:

@@ -182,7 +182,7 @@
 调用示例：
 
 ```bash
-curl http://192.0.2.10:3100/v1/chat/completions \
+curl http://localhost:3100/v1/chat/completions \
   -H 'Authorization: Bearer cp_你的虚拟Key' \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto-free","messages":[{"role":"user","content":"你好"}],"stream":true}'
@@ -245,7 +245,7 @@ curl http://192.0.2.10:3100/v1/chat/completions \
 调用示例：
 
 ```bash
-curl http://192.0.2.10:3100/v1/messages \
+curl http://localhost:3100/v1/messages \
   -H 'x-api-key: cp_你的虚拟Key' \
   -H 'anthropic-version: 2023-06-01' \
   -H 'Content-Type: application/json' \
@@ -262,7 +262,7 @@ OpenAI 路径错误体：`{"error":{"message","type","code","details"}}`；Anthr
 | 401 | `invalid_key` | 虚拟 Key 无效或已冻结 |
 | 403 | `gateway_disabled` / `insufficient_scope` / `auto_mode_disabled` | 网关关闭、Key 缺 relay scope、自动模式未启用 |
 | 404 | `model_not_found` / `not_found` | 模型未暴露或不存在 / 路径不支持 |
-| 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（DSH 网关 404 配置类错误） |
+| 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（上游网关 404 配置类错误） |
 | 413 | `body_too_large` | 请求体超过 10MB 限制 |
 | 429 | `rate_limited` / `budget_exceeded` / 上游 429 | 超过速率限制、token 预算耗尽或上游限流 |
 | 429 | `free_quota_exhausted` | 免费模型（creditMultiplier 0）今日额度用尽；文案给出 UTC+8 重置时间（如 `该免费模型今日额度已用尽，将于 14:40 重置，或改用其他模型`） |

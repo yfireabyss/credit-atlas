@@ -6,11 +6,11 @@ info:
     Credit Atlas 统一账号与模型网关控制面 API。
     - 鉴权：`Authorization: Bearer <JWT>`（15 分钟）+ HttpOnly Refresh Cookie `ct_refresh`。
     - 浏览器经由前端容器（18080）同源访问 `/api`、`/v1`；直连后端 3100 亦可。
-    - 容器间使用 Docker Compose 服务名 DNS：`mysql:3306`、`credit-mcp:3100`。
+    - 容器间使用 Docker Compose 服务名 DNS：`mysql:3306`、`credit-atlas:3100`。
 servers:
-  - url: http://192.0.2.10:18080
+  - url: http://localhost:18080
     description: 前端容器（同源反代）
-  - url: http://192.0.2.10:3100
+  - url: http://localhost:3100
     description: 后端容器（直连）
 tags:
   - name: auth

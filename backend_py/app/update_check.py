@@ -21,7 +21,7 @@ _CACHE_TTL_SEC = int(os.getenv("UPDATE_CHECK_TTL_SEC", "600") or 600)
 
 
 def parse_version(text: str) -> tuple[int, ...]:
-    """把 "v2.1.0" / "2.1.0-beta.1" 归一成可比较的数字元组（取前三段数字）。"""
+    """把 "v0.2.1" / "0.2.1-beta.1" 归一成可比较的数字元组（取前三段数字）。"""
     nums = re.findall(r"\d+", str(text or ""))
     if not nums:
         return (0,)

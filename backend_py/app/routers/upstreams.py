@@ -1,4 +1,4 @@
-"""上游配置与本地 DSH 聚合网关路由。"""
+"""上游配置与本地 外部聚合网关路由。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
@@ -94,7 +94,7 @@ async def api_model_gateway_local(request: Request):
     discovered = await _discover_local_gateway_models()
     data = get_platform()
     upstream = next((u for u in (data.get("upstreams") or [])
-                     if u.get("type") == "local-dsh" or (cfg["url"] and u.get("baseUrl") == cfg["url"] + "/v1")), None)
+                     if u.get("type") == "external-gateway" or (cfg["url"] and u.get("baseUrl") == cfg["url"] + "/v1")), None)
     return {"ok": True, "configured": cfg["configured"], "url": cfg["url"],
             "discoverOk": bool(discovered.get("ok")), "error": discovered.get("error") or "",
             "models": discovered.get("models") or [], "upstream": _public_upstream_item(upstream) if upstream else None}
@@ -107,7 +107,7 @@ async def api_model_gateway_local_sync(request: Request):
     if err: return err
     cfg = _local_gateway_config()
     if not cfg["configured"]:
-        return _err("未配置 DSH_MODEL_GATEWAY_URL / DSH_MODEL_GATEWAY_KEY", 400)
+        return _err("未配置 EXTERNAL_GATEWAY_URL / EXTERNAL_GATEWAY_KEY", 400)
     discovered = await _discover_local_gateway_models()
     if not discovered.get("ok"):
         return _err(str(discovered.get("error") or "外部网关模型发现失败")[:200], 400)
@@ -116,15 +116,15 @@ async def api_model_gateway_local_sync(request: Request):
     ups = data.setdefault("upstreams", [])
     import uuid
     at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    upstream = next((u for u in ups if u.get("type") == "local-dsh" or u.get("baseUrl") == cfg["url"] + "/v1"), None)
+    upstream = next((u for u in ups if u.get("type") == "external-gateway" or u.get("baseUrl") == cfg["url"] + "/v1"), None)
     if upstream is None:
-        upstream = {"id": "up_" + uuid.uuid4().hex[:24], "name": "DSH 模型聚合网关", "type": "local-dsh",
-                    "provider": "local-dsh", "baseUrl": cfg["url"] + "/v1", "apiKey": cfg["key"],
+        upstream = {"id": "up_" + uuid.uuid4().hex[:24], "name": "外部模型聚合网关", "type": "external-gateway",
+                    "provider": "external-gateway", "baseUrl": cfg["url"] + "/v1", "apiKey": cfg["key"],
                     "enabled": True, "priority": 50, "weight": 1, "models": models, "status": "healthy",
                     "lastCheckedAt": at, "latencyMs": None, "lastError": "", "createdAt": at, "updatedAt": at}
         ups.append(upstream)
     else:
-        upstream.update({"name": upstream.get("name") or "DSH 模型聚合网关", "type": "local-dsh",
+        upstream.update({"name": upstream.get("name") or "外部模型聚合网关", "type": "external-gateway",
                          "baseUrl": cfg["url"] + "/v1", "apiKey": cfg["key"], "models": models,
                          "enabled": True, "status": "healthy", "lastCheckedAt": at, "lastError": "", "updatedAt": at})
     save_platform(data)

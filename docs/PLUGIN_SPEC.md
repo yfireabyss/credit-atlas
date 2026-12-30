@@ -1,6 +1,6 @@
 # Credit Atlas 插件开发规范（Python v1）
 
-本规范参考 DSH（DeepSeek Harness）的 Cordis 插件/包布局设计，并结合本项目 Python 3.12 + FastAPI 运行时落地：
+本规范描述插件/包布局与生命周期，基于本项目 Python 3.12 + FastAPI 运行时：
 
 - **每个功能都是一个独立插件**（后端 Python 路由 + 可选前端 UI 模块）。
 - **插件通过目录挂载热插拔**：`PLUGIN_DIR=/app/plugins/py`（宿主 `./plugins/py` 只读）与 `USER_PLUGIN_DIR=/app/data/plugins`（宿主 `./data/plugins` 可写），新增或修改 `.py` 后由 `PluginManager.load()` 自动 reload，不重启后端容器、不中断 `/v1/*` 转发链路。前端 UI 模块仍在 `./plugins/ui`。
@@ -102,9 +102,9 @@ export function mount(root, ctx) {
 - 不替换应用根节点、不阻塞主视图、异步请求需在 cleanup 中标记失效（示例见 `plugins/ui/hello-ui.js`）；
 - 模块加载失败只在当前页面显示错误，不影响控制台其他功能。
 
-## 4. 从 DSH 借鉴的架构要点
+## 4. 插件架构要点
 
-| DSH（Cordis）机制 | 本项目落地 |
+| 插件生命周期机制 | 本项目落地 |
 |---|---|
 | bundle/package + manifest 声明 | Python 插件 `plugin = {...}`（id/name/version/apiVersion/capabilities/ui） |
 | `apply(ctx, config)` 生命周期与 registrations-as-effects | `on_load/onLoad/apply` + `register_route`；预留 `ctx.effect/on` |
@@ -133,8 +133,8 @@ export function mount(root, ctx) {
 
 | 项 | 值 |
 |---|---|
-| 同源地址（浏览器，推荐） | `http://192.0.2.10:18080`（前端容器同源反代 `/api`、`/v1` 到后端；页面内直接用相对路径 `api('/api/plugins')`） |
-| 直连后端 | `http://192.0.2.10:3100`（或 `192.0.2.11:3100`） |
+| 同源地址（浏览器，推荐） | `http://localhost:18080`（前端容器同源反代 `/api`、`/v1` 到后端；页面内直接用相对路径 `api('/api/plugins')`） |
+| 直连后端 | `http://localhost:3100`（或 `localhost:3100`） |
 | 路径前缀 | `/api/plugins` 主路径；`/v1/api/plugins` 为等价别名（`/v1/api/*` → `/api/*`），两者返回一致 |
 | 认证 | 先 `POST /api/login` `{"user":"<管理员>","pass":"<密码>"}` 取 `token`（JWT，约 15 分钟有效，另有 HttpOnly `ct_refresh` Cookie 可 `POST /api/auth/refresh` 轮换），之后每个请求带 `Authorization: Bearer <token>` |
 | 请求体 | `Content-Type: application/json` |
@@ -143,7 +143,7 @@ export function mount(root, ctx) {
 curl 示例：
 
 ```bash
-BASE=http://192.0.2.10:18080
+BASE=http://localhost:18080
 TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
   -d '{"user":"admin","pass":"<你的管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
 H="Authorization: Bearer $TOKEN"
@@ -226,7 +226,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 | `rate_refresh.py` | 费率汇总与写回 | 自己写 `models.entries[].bindings[].creditMultiplier` |
 | `account_login.py` | 授权会话框架（10 分钟 TTL）；授权成功后由核心调用 `persist_account` → `_probe_saved_account` → `checkin_after_grant` | 自己触发签到或探测 |
 | `protocols.py` | `/v1/messages`（Anthropic↔OpenAI）、`/v1/responses`、`/v1/messages/count_tokens` 协议转换 | 在插件里做跨协议网关转换 |
-| `audio.py` | `/v1/audio/speech`、`/v1/audio/transcriptions` 经 comfyfleet 的 TTS/ASR | 在网关插件里自建音频队列 |
+| `audio.py` | `/v1/audio/speech`、`/v1/audio/transcriptions` 经 音频队列服务 的 TTS/ASR | 在网关插件里自建音频队列 |
 | `model_sync.py` / `api.py::_model_item` | 模型能力默认值与生成类能力推导（`input_modalities`、`output_modalities`、`capabilities`） | 绕过核心自行改写模型目录 |
 | `api.py::device` 路由 | 设备身份派生/自定义/轮换与 `deviceSalt` | 自己生成或轮换 `device` 字段 |
 
@@ -314,7 +314,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 
 ## 9. 启动校验、失败隔离与错误日志
 
-参考 DSH 的插件启动保护，`PluginManager.load()` 对每个插件按阶段逐项校验，任一阶段失败都不会中断其它插件或系统启动：
+插件启动保护`PluginManager.load()` 对每个插件按阶段逐项校验，任一阶段失败都不会中断其它插件或系统启动：
 
 | 阶段 | 校验内容 |
 |---|---|

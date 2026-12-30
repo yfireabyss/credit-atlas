@@ -88,4 +88,4 @@ for i in $(seq 1 60); do
   sleep 2
 done
 
-die "服务 120 秒内未就绪，请查看：$DC logs --tail=100 credit-pool-service-mcp"
+die "服务 120 秒内未就绪，请查看：$DC logs --tail=100 credit-atlas-mcp"

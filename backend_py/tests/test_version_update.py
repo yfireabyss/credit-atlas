@@ -18,11 +18,11 @@ def test_version_reads_env_and_file(monkeypatch, tmp_path):
 
 
 def test_parse_version_and_is_newer():
-    assert update_check.parse_version("v2.1.0") == (2, 1, 0)
-    assert update_check.parse_version("2.1") == (2, 1)
-    assert update_check.is_newer("2.1.1", "2.1.0") is True
-    assert update_check.is_newer("2.1.0", "2.1.0") is False
-    assert update_check.is_newer("2.0.9", "2.1.0") is False
+    assert update_check.parse_version("v0.2.1") == (0, 2, 1)
+    assert update_check.parse_version("0.2") == (0, 2)
+    assert update_check.is_newer("0.2.2", "0.2.1") is True
+    assert update_check.is_newer("0.2.1", "0.2.1") is False
+    assert update_check.is_newer("0.1.9", "0.2.1") is False
 
 
 def test_check_without_network_falls_back(monkeypatch):
@@ -34,14 +34,14 @@ def test_check_without_network_falls_back(monkeypatch):
 
 
 def test_check_reports_update(monkeypatch):
-    monkeypatch.setenv("APP_VERSION", "1.0.0")
+    monkeypatch.setenv("APP_VERSION", "0.2.1")
     monkeypatch.setattr(update_check, "fetch_latest", lambda timeout=6.0: {
-        "ok": True, "repo": "o/r", "tag": "v2.0.0", "version": "2.0.0", "name": "2.0.0",
+        "ok": True, "repo": "o/r", "tag": "v0.2.2", "version": "0.2.2", "name": "0.2.2",
         "url": "https://example/r", "notes": "更新说明", "publishedAt": "", "prerelease": False, "assets": []})
     update_check._CACHE.clear()
     res = update_check.check(force=True)
     assert res["ok"] is True and res["updateAvailable"] is True
-    assert res["latest"]["version"] == "2.0.0" and res["latest"]["notes"] == "更新说明"
+    assert res["latest"]["version"] == "0.2.2" and res["latest"]["notes"] == "更新说明"
 
 
 def test_changelog_excerpt_reads_headings():

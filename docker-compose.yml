@@ -1,16 +1,16 @@
-name: credit-pool-service
+name: credit-atlas
 
 services:
-  credit-pool-service-mcp:
+  credit-atlas-mcp:
     build:
       context: .
       dockerfile: backend_py/Dockerfile
       args:
-        APP_VERSION: ${APP_VERSION:-2.1.0}
+        APP_VERSION: ${APP_VERSION:-0.2.1}
         APP_COMMIT: ${APP_COMMIT:-}
         APP_BUILD_TIME: ${APP_BUILD_TIME:-}
-    image: credit-pool-service-mcp:2.0-py
-    container_name: credit-pool-service-mcp
+    image: credit-atlas-mcp:0.2.1
+    container_name: credit-atlas-mcp
     restart: unless-stopped
     # 提高文件描述符上限（默认 1024 → 4096），支持更多并发 TCP 连接与 SSE 流
     ulimits:
@@ -38,8 +38,7 @@ services:
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-}
-      # 不再依赖本机 DSH —— 所有数据直连平台官方接口
-      MYSQL_HOST: credit-pool-service-mysql
+      MYSQL_HOST: credit-atlas-mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
@@ -55,13 +54,13 @@ services:
       WB_TOKEN_STORE: ${WB_TOKEN_STORE:-0}
       WB_TOKEN_KEY: ${WB_TOKEN_KEY:-}
       WB_INTERNAL_TOKEN: ${WB_INTERNAL_TOKEN:-}
-      # 各主机 token 小时数据目录（由 T430 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
+      # 各主机 token 小时数据目录（由 部署主机 侧 fetch_hosts.sh 每小时 SSH 抓取写入）
       TOKEN_DIR: /app/data/tokens
-      # 音频上游（TTS/ASR）：comfyfleet serv 队列。无此地址时 /v1/audio/* 返回 503 audio_not_configured
-      COMFYFLEET_URL: ${COMFYFLEET_URL:-}
-      # 可选：如仍想用 DSH 聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
-      # DSH_MODEL_GATEWAY_URL: ${DSH_MODEL_GATEWAY_URL:-http://host.docker.internal:18326}
-      # DSH_MODEL_GATEWAY_KEY_FILE: ${DSH_MODEL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
+      # 音频上游（TTS/ASR）：可选外部音频队列；无此地址时 /v1/audio/* 返回 503 audio_not_configured
+      AUDIO_QUEUE_URL: ${AUDIO_QUEUE_URL:-}
+      # 可选：如仍想用 外部聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
+      # EXTERNAL_GATEWAY_URL: ${EXTERNAL_GATEWAY_URL:-}
+      # EXTERNAL_GATEWAY_KEY_FILE: ${EXTERNAL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
       USERS_FILE: /app/data/users.json
       KEYS_FILE: /app/data/apikeys.json
       AUDIT_FILE: /app/data/audit.log
@@ -69,29 +68,25 @@ services:
       PUID: ${PUID:-0}
       PGID: ${PGID:-0}
     depends_on:
-      - credit-pool-service-mysql
-    # 接入 credit-mcp_default 网络才能访问宿主 18327 的 comfyfleet 音频队列（host.docker.internal）
-    networks:
-      - default
-      - credit-mcp_default
+      - credit-atlas-mysql
+    # 可选：接入外部音频队列网络（通过 AUDIO_NETWORK 指定），默认只用 compose 内部网络
     volumes:
       - ./data:/app/data
       - ./release-src:/app/release-src:ro
       - ./plugins:/app/plugins:ro
       - ./data/plugins:/app/data/plugins:rw
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
-      # 不挂载整个 .dsh，避免容器写到 DSH 的其它配置
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
-  credit-pool-service-frontend:
+  credit-atlas-frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-    image: credit-pool-service-frontend:2.0-py
-    container_name: credit-pool-service-frontend
+    image: credit-atlas-frontend:0.2.1
+    container_name: credit-atlas-frontend
     restart: unless-stopped
     environment:
       PORT: "8080"
-      API_TARGET: http://credit-pool-service-mcp:3100
+      API_TARGET: http://credit-atlas-mcp:3100
       # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
     ports:
       - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-18080}:8080"
@@ -101,10 +96,10 @@ services:
       # 不重建镜像、不重启容器。挂目录而非单文件，避免宿主替换 inode 后容器读到旧文件。
       - ./frontend:/app:ro
     depends_on:
-      - credit-pool-service-mcp
-  credit-pool-service-mysql:
+      - credit-atlas-mcp
+  credit-atlas-mysql:
     image: mysql:8.4.4
-    container_name: credit-pool-service-mysql
+    container_name: credit-atlas-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}
@@ -115,7 +110,3 @@ services:
     volumes:
       - ${MYSQL_DATA_DIR:-./mysql-data}:/var/lib/mysql
 
-networks:
-  credit-mcp_default:
-    external: true
-    name: ${AUDIO_NETWORK:-credit-mcp_default}

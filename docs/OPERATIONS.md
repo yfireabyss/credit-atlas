@@ -2,16 +2,16 @@
 
 ## 进程与端口
 
-- 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-pool-service-mcp:2.0-py`）。
+- 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-atlas-mcp:0.2.1`）。
 - 默认端口：`3100`（环境变量 `PORT`）。
 - 健康检查：`GET /health` 返回 `{ok:true, lastPoll, errors, platform}`；Dockerfile 内置 `HEALTHCHECK` 每 30 秒访问一次。
-- 生产 Compose 只绑定 `192.0.2.10:3100` 与 `192.0.2.11:3100`，不监听 `0.0.0.0`。
+- 生产 Compose 只绑定 `localhost:3100` 与 `localhost:3100`，不监听 `0.0.0.0`。
 
 ## 目录与数据
 
 | 路径（容器内） | 宿主路径 | 内容 |
 |---|---|---|
-| `/app/data` | `~/credit-mcp/data/` | `usage.sqlite`、`platform.json`、`platform.sqlite`、`secret.key`、`users.json`、`apikeys.json`、`audit.log`、`sessions.json`、`efficiency.json`、`tokens/`、`session-map.json` |
+| `/app/data` | `~/credit-atlas/data/` | `usage.sqlite`、`platform.json`、`platform.sqlite`、`secret.key`、`users.json`、`apikeys.json`、`audit.log`、`sessions.json`、`efficiency.json`、`tokens/`、`session-map.json` |
 | `/app/data/credentials` | `./data/credentials` | Trae 池 `.trae-auth.cn.json`、WorkBuddy vault `workbuddy-vault/cn/*.json`（必须以目录方式挂载） |
 
 数据库表：`usage`（逐次消耗）、`balances`（每轮余额快照）、`expire_lots`（到期明细）、`granted_lots`（发放明细）、`poll_log`（轮询历史）、`requests`（网关请求，`platform.sqlite`）。
@@ -29,12 +29,12 @@
 ## 常用操作
 
 ```bash
-cd ~/credit-mcp
+cd ~/credit-atlas
 docker compose ps
 docker compose logs -f --tail=200
 docker compose restart
 docker compose up -d --build
-curl -s http://192.0.2.10:3100/health
+curl -s http://localhost:3100/health
 ```
 
 - 立即采集：控制台「用量分析」或「系统设置」的「立即采集」，或 `POST /api/poll/now`（写权限）。
@@ -51,7 +51,7 @@ curl -s http://192.0.2.10:3100/health
 
 ## 备份与恢复
 
-- 备份 `~/credit-mcp/data/` 整目录（重点是 `usage.sqlite`、`platform.json`、`secret.key`）与凭据目录 `./data/credentials`。
+- 备份 `~/credit-atlas/data/` 整目录（重点是 `usage.sqlite`、`platform.json`、`secret.key`）与凭据目录 `./data/credentials`。
 - `secret.key` 丢失会导致已加密的上游 API Key 无法解密，需重新填写上游 Key。
 - 恢复时保持目录属主为运行用户的 uid，再 `docker compose restart`。
 
@@ -76,5 +76,5 @@ curl -s http://192.0.2.10:3100/health
 
 ## 部署注意事项（scp 与镜像构建）
 
-- 用 `scp` 把源码传到 t430 时，文件属主变成 `root` 且权限是 `600`；容器镜像构建读不到 `600` 的 root 文件，镜像里会出现**0 字节**文件，容器启动时报 `ImportError/AttributeError`（例如 `module app.accounts has no attribute ...`）。
-- 因此 `scp` 之后必须 `chmod 644` 所有新/改的 `backend_py/app/*.py`、`plugins/py/**/*.py`；构建前可 `find backend_py/app -name '*.py' -size 0` 自查，必要时 `docker compose build --no-cache credit-pool-service-mcp`。
+- 用 `scp` 把源码传到 部署主机 时，文件属主变成 `root` 且权限是 `600`；容器镜像构建读不到 `600` 的 root 文件，镜像里会出现**0 字节**文件，容器启动时报 `ImportError/AttributeError`（例如 `module app.accounts has no attribute ...`）。
+- 因此 `scp` 之后必须 `chmod 644` 所有新/改的 `backend_py/app/*.py`、`plugins/py/**/*.py`；构建前可 `find backend_py/app -name '*.py' -size 0` 自查，必要时 `docker compose build --no-cache credit-atlas-mcp`。

@@ -1,10 +1,10 @@
-"""音频能力（核心）：TTS / ASR 经 t430 的 comfyfleet serv 队列，调度 4060 ComfyUI 工作流。
+"""音频能力（核心）：TTS / ASR 经 部署主机 的 音频队列服务 serv 队列，调度 4060 ComfyUI 工作流。
 
-鉴权：comfyfleet 的 X-CF-Token；POST /api/queue-tasks 另需用 mcp 签名密钥对请求体做 HMAC-SHA256。
+鉴权：音频队列服务 的 X-CF-Token；POST /api/queue-tasks 另需用 mcp 签名密钥对请求体做 HMAC-SHA256。
 配置（环境变量）：
-  COMFYFLEET_URL          必须在部署环境里配置（不配则 503 audio_not_configured）
-  COMFYFLEET_TOKEN_FILE   默认 /app/data/comfyfleet-token
-  COMFYFLEET_SIGN_KEY_FILE 默认 /app/data/comfyfleet-sign-key
+  AUDIO_QUEUE_URL          必须在部署环境里配置（不配则 503 audio_not_configured）
+  AUDIO_QUEUE_TOKEN_FILE   默认 /app/data/audio-queue-token
+  AUDIO_QUEUE_SIGN_KEY_FILE 默认 /app/data/audio-queue-sign-key
 """
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ import time
 import httpx
 
 DEFAULT_BASE_URL = ""
-DEFAULT_TOKEN_FILE = "/app/data/comfyfleet-token"
-DEFAULT_SIGN_FILE = "/app/data/comfyfleet-sign-key"
+DEFAULT_TOKEN_FILE = "/app/data/audio-queue-token"
+DEFAULT_SIGN_FILE = "/app/data/audio-queue-sign-key"
 
 XIYAKE_PRESET = {"voice": "xiayike", "referenceAudio": "xiayake_B.wav", "seed": 121,
                  "lang": "ZH", "durationFactor": 1.0}
@@ -42,9 +42,9 @@ def _read_trim(path: str) -> str:
 
 def _cfg() -> dict:
     return {
-        "base_url": str(os.getenv("COMFYFLEET_URL") or DEFAULT_BASE_URL).rstrip("/"),
-        "token": _read_trim(os.getenv("COMFYFLEET_TOKEN_FILE") or DEFAULT_TOKEN_FILE),
-        "sign_key": _read_trim(os.getenv("COMFYFLEET_SIGN_KEY_FILE") or DEFAULT_SIGN_FILE),
+        "base_url": str(os.getenv("AUDIO_QUEUE_URL") or DEFAULT_BASE_URL).rstrip("/"),
+        "token": _read_trim(os.getenv("AUDIO_QUEUE_TOKEN_FILE") or DEFAULT_TOKEN_FILE),
+        "sign_key": _read_trim(os.getenv("AUDIO_QUEUE_SIGN_KEY_FILE") or DEFAULT_SIGN_FILE),
     }
 
 
@@ -57,12 +57,12 @@ async def _cf(pathname: str, *, method: str = "GET", body=None, sign: bool = Fal
               timeout_ms: int = 30000) -> dict:
     c = _cfg()
     if not c["base_url"] or not c["token"]:
-        raise AudioError(503, "comfyfleet 音频上游未配置", "audio_not_configured")
+        raise AudioError(503, "音频队列服务 音频上游未配置", "audio_not_configured")
     headers = {"x-cf-token": c["token"]}
     payload = body
     if sign:
         if not c["sign_key"]:
-            raise AudioError(503, "comfyfleet 签名密钥未配置", "audio_not_configured")
+            raise AudioError(503, "音频队列服务 签名密钥未配置", "audio_not_configured")
         raw = body if isinstance(body, (bytes, bytearray)) else (
             body if isinstance(body, str) else json.dumps(body or {}, ensure_ascii=False))
         if isinstance(raw, str):
@@ -77,7 +77,7 @@ async def _cf(pathname: str, *, method: str = "GET", body=None, sign: bool = Fal
         async with httpx.AsyncClient(timeout=timeout_ms / 1000.0) as client:
             res = await client.request(method, c["base_url"] + pathname, headers=headers, content=payload)
     except Exception as exc:
-        raise AudioError(502, f"comfyfleet 请求失败：{str(exc)[:160]}", "audio_upstream_error")
+        raise AudioError(502, f"音频队列服务 请求失败：{str(exc)[:160]}", "audio_upstream_error")
     text = res.text
     try:
         js = res.json()
@@ -86,7 +86,7 @@ async def _cf(pathname: str, *, method: str = "GET", body=None, sign: bool = Fal
     if res.status_code >= 400:
         msg = (js or {}).get("error") if isinstance(js, dict) else None
         raise AudioError(400 if res.status_code == 400 else 502,
-                         f"comfyfleet 错误：{str(msg or f'HTTP {res.status_code}')[:300]}", "audio_upstream_error")
+                         f"音频队列服务 错误：{str(msg or f'HTTP {res.status_code}')[:300]}", "audio_upstream_error")
     return {"status": res.status_code, "text": text, "json": js}
 
 
@@ -161,7 +161,7 @@ async def synthesize_speech(text: str, voice: str | None = None, speed: float | 
 
 
 async def transcribe_audio(audio: bytes, filename: str = "audio.wav", language: str = "zh") -> dict:
-    """语音转文本：上传音频到 comfyfleet 素材库 → LoadAudio + SpeechSenseVoiceASR。"""
+    """语音转文本：上传音频到 音频队列服务 素材库 → LoadAudio + SpeechSenseVoiceASR。"""
     if not audio:
         raise AudioError(400, "缺少音频数据", "invalid_request")
     safe = "".join(ch for ch in str(filename or "audio.wav") if ch.isalnum() or ch in "._-") or "audio.wav"

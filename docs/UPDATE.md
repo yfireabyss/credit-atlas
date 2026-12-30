@@ -5,7 +5,7 @@
 
 ## 版本号
 
-- 唯一来源：仓库根 `VERSION`（当前 `2.1.0`）。
+- 唯一来源：仓库根 `VERSION`（当前 `0.2.1`）。
 - 构建时注入 `APP_VERSION` / `APP_COMMIT` / `APP_BUILD_TIME`（见 `backend_py/Dockerfile` 与 `docker-compose.yml`）。
 - `GET /health` 返回 `version` / `commit` / `buildTime` / `manifestFiles`；`GET /api/system/version` 返回同一组信息。
 - 改代码后必须运行 `python3 scripts/gen_manifest.py` 重新生成 `deploy/manifest.json`，否则指纹校验会失败（这是刻意设计：防止「源码改了但清单是旧的」）。
@@ -38,7 +38,7 @@ git clone <repo> credit-atlas && cd credit-atlas
 ```bash
 ./scripts/update.sh --check          # 只检查是否有新版本
 ./scripts/update.sh                  # 更新到 GitHub 最新 Release
-./scripts/update.sh --version 2.1.1  # 更新到指定版本
+./scripts/update.sh --version 0.2.2  # 更新到指定版本
 ./scripts/update.sh --source ./dist  # 用本地发布包（离线）
 ```
 
@@ -66,13 +66,13 @@ GitHub 匿名接口有速率限制，可设 `UPDATE_GITHUB_TOKEN` 提高额度�
 
 ## 发布新版本（维护者）
 
-1. 更新 `VERSION`（如 `2.1.1`）与 `CHANGELOG.md` 顶部条目；
+1. 更新 `VERSION`（如 `0.2.2`）与 `CHANGELOG.md` 顶部条目；
 2. `python3 scripts/gen_manifest.py`；
 3. `bash scripts/guard.sh`；
 4. 提交推送后打 tag：
 
 ```bash
-git tag v2.1.1 && git push origin v2.1.1
+git tag v0.2.2 && git push origin v0.2.2
 ```
 
 `.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →

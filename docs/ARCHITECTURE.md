@@ -1,6 +1,6 @@
 # Credit Atlas 平台架构
 
-> 本文描述当前部署架构（2.0-py 起：后端 Python 3.12 + FastAPI + PyMySQL；供应商全部插件化：WorkBuddy / Trae / MiniMax / DeepSeek web；无外部凭据同步）。
+> 本文描述当前部署架构（0.2.1 起：后端 Python 3.12 + FastAPI + PyMySQL；供应商全部插件化：WorkBuddy / Trae / MiniMax / DeepSeek web；无外部凭据同步）。
 
 ## 边界
 
@@ -29,15 +29,15 @@ OpenAI 客户端 ───┴─ relay 虚拟 Key（platform.json.virtualKeys，
 
 | 容器 | 技术栈 | 端口 | 职责 |
 |---|---|---|---|
-| `credit-pool-service-mcp` | Python 3.12 + FastAPI + PyMySQL | 3100 | 管理 API、插件、网关、MCP；`uvicorn app.main:app` |
-| `credit-pool-service-frontend` | Python 静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `frontend/console.html`，反代 `/api`、`/v1`、`/mcp` |
-| `credit-pool-service-mysql` | MySQL 8.4 | 内部 `3306` | `credit_mcp` 业务库 |
+| `credit-atlas-mcp` | Python 3.12 + FastAPI + PyMySQL | 3100 | 管理 API、插件、网关、MCP；`uvicorn app.main:app` |
+| `credit-atlas-frontend` | Python 静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `frontend/console.html`，反代 `/api`、`/v1`、`/mcp` |
+| `credit-atlas-mysql` | MySQL 8.4 | 内部 `3306` | `credit_mcp` 业务库 |
 
 - 入口文件：`backend_py/app/main.py`；API 装配：`backend_py/app/api.py`；
   认证与安全：`backend_py/app/security.py`；插件管理：`backend_py/app/plugin_manager.py`；
   数据兼容：`backend_py/app/platform_state.py`；网关：`backend_py/app/gateway.py`；统计：`backend_py/app/store.py`。
 - 根路径 `/api` 与 `/v1` 双前缀等价；前端反代保留同源相对路径。
-- 容器间按 Compose 服务名 DNS 寻址：`MYSQL_HOST=mysql`、`API_TARGET=http://credit-pool-service-mcp:3100`。
+- 容器间按 Compose 服务名 DNS 寻址：`MYSQL_HOST=mysql`、`API_TARGET=http://credit-atlas-mcp:3100`。
 
 ## 账号与凭据（单写入者）
 
@@ -66,11 +66,11 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 控制台
 
-`frontend/console.html` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-pool-service-frontend`（18080，Python 标准库静态服务 `frontend/server.py`）提供并反代 `/api`、`/v1` 到 `credit-pool-service-mcp:3100`；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。后端全部为 Python（`backend_py/app`），不再使用 Node.js。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
+`frontend/console.html` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-atlas-frontend`（18080，Python 标准库静态服务 `frontend/server.py`）提供并反代 `/api`、`/v1` 到 `credit-atlas-mcp:3100`；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。后端全部为 Python（`backend_py/app`），不再使用 Node.js。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
 
 **前端页面固化挂载**：compose 把宿主 `./frontend` 整个目录只读挂载到容器 `/app`（`./frontend:/app:ro`）。`server.py` 每次请求都 `read_bytes()` 读 `console.html`，所以改宿主 `frontend/console.html` 即刻生效 —— 不重建镜像、不重启容器。挂目录而非单文件（避免 inode 替换后容器仍读旧文件）；`server.py` 与 `console.html` 都来自宿主。MySQL 数据（`mysql-data`）与后端 `data/` 同样为宿主持久化卷，部署不丢数据。
 
-旧版积分看板已移除；Node.js 后端源码已从仓库移除。
+
 
 ## 历史兼容
 
@@ -79,7 +79,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 部署
 
-仅绑定 t430 的 `192.0.2.10` 与 `192.0.2.11`，不设置公网端口和公网反代。
+仅绑定 部署主机 的 `localhost` 与 `localhost`，不设置公网端口和公网反代。
 以后需要公网时，再单独增加 TLS 反代与访问控制，不把管理端口直接暴露到 `0.0.0.0`。
 
 ## 模块边界与数据归属（强制规范）
@@ -104,7 +104,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | `model_catalog.py` | 模型目录投影 `_model_item`/`_platform_models`、模态与 reasoning 推导 | — |
 | `provider_state.py` | `providers.json` 供应商状态与 `_provider_list` | — |
 | `rotation_state.py` | 账号-模型冻结 `_freeze_map` 与轮换设置 `_rotation_settings` | — |
-| `local_gateway.py` | 本地 DSH 聚合网关配置与模型发现 | — |
+| `local_gateway.py` | 本地 外部聚合网关配置与模型发现 | — |
 | `refresh_scheduler.py` | 自动续期调度 `refresh_due_accounts`/`_refresh_window_ms`/`_REFRESH_DUE_LOCK` | — |
 | `plugin_runtime.py` | 插件运行时：`PLUGIN_MANAGER`/`PLUGIN_RESULT`/`HOT_RELOAD_STATE`/`APP`、`reload_plugins`/`register_plugin_routes`/`dispatch_plugin_route` | api.py 只调用 |
 | `collectors.py` | 采集调度与写库（先 balances 后 usage） | — |

@@ -65,7 +65,7 @@ jobs:
           import re, sys
           ver = sys.argv[1]
           text = open("CHANGELOG.md", encoding="utf-8").read()
-          # 小节标题形如 "## [2.1.0] - 2026-12-30" 或 "## 2.1.0"
+          # 小节标题形如 "## [0.2.1] - 2026-12-30" 或 "## 0.2.1"
           m = re.search(r"^##\s+\[?v?" + re.escape(ver) + r"\]?.*$", text, re.M)
           if not m:
               print(f"# v{ver}\n")

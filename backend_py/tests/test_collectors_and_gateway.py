@@ -42,8 +42,8 @@ def test_run_poll_once_writes_usage_and_balances(monkeypatch):
 
 
 def test_local_gateway_config_and_discovery(monkeypatch):
-    monkeypatch.setenv("DSH_MODEL_GATEWAY_URL", "https://gw.example.test/")
-    monkeypatch.setenv("DSH_MODEL_GATEWAY_KEY", "secret-key")
+    monkeypatch.setenv("EXTERNAL_GATEWAY_URL", "https://gw.example.test/")
+    monkeypatch.setenv("EXTERNAL_GATEWAY_KEY", "secret-key")
     cfg = api._local_gateway_config()
     assert cfg == {"url": "https://gw.example.test", "key": "secret-key", "configured": True}
 

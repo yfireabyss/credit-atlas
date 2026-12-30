@@ -1,4 +1,4 @@
-"""插件管理器：参考 DSH Cordis 的 manifest 驱动、目录热加载与配置校验。
+"""插件管理器：参考插件化 manifest 驱动、目录热加载与配置校验。
 
 - 只读内置目录：settings.plugin_dir（宿主 ./plugins）
 - 运行期安装目录：settings.user_plugin_dir（宿主 ./data/plugins）

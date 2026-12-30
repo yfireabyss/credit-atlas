@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """独立前端容器：提供静态控制台页面，并流式反向代理业务 API 到后端容器。
 
-容器间通过 Docker Compose 服务名（credit-pool-service-mcp:3100）寻址，不写死任何 IP。
+容器间通过 Docker Compose 服务名（credit-atlas-mcp:3100）寻址，不写死任何 IP。
 仅依赖 Python 标准库，不依赖 Node 运行时。
 """
 
@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from pathlib import Path
 
 PORT = int(os.environ.get("PORT", "8080"))
-API_TARGET = (os.environ.get("API_TARGET") or "http://credit-pool-service-mcp:3100").rstrip("/")
+API_TARGET = (os.environ.get("API_TARGET") or "http://credit-atlas-mcp:3100").rstrip("/")
 PAGE_FILE = Path(__file__).resolve().with_name("console.html")
 
 PROXY_PREFIXES = (
@@ -59,7 +59,7 @@ def read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
 
 class FrontendHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "credit-pool-service-frontend-py/1.0"
+    server_version = "credit-atlas-frontend-py/1.0"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[frontend] " + (fmt % args) + "\n")
@@ -174,7 +174,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
 def main():
     server = ThreadingHTTPServer(("0.0.0.0", PORT), FrontendHandler)
     server.daemon_threads = True
-    print(f"credit-pool-service-frontend listening on :{PORT}, proxy -> {API_TARGET}", flush=True)
+    print(f"credit-atlas-frontend listening on :{PORT}, proxy -> {API_TARGET}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

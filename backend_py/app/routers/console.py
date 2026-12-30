@@ -11,6 +11,7 @@ from .. import provider_hub
 from .. import plugin_runtime
 from .. import rate_refresh as _rate_refresh
 from ..accounts import _decorate_accounts
+from .. import version as _version
 
 router = APIRouter()
 
@@ -52,7 +53,7 @@ async def api_poll_now(request: Request):
 async def api_security_status(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"ok": True, "jwt": "HS256", "rbac": "enabled", "db": "mysql", "version": "2.0-py"}
+    return {"ok": True, "jwt": "HS256", "rbac": "enabled", "db": "mysql", "version": _version.version()}
 
 
 @router.get("/api/security/i18n")

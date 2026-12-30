@@ -411,7 +411,7 @@ function fullDt(v){if(!v)return '—';var d=asDate(v);if(isNaN(d.getTime()))retu
 // 供应商展示元数据由服务端 /api/platform/providers 提供（插件注册表驱动），控制台零硬编码。
 var PROVIDERS=[],ALLPROVIDERS=[];
 async function loadProviders(){try{var r=await api('/api/platform/providers');ALLPROVIDERS=(r&&r.providers)||[];PROVIDERS=ALLPROVIDERS.filter(function(p){return p.enabled!==false})}catch(e){PROVIDERS=[];ALLPROVIDERS=[]}}
-var EXTRA_PLATFORM_NAMES={qoder:'Qoder',codearts:'CodeArts',budou:'豆包',doubao:'豆包',lingxi:'WPS 灵犀',xiaohuanxiong:'小浣熊',teleagent:'天翼 AI',officeace:'OfficeAce',dumate:'DuMate',astudio:'AStudio',openai:'OpenAI',anthropic:'Anthropic',ofm:'OFM',omniroute:'OmniRoute','local-dsh':'DSH 聚合网关'};
+var EXTRA_PLATFORM_NAMES={qoder:'Qoder',codearts:'CodeArts',budou:'豆包',doubao:'豆包',lingxi:'WPS 灵犀',xiaohuanxiong:'小浣熊',teleagent:'天翼 AI',officeace:'OfficeAce',dumate:'DuMate',astudio:'AStudio',openai:'OpenAI',anthropic:'Anthropic',ofm:'OFM',omniroute:'OmniRoute','external-gateway':'外部聚合网关'};
 var EXTRA_PCOLOR={openai:'#9b8cff',anthropic:'#f2996a',ofm:'#5fd0e0',omniroute:'#e58bd8',qoder:'#b79cff',codearts:'#62c7ff',doubao:'#ff9a8a',lingxi:'#8fe388',xiaohuanxiong:'#ffd166',teleagent:'#79d7ff',officeace:'#c6a8ff',dumate:'#ffb38a',astudio:'#8fd3ff'};
 function providerOf(v){var k=String(v||'').toLowerCase();return PROVIDERS.find(function(p){return String(p.id).toLowerCase()===k||String(p.name||'').toLowerCase()===k})||null}
 function platform(v){var p=providerOf(v);return p?p.name:(EXTRA_PLATFORM_NAMES[String(v||'').toLowerCase()]||v||'unknown')}
@@ -991,7 +991,7 @@ function renderHelp(){
     +'<li><b>客户端改 Base URL</b>：直接填 <code>'+esc(base)+'</code> 即可（也可带 <code>/v1</code>），模型名用「模型与路由」里上游声明的模型 ID，密钥用刚创建的 <code>cp_...</code> 虚拟 Key。</li>'
     +'</ol></section>';
 
-  html+='<section class="card help-sec" id="help-client"><h3>2. 接入自己的使用端（OpenAI / Anthropic 双格式）</h3><p>固定供应商名称：<b>Credit Atlas</b>（模型列表 owned_by 也统一为 Credit Atlas）。支持 OpenAI 兼容接口与 Anthropic Messages 格式，客户端（DSH、ChatBox、Cherry Studio、Claude Code、脚本等）任选其一：</p>'
+  html+='<section class="card help-sec" id="help-client"><h3>2. 接入自己的使用端（OpenAI / Anthropic 双格式）</h3><p>固定供应商名称：<b>Credit Atlas</b>（模型列表 owned_by 也统一为 Credit Atlas）。支持 OpenAI 兼容接口与 Anthropic Messages 格式，客户端（ChatBox、Cherry Studio、Claude Code、脚本等）任选其一：</p>'
     +'<div class="help-code"><b>Base URL（OpenAI）</b><code>'+esc(base)+'</code><span class="copy-inline"><button type="button" class="btn small-btn subtle" data-action="copy-text" data-copy="'+esc(base)+'">一键复制</button></span><b>Base URL（Anthropic）</b><code>'+esc(base)+'</code><span class="copy-inline"><button type="button" class="btn small-btn subtle" data-action="copy-text" data-copy="'+esc(base)+'">一键复制</button></span><b>供应商名称</b><code>Credit Atlas</code><span class="copy-inline"><button type="button" class="btn small-btn subtle" data-action="copy-text" data-copy="Credit Atlas">一键复制</button></span><b>API Key</b><code>cp_你的虚拟Key</code><b>模型</b><code>GET /v1/models 可一键拉取；例如 auto-free</code></div>'
     +'<p class="small muted">Base URL 直接填 '+esc(base)+'；接口可用 <code>/chat/completions</code> 或 <code>/v1/chat/completions</code>、<code>/messages</code> 或 <code>/v1/messages</code>。Anthropic 客户端：Base URL 填 '+esc(base)+'，接口路径为 <code>/messages</code>（兼容 <code>/v1/messages</code>）（支持 <code>x-api-key</code> 或 <code>Authorization: Bearer cp_...</code>）；OpenAI 客户端填 '+esc(base)+'，接口为 <code>/chat/completions</code>、<code>/responses</code>（同路径也支持 <code>/v1/*</code> 前缀）。</p>'
     +'<div class="help-code"><b>Base URL</b><code>'+esc(base)+'</code><b>API Key</b><code>cp_你的虚拟Key</code><b>模型</b><code>在上游模型中声明的模型 ID，例如 workbuddy/deepseek-v4.1-flash</code></div>'
@@ -1000,13 +1000,13 @@ function renderHelp(){
     +'<ul><li>未配置健康上游时返回 503；Key 缺失或已冻结返回 401。</li><li>流式开关由客户端决定，服务端按 SSE 逐块转发。</li><li>如客户端只接受 <code>base_url + /chat/completions</code> 拼接，就填 <code>'+esc(base)+'/v1</code>。</li></ul></section>';
 
   html+='<section class="card help-sec" id="help-model"><h3>3. 模型从哪里来：平台原生接入，不依赖外部网关</h3>'
-    +'<p>本服务是一个<b>对外提供模型的中转平台</b>：使用端（任意 OpenAI 兼容客户端）<b>主动连</b>本服务的 <code>/v1/*</code>，本服务用平台账号池里的凭据直接向各平台官方接口发起请求，并负责账号轮换。这里没有“本机”概念，也不需要把 DSH 塞进容器。</p>'
+    +'<p>本服务是一个<b>对外提供模型的中转平台</b>：使用端（任意 OpenAI 兼容客户端）<b>主动连</b>本服务的 <code>/v1/*</code>，本服务用平台账号池里的凭据直接向各平台官方接口发起请求，并负责账号轮换。这里没有“本机”概念，客户端直接连接网关即可。</p>'
     +'<ul>'
     +'<li><b>WorkBuddy</b>：已实现<strong>直连轮换</strong>——用每个账号自己的 vault 凭据直连 WorkBuddy 官方接口，按「账号轮换逻辑」逐号尝试，失败自动换号。默认只对 0 倍率免费模型（<code>hy4flash-free</code>、<code>hy4.1-flash</code>）生效；可在「系统设置 → 网关与路由」切到「全部模型」。</li>'
     +'<li><b>Trae</b>：已接入平台模型目录并纳入自动模式与账号轮换；具体到聊天转发的直连适配仍在补齐中（当前部分 Trae 模型需要外部聚合网关才可实际调用）。</li>'
     +'<li><b>平台模型目录</b>：WorkBuddy 25 + Trae 38 条绑定，同名跨平台合并后共 50 条，逐条可配「对外暴露」与「轮换策略」。客户端只写合并后的模型名，例如 <code>glm-5.3</code>、<code>deepseek-v4.1-flash</code>，或直接写 <code>auto-free</code> / <code>auto-speed</code> / <code>auto-performance</code>。</li>'
     +'</ul>'
-    +'<p><b>外部聚合网关是可选上游，不是必需。</b>如果确实已有一个外部 OpenAI 兼容网关（例如部署在别处的聚合服务），可在服务端环境变量里填 <code>DSH_MODEL_GATEWAY_URL</code> 与 <code>DSH_MODEL_GATEWAY_KEY</code>（或 <code>DSH_MODEL_GATEWAY_KEY_FILE</code>），然后在「模型与路由 → 外部聚合网关（可选）」点「拉取外部网关模型」把它登记为普通上游；也可以直接「新增上游」填任何 OpenAI 兼容地址与 Key。两者都只是上游选项之一。</p>'
+    +'<p><b>外部聚合网关是可选上游，不是必需。</b>如果确实已有一个外部 OpenAI 兼容网关（例如部署在别处的聚合服务），可在服务端环境变量里填 <code>EXTERNAL_GATEWAY_URL</code> 与 <code>EXTERNAL_GATEWAY_KEY</code>（或 <code>EXTERNAL_GATEWAY_KEY_FILE</code>），然后在「模型与路由 → 外部聚合网关（可选）」点「拉取外部网关模型」把它登记为普通上游；也可以直接「新增上游」填任何 OpenAI 兼容地址与 Key。两者都只是上游选项之一。</p>'
     +'<p><b>关于账号接入与模型接入的关系</b>：平台账号凭据（WorkBuddy vault、Trae 登录态）在账号池里；WorkBuddy 的模型转发直接使用这些账号凭据，不需要额外登记上游；Trae 与其它平台可由目录/上游补齐。</p></section>';
 
   html+='<section class="card help-sec" id="help-rotation"><h3>4. 账号轮换逻辑设置</h3>'
@@ -1047,7 +1047,7 @@ function renderHelp(){
     +'<li>只读/写权限：MCP Key 的权限在创建时选择 <code>read</code> 或 <code>read,write</code>。</li></ul></section>';
 
   html+='<section class="card help-sec" id="help-trouble"><h3>6. 常见问题</h3>'
-    +'<div class="help-qa"><b>「外部聚合网关（可选）」显示未启用？</b><p>这是正常状态：该面板只是对接外部 OpenAI 兼容网关的可选项，不配置不影响 WorkBuddy 直连与平台模型目录。需要时在服务端环境变量填 <code>DSH_MODEL_GATEWAY_URL</code> 与 <code>DSH_MODEL_GATEWAY_KEY</code>（或 KEY_FILE）后刷新容器。</p>'
+    +'<div class="help-qa"><b>「外部聚合网关（可选）」显示未启用？</b><p>这是正常状态：该面板只是对接外部 OpenAI 兼容网关的可选项，不配置不影响 WorkBuddy 直连与平台模型目录。需要时在服务端环境变量填 <code>EXTERNAL_GATEWAY_URL</code> 与 <code>EXTERNAL_GATEWAY_KEY</code>（或 KEY_FILE）后刷新容器。</p>'
     +'<b>调用 /v1/models 返回 503 没有可用的健康上游？</b><p>到「模型与路由」确认至少一个上游是启用且健康的；刚配置完先点一次「连通测试」。</p>'
     +'<b>账号池里没有新添加的账号？</b><p>在「账号管理」点「添加账号」，直接填入该平台的 accessToken 导入即可；已有账号可在行内点「续期」。</p>'
     +'<b>夹带 <code>Authorization: Bearer cp_...</code> 仍返回 401？</b><p>Key 可能被冻结或前缀不是 <code>cp_</code>；被冻结的可在「访问密钥」页点「恢复」重新启用，或重新创建并确认已复制完整明文。</p></div>'
@@ -1741,7 +1741,7 @@ function renderLocalGatewayPanel(local){
   var state=!configured?'<span class="badge no-dot">未启用</span>':(ok?'<span class="badge ok no-dot">已连通</span>':'<span class="badge bad no-dot">连通失败</span>');
   var body='';
   if(!configured){
-    body='<p class="field-help" style="margin:0">这是<b>可选</b>的外部聚合上游：当已有 DSH 或其他 OpenAI 兼容网关时，可在服务端环境变量里填 <code>DSH_MODEL_GATEWAY_URL</code> 与 <code>DSH_MODEL_GATEWAY_KEY</code>（或 <code>DSH_MODEL_GATEWAY_KEY_FILE</code>），刷新容器后在这里拉取模型。没有配置也不影响正常使用——平台账号（WorkBuddy / Trae）的模型可直接由「平台模型目录」转发；也可以点「新增上游」接入任何外部 OpenAI 兼容服务。</p>';
+    body='<p class="field-help" style="margin:0">这是<b>可选</b>的外部聚合上游：当已有其他 OpenAI 兼容网关时，可在服务端环境变量里填 <code>EXTERNAL_GATEWAY_URL</code> 与 <code>EXTERNAL_GATEWAY_KEY</code>（或 <code>EXTERNAL_GATEWAY_KEY_FILE</code>），刷新容器后在这里拉取模型。没有配置也不影响正常使用——平台账号（WorkBuddy / Trae）的模型可直接由「平台模型目录」转发；也可以点「新增上游」接入任何外部 OpenAI 兼容服务。</p>';
   } else if(ok){
     body='<div class="local-gw-meta"><span>地址 <code>'+esc(local.url||'')+'</code></span><span>发现 <b>'+models.length+'</b> 个模型</span>'+(local.upstream?'<span>已注册上游 <b>'+esc(local.upstream.name||local.upstream.id)+'</b>（'+esc(local.upstream.status||'unknown')+'）</span>':'<span>尚未注册为本服务上游</span>')+'</div>'
       +'<div class="model-list">'+models.map(function(m){return '<span class="model-tag" title="'+esc(m)+'">'+esc(m)+'</span>'}).join('')+'</div>';
@@ -1815,7 +1815,7 @@ function keysTable(list){
 }
 async function renderKeys(){var payload=await api('/api/platform/virtual-keys');var list=rows(payload);var html=pageHead('访问密钥','虚拟密钥仅用于 relay 中继；明文只会在创建时显示一次。','<button class="btn primary" data-action="new-key">'+icon('plus')+'创建密钥</button>');html+=keysTable(list);
   var mcpRes=await api('/api/keys');var mcpList=rows(mcpRes);state.mcpKeys=mcpList;
-  html+='<section class="card" style="margin-top:16px"><div class="card-head"><div><h3>MCP 客户端 API Key</h3><p>用于 DSH / MCP 客户端访问查询与凭据接口，与网关虚拟 Key 分开管理 · <b>冻结</b>=立即失效但保留记录，可随时<b>恢复</b>；<b>删除</b>=永久移除</p></div><button class="btn primary small-btn" data-action="mcp-key-new">'+icon('plus',14)+'新建 MCP Key</button></div><div class="card-body" style="padding:0">'+mcpKeysTable(mcpList)+'</div></section>';
+  html+='<section class="card" style="margin-top:16px"><div class="card-head"><div><h3>MCP 客户端 API Key</h3><p>用于 MCP 客户端访问查询与凭据接口，与网关虚拟 Key 分开管理 · <b>冻结</b>=立即失效但保留记录，可随时<b>恢复</b>；<b>删除</b>=永久移除</p></div><button class="btn primary small-btn" data-action="mcp-key-new">'+icon('plus',14)+'新建 MCP Key</button></div><div class="card-body" style="padding:0">'+mcpKeysTable(mcpList)+'</div></section>';
   return html}
 async function renderUsage(){var results=await Promise.allSettled([api('/api/platform/gateway/requests'),api('/api/platform/audit'),api('/api/poll/history'),api('/api/credentials')]);if(results[0].status==='rejected'&&results[1].status==='rejected')throw results[0].reason;var requests=results[0].status==='fulfilled'?rows(results[0].value):[];var audits=results[1].status==='fulfilled'?rows(results[1].value):[];results.forEach(function(r,i){if(r.status==='rejected')toast(i===0?'请求记录未加载':'审计日志未加载',r.reason.message,'warn')});var html=pageHead('请求与审计','网关请求记录、轮询历史、凭据状态与操作审计。','<button class="btn" data-action="refresh-view">'+icon('refresh')+'刷新记录</button>');html+='<section class="usage-grid"><article class="card"><div class="card-head"><div><h3>网关请求</h3><p>'+requests.length+' 条最近返回记录</p></div><span class="badge info no-dot">24H TRAFFIC</span></div>'+requestRows(requests,100)+'</article><article class="card"><div class="card-head"><div><h3>操作审计</h3><p>管理动作与系统事件</p></div></div>'+(audits.length?'<div class="audit-list">'+audits.map(function(a){var detail=a.detail!==undefined?a.detail:a.metadata!==undefined?a.metadata:a.data;var text=typeof detail==='string'?detail:detail===undefined?'':JSON.stringify(detail,null,2);return '<div class="audit-item"><div class="mono muted">'+esc(fullDt(a.ts||a.at||a.time||a.createdAtMs||a.timestamp))+'</div><div><div class="audit-action">'+esc(a.action||a.type||a.event||'系统事件')+'</div><div class="cell-sub">'+esc(a.actor||a.user||a.operator||'')+'</div></div><div class="audit-detail mono">'+esc(text||a.message||'—')+'</div></div>'}).join('')+'</div>':empty('暂无审计事件','关键配置与系统操作发生后，会在这里留下记录。','audit'))+'</article></section>';
   var polls=results[2].status==='fulfilled'?rows(results[2].value):[];var credList=results[3].status==='fulfilled'?rows(results[3].value):[];
@@ -1933,7 +1933,7 @@ async function renderSettings(){var s=await api('/api/platform/settings')||{};if
   var keyRes=await api('/api/keys');state.mcpKeys=rows(keyRes);
   html+='<section class="card settings-section" style="margin-top:16px"><h3>数据采集与运维</h3><p>积分采集、MCP 密钥与独立设备登录集中管理。</p>'
     +'<div class="settings-group"><h4>积分采集</h4><div class="row-actions" style="justify-content:flex-start"><button type="button" class="btn primary" data-action="poll-now">'+icon('sync')+'立即采集一次</button></div><div class="field-help">采集已启用供应商插件的积分与余额，写入账本；数据源多时可能需要数十秒。</div></div>'
-    +'<div class="settings-group"><h4>MCP 客户端 API Key</h4><p class="field-help">用于 DSH / MCP 客户端访问查询与凭据接口，与网关虚拟密钥分开管理。</p><div class="row-actions" style="justify-content:flex-start;margin-bottom:10px"><button type="button" class="btn" data-action="mcp-key-new">'+icon('plus')+'新建 MCP Key</button></div>'+mcpKeysTable(state.mcpKeys||[])+'</div>'
+    +'<div class="settings-group"><h4>MCP 客户端 API Key</h4><p class="field-help">用于 MCP 客户端访问查询与凭据接口，与网关虚拟密钥分开管理。</p><div class="row-actions" style="justify-content:flex-start;margin-bottom:10px"><button type="button" class="btn" data-action="mcp-key-new">'+icon('plus')+'新建 MCP Key</button></div>'+mcpKeysTable(state.mcpKeys||[])+'</div>'
     +'</section>';setTimeout(loadSystemVersion,0);return html}
 
 function openAccountRotationForm(){

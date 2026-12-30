@@ -434,7 +434,7 @@ def _hit_rate(usage: dict) -> float:
 
 
 def _usage_to_openai(raw: Any) -> dict:
-    """Anthropic usage → OpenAI usage（含缓存命中/写入字段，供核心 DSH/统计口径计算命中率）。"""
+    """Anthropic usage → OpenAI usage（含缓存命中/写入字段，供核心统计口径计算命中率）。"""
     u = raw if isinstance(raw, dict) else {}
     try:
         inp = int(u.get("input_tokens") or 0)

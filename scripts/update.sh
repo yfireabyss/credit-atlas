@@ -9,7 +9,7 @@
 # 用法：
 #   ./scripts/update.sh                 # 更新到 GitHub 最新 Release
 #   ./scripts/update.sh --check         # 只检查是否有新版本（不安装）
-#   ./scripts/update.sh --version 2.1.1 # 更新到指定版本
+#   ./scripts/update.sh --version 0.2.2 # 更新到指定版本
 #   ./scripts/update.sh --source DIR    # 用本地已解压的发布包目录（离线更新）
 set -euo pipefail
 
