@@ -597,9 +597,19 @@ def on_load(ctx):
         if denied:
             return denied
         body = await _body(request)
-        token = _pick_token(cfg, body)
-        if not token:
+        # 候选令牌：显式 accessToken > 配置 apiKey > 凭据池 OAuth 账号。
+        # 按量付费 Key 可能被 Token Plan 限额挡（429/2056），此时自动换 OAuth 账号再测。
+        tokens: list[str] = []
+        for cand in (str(body.get("accessToken") or "").strip(), str(cfg.get("apiKey") or "").strip()):
+            if cand and cand not in tokens:
+                tokens.append(cand)
+        for row in mm_pool.accounts():
+            tok = str((row.get("credential") or {}).get("accessToken") or "")
+            if tok and tok not in tokens:
+                tokens.append(tok)
+        if not tokens:
             return {"ok": False, "error": "缺少 accessToken：请在插件配置里填 apiKey，或先完成设备码授权"}
+        token = tokens[0]
         # 构造一段足够大的静态前缀（官方建议静态放开头、动态放最后）
         static_text = str(body.get("staticText") or "")
         if not static_text:
@@ -612,25 +622,31 @@ def on_load(ctx):
         }
         payload = to_anthropic_payload(probe_body, cfg)
         rounds = []
-        for _ in range(2):
-            status_code, data = await _call_anthropic(cfg, token, payload)
-            usage = _normalize_usage(data.get("usage") or {})
-            err = None
-            if status_code != 200:
-                raw = data.get("error")
-                err = str(raw if isinstance(raw, str)
-                          else (raw or {}).get("message") if isinstance(raw, dict)
-                          else f"HTTP {status_code}")
-            rounds.append({
-                "status": status_code,
-                "cacheReadInputTokens": int(usage.get("cache_read_input_tokens") or 0),
-                "cacheCreationInputTokens": int(usage.get("cache_creation_input_tokens") or 0),
-                "inputTokens": int(usage.get("input_tokens") or 0),
-                "promptTokens": int(usage.get("prompt_tokens") or 0),
-                "cacheHitRate": _hit_rate(usage),
-                "error": err,
-            })
-            if status_code != 200:
+        used = token
+        for cand in tokens:
+            rounds = []
+            for _ in range(2):
+                status_code, data = await _call_anthropic(cfg, cand, payload)
+                usage = _normalize_usage(data.get("usage") or {})
+                err = None
+                if status_code != 200:
+                    raw = data.get("error")
+                    err = str(raw if isinstance(raw, str)
+                              else (raw or {}).get("message") if isinstance(raw, dict)
+                              else f"HTTP {status_code}")
+                rounds.append({
+                    "status": status_code,
+                    "cacheReadInputTokens": int(usage.get("cache_read_input_tokens") or 0),
+                    "cacheCreationInputTokens": int(usage.get("cache_creation_input_tokens") or 0),
+                    "inputTokens": int(usage.get("input_tokens") or 0),
+                    "promptTokens": int(usage.get("prompt_tokens") or 0),
+                    "cacheHitRate": _hit_rate(usage),
+                    "error": err,
+                })
+                if status_code != 200:
+                    break
+            if rounds and rounds[0]["status"] == 200:
+                used = cand
                 break
         second = rounds[1] if len(rounds) > 1 else None
         return {
@@ -640,6 +656,7 @@ def on_load(ctx):
             "cacheBreakpoints": _count_breakpoints(payload),
             "cacheMode": str(cfg.get("cacheMode") or "auto"),
             "hitOnSecondCall": bool(second and second["cacheReadInputTokens"] > 0),
+            "tokenKind": "oauth" if str(used).startswith("mmoat_") else "apiKey",
         }
 
     async def login_start(request):
