@@ -1,7 +1,8 @@
 """WorkBuddy 令牌加密存储：MySQL 独立表 + AES-256-GCM。
 
 设计约定（2026-12-30 掉号事故后）：
-- 明文令牌只在服务进程内存里出现，落库一律密文；
+- 只加密 refreshToken：明文只在本服务进程内存里出现，落库一律密文；
+- accessToken 留在 vault 文件明文，供中转调用上游时直读（不经过本库）；
 - 密钥不落库：优先取环境变量 ``WB_TOKEN_KEY``（base64 的 16/24/32 字节），
   否则取 ``<data_dir>/.wb_token_key``（0600，首次自动生成 32 字节）；
 - 密文以 base64 存 TEXT，AAD 绑定 ``account_id``，把密文换到别的账号名下会解密失败；
@@ -150,12 +151,15 @@ def put_tokens(
             "SELECT account_id FROM wb_tokens WHERE account_id=%s", (uid,)
         )
         if rows:
-            sets = ["access_token_enc=%s", "refresh_token_enc=%s", "updated_at_ms=%s"]
-            args: list[Any] = [
-                _enc(uid, access_token) or "",
-                _enc(uid, refresh_token) or "",
-                now_ms,
-            ]
+            # 只覆盖非空令牌字段：手动导入 accessToken 时不能把已有 refreshToken 清掉
+            sets = ["updated_at_ms=%s"]
+            args: list[Any] = [now_ms]
+            if access_token:
+                sets.append("access_token_enc=%s")
+                args.append(_enc(uid, access_token) or "")
+            if refresh_token:
+                sets.append("refresh_token_enc=%s")
+                args.append(_enc(uid, refresh_token) or "")
             for col, val in (
                 ("expires_at_ms", int(expires_at_ms or 0)),
                 ("refresh_expires_at_ms", int(refresh_expires_at_ms or 0)),

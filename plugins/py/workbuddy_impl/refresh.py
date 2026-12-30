@@ -32,7 +32,8 @@ def _vault_dir(cred_dir: str) -> str:
 
 
 def _strip_tokens_for_file(doc: dict) -> dict:
-    """写入 vault 文件前的净化：启用加密库时，文件里不留任何令牌明文。"""
+    """写入 vault 文件前的净化：启用加密库时，文件里只留 accessToken（中转要用），
+    refreshToken 不落文件（它在加密库里）。"""
     try:
         from . import token_store as _ts
         if not _ts.enabled():
@@ -40,10 +41,8 @@ def _strip_tokens_for_file(doc: dict) -> dict:
     except Exception:
         return doc
     au = doc.get("auth")
-    if isinstance(au, dict):
-        for k in ("accessToken", "refreshToken"):
-            if k in au:
-                au[k] = ""
+    if isinstance(au, dict) and "refreshToken" in au:
+        au["refreshToken"] = ""
     return doc
 
 

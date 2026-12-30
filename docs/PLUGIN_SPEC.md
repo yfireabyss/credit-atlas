@@ -133,8 +133,8 @@ export function mount(root, ctx) {
 
 | 项 | 值 |
 |---|---|
-| 同源地址（浏览器，推荐） | `http://192.168.188.11:18080`（前端容器同源反代 `/api`、`/v1` 到后端；页面内直接用相对路径 `api('/api/plugins')`） |
-| 直连后端 | `http://192.168.188.11:3100`（或 `192.168.1.5:3100`） |
+| 同源地址（浏览器，推荐） | `http://192.0.2.10:18080`（前端容器同源反代 `/api`、`/v1` 到后端；页面内直接用相对路径 `api('/api/plugins')`） |
+| 直连后端 | `http://192.0.2.10:3100`（或 `192.0.2.11:3100`） |
 | 路径前缀 | `/api/plugins` 主路径；`/v1/api/plugins` 为等价别名（`/v1/api/*` → `/api/*`），两者返回一致 |
 | 认证 | 先 `POST /api/login` `{"user":"<管理员>","pass":"<密码>"}` 取 `token`（JWT，约 15 分钟有效，另有 HttpOnly `ct_refresh` Cookie 可 `POST /api/auth/refresh` 轮换），之后每个请求带 `Authorization: Bearer <token>` |
 | 请求体 | `Content-Type: application/json` |
@@ -143,7 +143,7 @@ export function mount(root, ctx) {
 curl 示例：
 
 ```bash
-BASE=http://192.168.188.11:18080
+BASE=http://192.0.2.10:18080
 TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
   -d '{"user":"admin","pass":"<你的管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
 H="Authorization: Bearer $TOKEN"
@@ -308,7 +308,7 @@ curl -s -X DELETE "$BASE/api/plugins/demo-plugin" -H "$H"
 
 - 核心通过 `plugin_manager` 把 `provider_hub` 模块和 `register_provider` 回调注入 `ctx`；未注册任何插件平台时相关转发/登录/签到/搜索返回明确错误或忽略，不影响核心其它链路。
 - 钩子函数内部如需核心能力（`platform_state`、`gateway`、`config`、`account_login` 等），可用 `plugins/py/*_impl/_core.py` 的 `core(name)` 做容器（`app.*`）与仓库（`backend_py.app.*`）双布局导入。
-- 插件可用的核心内部接口只有这些模块（`core("模块名")`）：`platform_state`（`get_platform`/`save_platform`/`update_platform`/`get_settings`）、`accounts`（`find_account`/`find_account_by_any`/`account_identity_keys`/`accounts_for_platform`/`grant_account_keys`）、`device`（设备身份）、`gateway`（冷却/冻结）、`account_login`（会话）、`config`、`error_log`、`data_paths`（归档路径解析 `resolve`/`resolve_read`）、`wb_token_store`（WorkBuddy 令牌加密库：`load_tokens`/`put_tokens`/`update_expiry`/`mark_revoked`，仅进程内可解密）。**插件不得 import `app.api` / `routers/*`；不得反向 import 核心路由函数**；需要新的核心能力时先加到对应领域模块并在 `ARCHITECTURE.md` 第五节「模块间调用接口」登记，再通过 `core(name)` 调用。
+- 插件可用的核心内部接口只有这些模块（`core("模块名")`）：`platform_state`（`get_platform`/`save_platform`/`update_platform`/`get_settings`）、`accounts`（`find_account`/`find_account_by_any`/`account_identity_keys`/`accounts_for_platform`/`grant_account_keys`）、`device`（设备身份）、`gateway`（冷却/冻结）、`account_login`（会话）、`config`、`error_log`、`data_paths`（归档路径解析 `resolve`/`resolve_read`）、`wb_token_store`（WorkBuddy refreshToken 加密库：`load_tokens`/`put_tokens`/`update_expiry`/`mark_revoked`，仅进程内可解密；accessToken 留 vault 文件明文供中转直读）。**插件不得 import `app.api` / `routers/*`；不得反向 import 核心路由函数**；需要新的核心能力时先加到对应领域模块并在 `ARCHITECTURE.md` 第五节「模块间调用接口」登记，再通过 `core(name)` 调用。
 - 供应商实现位于 `plugins/py/workbuddy.py` + `workbuddy_impl/`、`plugins/py/trae.py` + `trae_impl/`、`plugins/py/minimax.py` + `minimax_impl/`、`plugins/py/deepseek_web.py` + `deepseek_web_impl/`；核心 `backend_py/app` 不再包含平台协议代码，`BUILTIN_PROVIDERS` 为空，供应商清单全部来自插件 manifest。
 
 
@@ -374,7 +374,7 @@ DATA_DIR/logs/
    - WorkBuddy：`device.sourceMachineId` / `device.machineId`
    - Trae：`accountId` / `userId`
    - MiniMax：`account`（手机号）/ `credential.phone`
-   - DeepSeek web端：`accountId` / `account` 里的 11 位手机号（`deepseek-web-18653762913` → `18653762913`）
+   - DeepSeek web端：`accountId` / `account` 里的 11 位手机号（`deepseek-web-13800138001` → `13800138001`）
 
 同一平台内任一键命中即判为重复；`present=False` 或 `account=unknown` 的占位行不参与判定。
 

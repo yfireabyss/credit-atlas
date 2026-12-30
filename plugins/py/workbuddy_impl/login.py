@@ -137,17 +137,17 @@ def persist_account(acc: dict) -> dict:
     access_tok = str(acc.get("accessToken") or "")
     refresh_tok = str(acc.get("refreshToken") or "")
     domain = acc.get("domain") or "www.codebuddy.cn"
-    # 令牌优先落加密库（密文）；启用后 vault 文件只留元数据，不留明文
+    # refreshToken 落加密库（密文），accessToken 留在 vault 文件明文供中转直读
     stored = False
     try:
         from . import token_store as _ts
-        if _ts.enabled() and uid:
-            stored = _ts.put(uid, access_tok, refresh_tok, expires_at_ms=exp_ms,
+        if _ts.enabled() and uid and refresh_tok:
+            stored = _ts.put(uid, "", refresh_tok, expires_at_ms=exp_ms,
                              refreshed_at_ms=now, domain=str(domain), nickname=nickname)
     except Exception as exc:
         _log_error("workbuddy_login_store_write_failed", exc, uid=uid)
     doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
-           "auth": {"accessToken": "" if stored else access_tok,
+           "auth": {"accessToken": access_tok,
                     "refreshToken": "" if stored else refresh_tok,
                     "expiresAt": exp_sec, "domain": domain},
            "account": {"uid": uid, "nickname": nickname}}

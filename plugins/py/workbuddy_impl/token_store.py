@@ -85,13 +85,9 @@ def hydrate(uid: str, auth: dict) -> dict:
     tok = load(uid)
     if not tok:
         return auth
-    if tok.get("accessToken"):
-        auth["accessToken"] = tok["accessToken"]
+    # 只有 refreshToken 走加密库；accessToken 留在 vault 文件里供中转直读
     if tok.get("refreshToken"):
         auth["refreshToken"] = tok["refreshToken"]
-    exp_ms = int(tok.get("expiresAtMs") or 0)
-    if exp_ms:
-        auth["expiresAt"] = exp_ms // 1000 if exp_ms > 10 ** 12 else exp_ms
     if tok.get("refreshRevoked"):
         auth["refreshRevoked"] = True
     if tok.get("refreshRevokedAt"):
