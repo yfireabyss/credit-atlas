@@ -41,7 +41,13 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 ACCOUNT_HOST_CN = "https://account.minimax.cn"
 ACCOUNT_HOST_GLOBAL = "https://account.minimax.io"
 
-_SESSIONS: dict[str, dict] = {}
+def _sessions() -> dict:
+    """授权会话表：用核心的落盘会话表（多 worker 下轮询请求可能落到另一个 worker）。
+
+    核心的 _SESSIONS 同时写内存与 DATA_DIR/login-sessions.json，且取用时会回落读盘，
+    因此「起授权」与「轮询」落在不同 worker 也能对上；MiniMax 原先的纯内存字典不行。
+    """
+    return core("account_login")._SESSIONS
 
 
 def _mm_accounts(data: dict) -> list[dict]:
@@ -95,7 +101,7 @@ async def start_login(site: str = "cn") -> dict:
         return {"ok": False, "error": "设备码响应缺少必要字段"}
     interval = int(data.get("interval") or 5)
     login_id = "mm_" + secrets.token_hex(12)
-    _SESSIONS[login_id] = {
+    _sessions()[login_id] = {
         "deviceCode": device_code,
         "codeVerifier": verifier,
         "intervalSec": interval,
@@ -117,7 +123,7 @@ async def start_login(site: str = "cn") -> dict:
 
 def get_session_info(login_id: str) -> dict | None:
     """授权会话摘要（控制台「刷新状态」用；会话不属于本插件时返回 None）。"""
-    session = _SESSIONS.get(login_id)
+    session = _sessions().get(login_id)
     if not session:
         return None
     return {
@@ -131,12 +137,12 @@ def get_session_info(login_id: str) -> dict | None:
 
 async def poll_login(login_id: str, site: str = "cn") -> dict:
     """轮询一次授权状态；成功时把凭据写回凭据池与 platform.json。"""
-    session = _SESSIONS.get(login_id)
+    session = _sessions().get(login_id)
     if not session:
         return {"state": "error", "error": "授权会话不存在或已过期，请重新发起"}
     now = int(time.time() * 1000)
     if now > session["expiresAtMs"]:
-        _SESSIONS.pop(login_id, None)
+        _sessions().pop(login_id, None)
         return {"state": "error", "error": "授权会话已过期，请重新发起"}
     if now < session["nextPollMs"]:
         return {"state": "pending", "pendingMessage": "等待 MiniMax 授权…"}
@@ -166,15 +172,15 @@ async def poll_login(login_id: str, site: str = "cn") -> dict:
         session["nextPollMs"] = int(time.time() * 1000) + session["intervalSec"] * 1000
         return {"state": "pending", "pendingMessage": "MiniMax 要求放慢轮询，继续等待…"}
     if status in ("denied", "access_denied") or err == "access_denied":
-        _SESSIONS.pop(login_id, None)
+        _sessions().pop(login_id, None)
         return {"state": "error", "error": "用户拒绝了 MiniMax 授权"}
     if resp.status_code != 200 or not data.get("access_token"):
-        _SESSIONS.pop(login_id, None)
+        _sessions().pop(login_id, None)
         return {"state": "error",
                 "error": str(data.get("error_description") or data.get("error")
                              or f"token 交换失败 HTTP {resp.status_code}")[:200]}
 
-    _SESSIONS.pop(login_id, None)
+    _sessions().pop(login_id, None)
     expires_in = int(data.get("expires_in") or 0)
     access_token = str(data.get("access_token"))
     refresh_token = str(data.get("refresh_token") or "")
