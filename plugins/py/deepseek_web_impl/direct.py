@@ -42,22 +42,70 @@ API = "https://chat.deepseek.com"
 WASM_NAME = "sha3_wasm_bg.7b9ca65ddd.wasm"
 
 HEADERS = {
+    # 真机抓包（2026-12-30，chat.deepseek.com 当前 web 客户端）：
+    # 与旧版 1.6.1 头相比，x-client-version 2.10.2、x-client-locale zh_CN（下划线）、
+    # x-client-timezone-offset 28800、x-client-bundle-id com.deepseek.chat、x-device-model ""
     "accept": "*/*",
-    "accept-language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    "accept-language": "zh-CN",
     "origin": API,
     "referer": API + "/",
-    'sec-ch-ua': '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"',
+    "priority": "u=1, i",
+    "sec-ch-ua": '"Chromium";v="161", "Not;A=Brand";v="24"',
     "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"macOS"',
+    "sec-ch-ua-platform": '"Linux"',
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-origin",
-    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
-    "x-app-version": "20241129.1",
-    "x-client-locale": "zh-CN",
+    "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36",
+    "x-client-bundle-id": "com.deepseek.chat",
+    "x-client-locale": "zh_CN",
     "x-client-platform": "web",
-    "x-client-version": "1.6.1",
+    "x-client-timezone-offset": "28800",
+    "x-client-version": "2.10.2",
+    "x-device-model": "",
 }
+
+
+# ---------- 客户端认证头 x-hif-leim / x-hif-dliq ----------
+# 真机在 completion 请求上带这两个头，值由站点自己的认证主机发（TTL 600s），
+# 不是签名字，直接取即可；取不到就省略（照常发请求）。
+_HIF = {"leim": ("", 0), "dliq": ("", 0)}
+_HIF_HOSTS = {"leim": "https://hif-leim.deepseek.com/query", "dliq": "https://hif-dliq.deepseek.com/query"}
+
+
+async def _hif_headers() -> dict:
+    """取/刷新 x-hif-leim、x-hif-dliq（进程内缓存，按 x-hif-ttl）。"""
+    now = time.time()
+    out: dict[str, str] = {}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as c:
+        for key, url in _HIF_HOSTS.items():
+            val, exp = _HIF[key]
+            if val and exp > now:
+                out[f"x-hif-{key}"] = val
+                continue
+            try:
+                r = await c.get(url, headers={
+                    "accept": "*/*", "accept-language": "zh-CN", "origin": API,
+                    "referer": API + "/", "user-agent": HEADERS["user-agent"],
+                    "x-client-version": HEADERS["x-client-version"],
+                    "x-client-platform": "web", "x-client-bundle-id": "com.deepseek.chat",
+                })
+                j = r.json()
+                v = str(((j.get("data") or {}).get("biz_data") or {}).get("value") or "").strip()
+                if v:
+                    ttl = 600
+                    try:
+                        ttl = int(r.headers.get("x-hif-ttl") or 600)
+                    except Exception:
+                        pass
+                    _HIF[key] = (v, now + ttl)
+                    out[f"x-hif-{key}"] = v
+                elif val:
+                    out[f"x-hif-{key}"] = val
+            except Exception:
+                if val:
+                    out[f"x-hif-{key}"] = val
+    return out
 
 
 class DeepSeekWebError(RuntimeError):
@@ -721,8 +769,12 @@ async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: i
         payload = {"chat_session_id": sid, "parent_message_id": None, "model_type": "default",
                    "prompt": prompt, "ref_file_ids": ref_file_ids, "thinking_enabled": is_think,
                    "search_enabled": is_search, "action": None, "preempt": False}
+        try:
+            hif = await _hif_headers()
+        except Exception:
+            hif = {}
         headers = _auth_headers(credential, {"content-type": "application/json",
-                                              "x-ds-pow-response": pow_header})
+                                              "x-ds-pow-response": pow_header, **hif})
         cid = f"{sid}@2"
         created = int(time.time())
         state = _new_stream_state()
