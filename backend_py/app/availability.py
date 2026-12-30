@@ -1,8 +1,11 @@
 """账号可用性列表（可用 / 不可用）：
-- 粒度：账号+模型（key = platform:accountId:modelKey），鉴权失效为账号级（modelKey="*"）。
-- 不可用原因：rate_limit（429 限流等待）、auth（401 鉴权拒绝，不自动重试）、
-  balance（余额/积分不足，仅对收费模型生效，免费模型不受影响）、muted（平台禁言）、transient（临时失败）。
+- 粒度：账号+模型（key = platform:accountId:modelKey）；账号整体失效/没积分为账号级（modelKey="*"）。
+- 不可用原因：rate_limit（429 限流，只影响该账号该模型）、
+  auth（401：只有凭据级失效才是账号级；单个模型的 401 只影响该模型）、
+  balance（账号整体额度/积分用尽：账号级，除免费模型外全部不可用）、
+  muted（平台禁言：账号级）、transient（临时失败：账号+模型）。
 - 状态写入 platform.json 的 accountAvailability，跨 worker 共享；后台探测与成功请求负责恢复。
+- 后台巡检（modelProbeIntervalMs）最长 5 分钟一轮，可用/不可用列表随之刷新。
 """
 from __future__ import annotations
 
@@ -179,8 +182,13 @@ def clear_key(key: str) -> bool:
     return removed[0]
 
 
-def clear_on_success(acc: dict, model_id: str | None = None) -> int:
-    """请求成功：清除该账号该模型的不可用记录（账号级 auth 记录仅在探测通过后清除）。"""
+def clear_on_success(acc: dict, model_id: str | None = None, is_free: bool = False) -> int:
+    """请求成功：清除该账号该模型的不可用记录。
+
+    - 账号级 auth 记录仅在探测通过后清除；
+    - 账号级 balance（整体没积分）记录：免费模型成功不得清除（免费额度与付费余额互不影响），
+      只有收费模型成功才说明积分已恢复。
+    """
     try:
         keys = [make_key(acc, model_id), make_key(acc, None, "account")]
         removed = [0]
@@ -192,9 +200,15 @@ def clear_on_success(acc: dict, model_id: str | None = None) -> int:
             n = 0
             for k in keys:
                 rec = box.get(k)
-                if isinstance(rec, dict) and str(rec.get("reason") or "") != "auth":
-                    box.pop(k, None)
-                    n += 1
+                if not isinstance(rec, dict):
+                    continue
+                reason = str(rec.get("reason") or "")
+                if reason == "auth":
+                    continue
+                if reason == "balance" and is_free:
+                    continue
+                box.pop(k, None)
+                n += 1
             if n:
                 removed[0] = n
             return n
@@ -291,6 +305,13 @@ def classify_failure(msg: str) -> str:
     """把上游失败归类：rate_limit / auth / balance / muted / transient。"""
     text = str(msg or "")
     lower = text.lower()
+    # 先判「账号整体没积分」：各平台常把它包在 429 里返回（如 WorkBuddy code=14018「额度已用尽」），
+    # 必须先于限流判定，否则会被误判成模型级限流、其余收费模型仍被继续打。
+    if ("额度已用尽" in text or "额度用尽" in text or "积分已用尽" in text or "余额已用尽" in text
+            or '"code":14018' in text or '"code": 14018' in text or "购买加量包" in text
+            or "402" in text or "insufficient_balance" in lower or "insufficient balance" in lower
+            or "1008" in text or "额度不足" in text or "余额不足" in text):
+        return "balance"
     # 先判限流：Trae 4011 / access_rejected 带 401/403 但属限流
     if ("4011" in text or "access_rejected" in lower or "429" in text
             or "频率" in text or "限流" in text or "rate limit" in lower
@@ -298,9 +319,6 @@ def classify_failure(msg: str) -> str:
         return "rate_limit"
     if "禁言" in text or "muted" in lower:
         return "muted"
-    if ("402" in text or "insufficient_balance" in lower or "insufficient balance" in lower
-            or "1008" in text or "额度不足" in text or "余额不足" in text):
-        return "balance"
     if ("401" in text or "403" in text or "unauthorized" in lower or "invalid token" in lower
             or "invalid access token" in lower or "invalid_grant" in lower or "invalid api key" in lower
             or "authentication failed" in lower or "凭据失效" in text or "登录失效" in text
@@ -314,4 +332,5 @@ def auth_is_account_scope(msg: str) -> bool:
     lower = str(msg or "").lower()
     return any(k in lower for k in ("invalid token", "invalid access token", "unauthorized",
                                    "invalid_grant", "invalid api key", "authentication failed",
+                                   "not able to authenticate", "code=1001",
                                    "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))

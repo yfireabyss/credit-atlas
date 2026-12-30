@@ -30,6 +30,61 @@ def test_classify_failure_distinguishes_401_429_balance_muted():
     assert av.classify_failure("upstream timeout") == "transient"
 
 
+def test_quota_exhausted_429_is_balance_not_rate_limit():
+    """账号整体没积分常被包在 429 里返回：必须先判成 balance，不能当模型级限流。"""
+    msg = 'WorkBuddy HTTP 429 · {"error":{"data":{"code":14018,"msg":"额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage "}}}'
+    assert av.classify_failure(msg) == "balance"
+    assert av.classify_failure("HTTP 429 您的使用量已超出频率限制，将在 19:22 重置") == "rate_limit"
+
+
+def test_single_model_401_is_model_scope_not_account_invalid():
+    """单个模型被网关拒 401：只把该模型标不可用，不得把整个账号弄成 invalid。"""
+    msg = "WorkBuddy HTTP 401 · <html><head><title>401 Authorization Required</title></head></html>"
+    assert av.classify_failure(msg) == "auth"
+    assert av.auth_is_account_scope(msg) is False
+    assert av.auth_is_account_scope("HTTP 401 Unauthorized invalid token") is True
+
+
+def test_balance_account_scope_blocks_paid_but_not_free():
+    """整体没积分 → 账号级 balance：除免费模型外全部不可用；免费模型不受影响。"""
+    data = {"accountAvailability": {}}
+    a = _acc()
+    key = av.make_key(a, None, "account")
+    data["accountAvailability"][key] = {
+        "platform": "workbuddy", "accountId": "a1", "modelKey": "*",
+        "reason": "balance", "recoverAtMs": int(time.time() * 1000) + 60000,
+    }
+    assert av.blocked(data, a, "paid-a", is_free=False) is not None
+    assert av.blocked(data, a, "paid-b", is_free=False) is not None  # 一次全部不可用
+    assert av.blocked(data, a, "free-x", is_free=True) is None       # 免费模型照常
+
+
+def test_free_success_does_not_clear_account_balance(tmp_path, monkeypatch):
+    """免费模型成功不能把「整体没积分」的账号级记录清掉。"""
+    _setup(tmp_path, monkeypatch)
+    a = _acc()
+    av.mark_unavailable(a, None, "balance", "额度已用尽", int(time.time() * 1000) + 60000, scope="account")
+    av.clear_on_success(a, "free-model", is_free=True)
+    assert av.blocked({"accountAvailability": av.availability_map()}, a, "paid-x", is_free=False) is not None
+    av.clear_on_success(a, "paid-model", is_free=False)
+    assert av.blocked({"accountAvailability": av.availability_map()}, a, "paid-x", is_free=False) is None
+
+
+def test_probe_interval_capped_at_five_minutes():
+    """可用/不可用列表刷新最多 5 分钟一轮（配太大也会被压回 5 分钟）。"""
+    from app import account_probe as ap
+    orig = ap.get_platform
+    try:
+        ap.get_platform = lambda: {"settings": {"modelProbeIntervalMs": 60 * 60 * 1000}}
+        enabled, interval = ap._model_probe_settings()
+        assert enabled and interval == 5 * 60 * 1000
+        ap.get_platform = lambda: {"settings": {}}
+        _, default_interval = ap._model_probe_settings()
+        assert default_interval <= 5 * 60 * 1000
+    finally:
+        ap.get_platform = orig
+
+
 def test_rate_limit_is_per_account_model(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     a = _acc()

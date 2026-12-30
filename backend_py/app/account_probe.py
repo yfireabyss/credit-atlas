@@ -72,10 +72,11 @@ def _model_probe_settings() -> tuple[bool, int]:
     st = get_platform().get("settings") or {}
     enabled = st.get("modelProbeEnabled") is not False
     try:
-        interval = int(st.get("modelProbeIntervalMs") or 10 * 60 * 1000)
+        interval = int(st.get("modelProbeIntervalMs") or 5 * 60 * 1000)
     except Exception:
-        interval = 10 * 60 * 1000
-    return enabled, max(60000, interval)
+        interval = 5 * 60 * 1000
+    # 规约：可用/不可用账号列表刷新最多 5 分钟一轮（低于 1 分钟太频，高于 5 分钟不允许）
+    return enabled, max(60000, min(interval, 5 * 60 * 1000))
 
 
 async def _model_probe_scheduler_loop():
@@ -147,4 +148,3 @@ async def _run_model_probe_once() -> dict:
     save_platform(data)
     return {"ok": True, "checked": len(accounts), "frozen": frozen, "recovered": recovered,
             "unavailableAccounts": unavailable, "lastRunAt": last["lastRunAt"], "details": details}
-
