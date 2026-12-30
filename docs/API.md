@@ -265,6 +265,7 @@ OpenAI 路径错误体：`{"error":{"message","type","code","details"}}`；Anthr
 | 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用（DSH 网关 404 配置类错误） |
 | 413 | `body_too_large` | 请求体超过 10MB 限制 |
 | 429 | `rate_limited` / `budget_exceeded` / 上游 429 | 超过速率限制、token 预算耗尽或上游限流 |
+| 429 | `free_quota_exhausted` | 免费模型（creditMultiplier 0）今日额度用尽；文案给出 UTC+8 重置时间（如 `该免费模型今日额度已用尽，将于 14:40 重置，或改用其他模型`） |
 | 429/503/503 | `model_unavailable` | 模型在当前所有可用平台/账号上均无法回答（资源或额度暂时耗尽）：对外统一为这一个中性错误码 |
 | 503 | `search_unavailable` | 联网搜索服务当前不可用（无可用搜索通道） |
 | 500 | `upstream_error` | 未预期的内部或上游异常 |

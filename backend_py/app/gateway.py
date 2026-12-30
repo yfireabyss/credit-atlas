@@ -261,7 +261,33 @@ def _mark_account_invalid(acc: dict, reason: str, error: str) -> None:
         pass
 
 
-def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
+def _entry_is_free(entry: dict | None) -> bool:
+    """该模型绑定是否免费（creditMultiplier == 0）。"""
+    if not isinstance(entry, dict):
+        return False
+    b = entry.get("binding")
+    if not isinstance(b, dict):
+        return False
+    try:
+        return float(b.get("creditMultiplier") or 0) == 0.0
+    except Exception:
+        return False
+
+
+def _reset_time_cst(msg: str) -> str:
+    """把上游 429 文案里的重置时间（UTC+8）转成 HH:MM 展示文本。"""
+    until_ms = _parse_reset_simple(msg)
+    if not until_ms:
+        return ""
+    try:
+        import datetime
+        return datetime.datetime.fromtimestamp(until_ms / 1000,
+                                               datetime.timezone(datetime.timedelta(hours=8))).strftime("%H:%M")
+    except Exception:
+        return ""
+
+
+def _public_upstream_error(last_err: str, entry: dict | None = None) -> tuple[int, str, str]:
     """对外错误不暴露具体后台供应商与上游原文，只给中性提示（细节只写服务端日志/请求表）。"""
     msg = str(last_err or "")
     gate = _upstream_gate_code(msg)
@@ -272,12 +298,54 @@ def _public_upstream_error(last_err: str) -> tuple[int, str, str]:
     if _is_balance_error(msg):
         return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
     if "429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg):
+        if _entry_is_free(entry):
+            when = _reset_time_cst(msg)
+            if when:
+                return 429, f"该免费模型今日额度已用尽，将于 {when} 重置，或改用其他模型", "free_quota_exhausted"
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
     if "401" in msg or "403" in msg or "invalid" in msg:
         return 503, "服务暂时不可用，请稍后重试", "upstream_unavailable"
     if "timeout" in msg.lower() or "timed out" in msg.lower():
         return 504, "请求超时，请稍后重试", "upstream_timeout"
     return 502, "服务暂时不可用，请稍后重试", "upstream_error"
+
+
+def _usage_cache_tokens(usage: Any) -> tuple[int, int, int, int]:
+    """从 usage 提取 (input_tokens, output_tokens, cache_read, cache_write)。
+
+    兼容字段：OpenAI prompt_tokens_details.cached_tokens / cache_write_tokens、
+    DeepSeek prompt_cache_hit_tokens、Anthropic cache_read_input_tokens /
+    cache_creation_input_tokens、Trae cacheRead / cacheWrite。
+    """
+    u = usage if isinstance(usage, dict) else {}
+
+    def _int(v) -> int:
+        try:
+            return max(0, int(v or 0))
+        except Exception:
+            return 0
+
+    details = u.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    cache_read = details.get("cached_tokens")
+    if cache_read is None:
+        for k in ("prompt_cache_hit_tokens", "cache_read_input_tokens", "cached_tokens", "cacheRead"):
+            if u.get(k) is not None:
+                cache_read = u.get(k)
+                break
+    cache_write = details.get("cache_write_tokens")
+    if cache_write is None:
+        for k in ("cache_creation_input_tokens", "cache_write_tokens", "cacheWrite"):
+            if u.get(k) is not None:
+                cache_write = u.get(k)
+                break
+    inp = u.get("prompt_tokens")
+    if inp is None:
+        inp = u.get("input_tokens")
+    out = u.get("completion_tokens")
+    if out is None:
+        out = u.get("output_tokens")
+    return _int(inp), _int(out), _int(cache_read), _int(cache_write)
 
 
 class RelayError(Exception):
@@ -299,8 +367,8 @@ _LOG_LOCK = threading.Lock()
 def _write_request_log(row: tuple) -> None:
     try:
         db.execute(
-            "INSERT INTO requests (key_id,provider,model,status,latency_ms,input_tokens,output_tokens,path,error,owner,credit,created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row,
+            "INSERT INTO requests (key_id,provider,model,status,latency_ms,input_tokens,output_tokens,path,error,owner,credit,created_at,cache_read,cache_write) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row,
         )
     except Exception as exc:
         try:
@@ -332,9 +400,10 @@ def _ensure_log_worker() -> None:
             _LOG_WORKER.start()
 
 
-def log_request(key_id, provider, model, status, latency_ms, input_tokens=0, output_tokens=0, path="", error=None, owner=None, credit=0.0):
+def log_request(key_id, provider, model, status, latency_ms, input_tokens=0, output_tokens=0, path="", error=None, owner=None, credit=0.0, cache_read=0, cache_write=0):
     row = (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path,
-           (error or "")[:1000], owner, credit, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+           (error or "")[:1000], owner, credit, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+           int(cache_read or 0), int(cache_write or 0))
     try:
         _ensure_log_worker()
         _LOG_Q.put_nowait(row)
@@ -412,7 +481,7 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
                 status = resp.status_code
                 if status >= 400:
                     err = (await resp.aread()).decode("utf-8", "replace")[:1000]
-                    raise RelayError(*_public_upstream_error(err or f"HTTP {status}"))
+                    raise RelayError(*_public_upstream_error(err or f"HTTP {status}", entry))
                 async def gen():
                     try:
                         async for chunk in resp.aiter_raw():
@@ -426,11 +495,12 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
             text = resp.text
             if status >= 400:
                 err = text[:1000]
-                raise RelayError(*_public_upstream_error(err or f"HTTP {status}"))
+                raise RelayError(*_public_upstream_error(err or f"HTTP {status}", entry))
             j = resp.json()
             usage = j.get("usage") or {}
+            _in, _out, _cr, _cw = _usage_cache_tokens(usage)
             log_request(vkey.get("id"), platform, model, status, int((time.monotonic()-started)*1000),
-                        usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
+                        _in, _out, path, owner=vkey.get("owner"), cache_read=_cr, cache_write=_cw)
             return j
     except RelayError as exc:
         if not provider_logged:
@@ -654,10 +724,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 async def gen(_agen=agen, _first=first, _slot=slot, _gslot=gslot):
                     saw_finish = False
                     cid = _first.get("id") or "chatcmpl"
+                    _stream_usage: dict = {}
                     try:
                         if (_first.get("choices") or [{}])[0].get("finish_reason"):
                             saw_finish = True
                         _first = _normalize_stream_chunk(_first)
+                        if isinstance(_first, dict) and isinstance(_first.get("usage"), dict):
+                            _stream_usage = _first["usage"]
                         yield f"data: {json.dumps(_first, ensure_ascii=False)}\n\n"
                         it = _agen.__aiter__()
                         while True:
@@ -670,6 +743,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                                 break
                             if not chunk:
                                 continue
+                            if isinstance(chunk, dict) and isinstance(chunk.get("usage"), dict):
+                                _stream_usage = chunk["usage"]
                             if (chunk.get("choices") or [{}])[0].get("finish_reason"):
                                 saw_finish = True
                             chunk = _normalize_stream_chunk(chunk)
@@ -701,7 +776,10 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                             _gslot.release()
                         except Exception:
                             pass
-                        log_request(vkey.get("id"), platform_id, model, 200, int((time.monotonic()-started)*1000), owner=vkey.get("owner"), path=path)
+                        _in, _out, _cr, _cw = _usage_cache_tokens(_stream_usage)
+                        log_request(vkey.get("id"), platform_id, model, 200, int((time.monotonic()-started)*1000),
+                                    _in, _out, path=path, owner=vkey.get("owner"),
+                                    cache_read=_cr, cache_write=_cw)
                 return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
             result, usage = await hook["complete_attempt"](handle, model_id, body, timeout_ms)
             if not (result.get("choices") or [{}])[0].get("message"):
@@ -717,8 +795,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     hook["on_success"](acc, entry, model_id)
             except Exception:
                 pass
+            _in, _out, _cr, _cw = _usage_cache_tokens(usage)
             log_request(vkey.get("id"), platform_id, model, 200, int((time.monotonic()-started)*1000),
-                        usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), path, owner=vkey.get("owner"))
+                        _in, _out, path, owner=vkey.get("owner"), cache_read=_cr, cache_write=_cw)
             if got_slot: slot.release(); got_slot = False
             if got_global: gslot.release(); got_global = False
             return result
@@ -779,7 +858,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception: pass
             continue
     final_err = gate_err or last_err
-    st, pub_msg, pub_code = _public_upstream_error(final_err)
+    st, pub_msg, pub_code = _public_upstream_error(final_err, entry)
     log_request(vkey.get("id"), platform_id, model, st, int((time.monotonic()-started)*1000),
                 0, 0, path=path, error=final_err, owner=vkey.get("owner"))
     if st >= 400:

@@ -327,3 +327,87 @@ def test_rate_limit_429_freezes_account_model_not_whole_account(monkeypatch):
     assert res["choices"][0]["message"]["content"] == "ok"
     assert calls == ["a1", "a2"]
     assert gateway._ACCOUNT_COOLDOWN.get("a1", 0) <= gateway.time.time()
+
+
+def test_free_model_429_shows_quota_reset(monkeypatch):
+    """免费模型 429 带重置时间 → 专用文案与错误码；非免费模型保持 rate_limited。"""
+    from datetime import datetime, timedelta, timezone
+    reset = datetime.now(timezone(timedelta(hours=8))) + timedelta(hours=2)
+    msg = ("WorkBuddy HTTP 429 · 您的使用量已超出频率限制，将在 "
+           + reset.strftime("%Y-%m-%d %H:%M:%S") + " UTC+8 重置，您也可以切换其他模型继续使用。")
+    free_entry = {"binding": {"creditMultiplier": 0}}
+    st, text, code = gateway._public_upstream_error(msg, free_entry)
+    assert st == 429 and code == "free_quota_exhausted"
+    assert "免费模型" in text and "已用尽" in text and "重置" in text
+    assert reset.strftime("%H:%M") in text
+    # 非免费模型仍走普通限流文案
+    st2, text2, code2 = gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0.03}})
+    assert st2 == 429 and code2 == "rate_limited" and "请求过于频繁" in text2
+    # 不带 entry 也保持旧行为
+    st3, _t3, code3 = gateway._public_upstream_error(msg)
+    assert st3 == 429 and code3 == "rate_limited"
+    # 免费模型但文案无重置时间 → 退回普通文案
+    st4, _t4, code4 = gateway._public_upstream_error("HTTP 429 限流", free_entry)
+    assert st4 == 429 and code4 == "rate_limited"
+
+
+def test_usage_cache_tokens_extracts_all_shapes():
+    assert gateway._usage_cache_tokens({"prompt_tokens": 13697, "completion_tokens": 16,
+                                        "prompt_tokens_details": {"cached_tokens": 13696},
+                                        "cache_creation_input_tokens": 40}) == (13697, 16, 13696, 40)
+    # DeepSeek 风格
+    assert gateway._usage_cache_tokens({"prompt_tokens": 100, "completion_tokens": 2,
+                                        "prompt_cache_hit_tokens": 90}) == (100, 2, 90, 0)
+    # Trae 风格
+    assert gateway._usage_cache_tokens({"input": 1, "output": 2, "cacheRead": 7, "cacheWrite": 8}) == (0, 0, 7, 8)
+    assert gateway._usage_cache_tokens({}) == (0, 0, 0, 0)
+
+
+def test_write_request_log_inserts_cache_columns(monkeypatch):
+    seen = {}
+
+    class FakeDB:
+        def execute(self, sql, params=None):
+            seen["sql"] = sql
+            seen["params"] = params
+
+    monkeypatch.setattr(gateway, "db", FakeDB())
+    gateway.log_request("k1", "workbuddy", "m1", 200, 10, 13697, 16, "/v1/chat/completions",
+                        owner="o", cache_read=13696, cache_write=40)
+    row = gateway._LOG_Q.get(timeout=5)
+    gateway._LOG_Q.task_done()
+    gateway._write_request_log(row)
+    assert "cache_read" in seen["sql"] and "cache_write" in seen["sql"]
+    assert seen["params"][-2:] == (13696, 40)
+
+
+def test_stream_usage_cached_tokens_persist(monkeypatch):
+    """流式 chunk 的 usage 带缓存命中 → 请求日志写入 cache_read。"""
+    captured = []
+    monkeypatch.setattr(gateway, "get_platform", lambda: {
+        "accounts": [{"id": "a1", "platform": "Trae", "enabled": True, "healthy": True}],
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+    })
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: captured.append((a, k)))
+
+    async def stream(handle, model_id, body, timeout_ms):
+        yield {"id": "c1", "choices": [{"index": 0, "delta": {"content": "hi"}}]}
+        yield {"id": "c1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                         "prompt_tokens_details": {"cached_tokens": 90, "cache_write_tokens": 10}}}
+
+    hook = {"platform": "trae", "stream_attempt": stream,
+            "complete_attempt": lambda *a: None, "prepare_account": lambda acc: acc["id"]}
+    entry = {"id": "m", "platform": "trae", "upstreamModel": "glm-5.4"}
+    async def run_all():
+        resp = await gateway._relay_provider(
+            None, {"id": "k"}, entry, "glm-5.4-trae",
+            {"messages": [{"role": "user", "content": "hi"}], "stream": True},
+            "/v1/chat/completions", 0.0, hook)
+        async for _ in resp.body_iterator:
+            pass
+    asyncio.run(run_all())
+    assert captured, "流式请求应写日志"
+    args, kwargs = captured[-1]
+    assert kwargs.get("cache_read") == 90 and kwargs.get("cache_write") == 10
+    assert args[5] == 100 and args[6] == 5
