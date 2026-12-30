@@ -2,6 +2,12 @@
 import os
 from dataclasses import dataclass, field
 
+_TS_ENV = os.getenv("TOKEN_STORE") or ""
+if not _TS_ENV:
+    _TS_ENV = os.getenv("WB_TOKEN_STORE") or "0"
+_TK_ENV = os.getenv("TOKEN_KEY") or os.getenv("WB_TOKEN_KEY") or ""
+
+
 @dataclass
 class Settings:
     port: int = int(os.getenv("PORT", "3100"))
@@ -24,8 +30,15 @@ class Settings:
     days: int = int(os.getenv("DAYS", "30"))
     hot_reload_interval_ms: int = int(os.getenv("HOT_RELOAD_INTERVAL_MS", "60000"))
     default_web_timeout_ms: int = int(os.getenv("WEB_UPSTREAM_TIMEOUT_MS", "45000"))
-    # WorkBuddy 令牌加密存储：WB_TOKEN_STORE=1 时才把令牌放 MySQL（密钥不落库）
-    wb_token_store_enabled: bool = os.getenv("WB_TOKEN_STORE", "0") == "1"
-    wb_token_key: str = os.getenv("WB_TOKEN_KEY", "")
+    # 平台令牌加密存储：TOKEN_STORE=1 时把 refreshToken 放 MySQL（兼容旧名 WB_TOKEN_STORE）
+    token_store_enabled: bool = _TS_ENV == "1"
+    token_key: str = _TK_ENV
+    # 兼容旧属性名（调用方逐步迁移）
+    @property
+    def wb_token_store_enabled(self) -> bool:
+        return self.token_store_enabled
+    @property
+    def wb_token_key(self) -> str:
+        return self.token_key
 
 settings = Settings()

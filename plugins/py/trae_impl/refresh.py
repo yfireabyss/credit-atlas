@@ -76,6 +76,15 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
     except Exception:
         return []
     creds = [c for c in (pool.get("credentials") or []) if isinstance(c, dict)]
+    try:
+        from . import token_store as _ts
+        if _ts.enabled():
+            for c in creds:
+                uid_c = str(c.get("userId") or c.get("accountName") or "")
+                if uid_c:
+                    _ts.hydrate(uid_c, c)
+    except Exception as exc:
+        _log_error("trae_refresh_hydrate_failed", exc)
     now = int(time.time() * 1000)
     results: list[dict] = []
     dirty = False
@@ -145,10 +154,18 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
             msg = str(err.get("Message") or (doc.get("message") if isinstance(doc, dict) else "") or f"HTTP {resp.status_code}")
             revoked = _is_revoked(resp.status_code, msg)
             if revoked:
+                rev_at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
                 for x in creds:
                     if str(x.get("accountName") or "") == name:
                         x["refreshRevoked"] = True
-                        x["refreshRevokedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                        x["refreshRevokedAt"] = rev_at
+                        try:
+                            from . import token_store as _ts
+                            uid_r = str(x.get("userId") or x.get("accountName") or "")
+                            if _ts.enabled() and uid_r:
+                                _ts.mark_revoked(uid_r, rev_at)
+                        except Exception:
+                            pass
                 dirty = True
             results.append({"platform": "Trae", "account": name, "ok": False, "status": resp.status_code,
                             "code": err.get("Code") if isinstance(err, dict) else None,
@@ -158,12 +175,20 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
 
         new_exp = int(result.get("TokenExpireAt") or result.get("ExpireAt") or 0) or (now + 86400000)
         new_refresh = str(result.get("RefreshToken") or c.get("refreshToken") or "")
+        stored_refresh = False
+        try:
+            from . import token_store as _ts
+            uid_s = str(c.get("userId") or c.get("accountName") or "")
+            if _ts.enabled() and uid_s and new_refresh:
+                stored_refresh = _ts.put_refresh(uid_s, new_refresh, expires_at_ms=new_exp)
+        except Exception as exc:
+            _log_error("trae_refresh_store_write_failed", exc, account=name)
         synced = 0
         for x in creds:
             if str(x.get("accountName") or "") != name:
                 continue
             x["accessToken"] = token
-            x["refreshToken"] = new_refresh
+            x["refreshToken"] = "" if stored_refresh else new_refresh
             x["expiresAtMs"] = new_exp
             x.pop("refreshRevoked", None)
             x.pop("refreshRevokedAt", None)
@@ -175,6 +200,18 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
         _sync_platform_accounts(name, token, new_exp)
 
     if dirty:
+        # 启用加密库时，文件里绝不落 refreshToken 明文（未成功入库的条目也仅在内存）
+        try:
+            from . import token_store as _ts
+            if _ts.enabled():
+                for x in creds:
+                    if x.get("refreshToken"):
+                        uid_x = str(x.get("userId") or x.get("accountName") or "")
+                        if uid_x and _ts.put_refresh(uid_x, str(x.get("refreshToken")),
+                                                      expires_at_ms=int(x.get("expiresAtMs") or 0)):
+                            x["refreshToken"] = ""
+        except Exception:
+            pass
         _atomic_write(path, pool)
     return results
 

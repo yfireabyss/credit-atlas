@@ -50,7 +50,10 @@ services:
       MM_AUTH: /app/data/credentials/.minimaxcode-auth.json
       WB_VAULT: /app/data/credentials/workbuddy-vault/cn
       CRED_DIR: /app/data/credentials
-      # WorkBuddy 令牌加密库（独立表 wb_tokens，密钥仅容器内）
+      # 平台令牌加密库（表 platform_tokens，refreshToken 密文，密钥仅容器内）
+      TOKEN_STORE: ${TOKEN_STORE:-}
+      TOKEN_KEY: ${TOKEN_KEY:-}
+      TOKEN_INTERNAL_TOKEN: ${TOKEN_INTERNAL_TOKEN:-}
       WB_TOKEN_STORE: ${WB_TOKEN_STORE:-0}
       WB_TOKEN_KEY: ${WB_TOKEN_KEY:-}
       WB_INTERNAL_TOKEN: ${WB_INTERNAL_TOKEN:-}

@@ -36,18 +36,68 @@ def pool_path() -> str:
     return os.path.join(core("config").settings.cred_dir, POOL_NAME)
 
 
+def _token_store():
+    try:
+        from . import token_store as _ts
+        return _ts if _ts.enabled() else None
+    except Exception:
+        return None
+
+
+def _hydrate_accounts(data: dict) -> dict:
+    """把加密库里的 refreshToken 解出来补进内存账号（文件里不存 refreshToken）。"""
+    ts = _token_store()
+    if not ts:
+        return data
+    rows = data.get("accounts")
+    if not isinstance(rows, list):
+        return data
+    for a in rows:
+        if not isinstance(a, dict):
+            continue
+        cred = a.get("credential")
+        if not isinstance(cred, dict):
+            continue
+        uid = str(a.get("id") or a.get("label") or "")
+        if not uid:
+            continue
+        try:
+            ts.hydrate(uid, cred)
+        except Exception:
+            pass
+    return data
+
+
 def read_pool() -> dict:
     try:
         with open(pool_path(), encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
         return {"accounts": []}
-    return data if isinstance(data, dict) else {"accounts": []}
+    return _hydrate_accounts(data if isinstance(data, dict) else {"accounts": []})
 
 
 def write_pool(pool: dict) -> str:
     path = pool_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    # 落文件前：refreshToken 先入加密库，再从内存 JSON 里清掉，文件永不出现明文
+    ts = _token_store()
+    if ts:
+        for a in pool.get("accounts") or []:
+            if not isinstance(a, dict):
+                continue
+            cred = a.get("credential")
+            if not isinstance(cred, dict):
+                continue
+            uid = str(a.get("id") or a.get("label") or "")
+            rt = str(cred.get("refreshToken") or "")
+            if uid and rt:
+                try:
+                    ts.put_refresh(uid, rt, expires_at_ms=int(cred.get("expiresAtMs") or 0))
+                except Exception:
+                    pass
+            if "refreshToken" in cred and cred.get("refreshToken"):
+                cred["refreshToken"] = ""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".minimax-pool-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

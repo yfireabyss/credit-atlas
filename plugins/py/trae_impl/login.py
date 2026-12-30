@@ -463,7 +463,16 @@ def persist_account(acc: dict) -> dict:
         pool = {"version": 1, "credentials": []}
     creds = pool.setdefault("credentials", [])
     dev = {k: acc.get(k) for k in ("devicePrivateKey", "devicePublicKey", "deviceId", "machineId") if acc.get(k)}
-    payload = {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+    refresh_tok = str(acc.get("refreshToken") or "")
+    stored_refresh = False
+    try:
+        from . import token_store as _ts
+        if _ts.enabled() and uid and refresh_tok:
+            stored_refresh = _ts.put_refresh(uid, refresh_tok, expires_at_ms=int(acc.get("expiresAtMs") or 0))
+    except Exception:
+        stored_refresh = False
+    payload = {"accessToken": acc.get("accessToken"),
+               "refreshToken": "" if stored_refresh else refresh_tok,
                "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
                "expiresAtMs": acc.get("expiresAtMs"), **dev}
     if phone:
@@ -492,6 +501,7 @@ def persist_account(acc: dict) -> dict:
     aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
     entry = {"platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
              "present": True, "enabled": True, "healthy": True, "status": "active",
+             "refreshable": bool(refresh_tok),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
     if phone:
         entry["credentialPhone"] = phone

@@ -1,7 +1,7 @@
 """WorkBuddy 令牌加密存储的插件侧封装（同进程调用，绝不暴露给 HTTP）。
 
-开关：settings.wb_token_store_enabled（环境变量 WB_TOKEN_STORE=1）。关闭时一切
-回退到 vault 明文文件，保证旧部署与单测行为不变。
+开关：settings.token_store_enabled（环境变量 TOKEN_STORE=1，兼容旧名 WB_TOKEN_STORE）。
+关闭时一切回退到 vault 明文文件，保证旧部署与单测行为不变。
 """
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ def _settings():
 
 def enabled() -> bool:
     st = _settings()
-    return bool(getattr(st, "wb_token_store_enabled", False))
+    return bool(getattr(st, "token_store_enabled", False))
 
 
 def _store():
     try:
-        return core("wb_token_store")
+        return core("token_store")
     except Exception:
         return None
 
@@ -32,7 +32,7 @@ def load(uid: str) -> dict | None:
         return None
     s = _store()
     try:
-        return s.load_tokens(uid) if s else None
+        return s.load_tokens("WorkBuddy", uid) if s else None
     except Exception:
         return None
 
@@ -44,7 +44,7 @@ def put(uid: str, access: str, refresh: str, *, expires_at_ms: int = 0,
         return False
     s = _store()
     try:
-        return bool(s.put_tokens(uid, access, refresh, expires_at_ms=expires_at_ms,
+        return bool(s.put_tokens("WorkBuddy", uid, access, refresh, expires_at_ms=expires_at_ms,
                                  refresh_expires_at_ms=refresh_expires_at_ms,
                                  refreshed_at_ms=refreshed_at_ms,
                                  domain=domain, nickname=nickname)) if s else False
@@ -58,7 +58,7 @@ def update_expiry(uid: str, *, expires_at_ms: int = 0, refresh_expires_at_ms: in
         return False
     s = _store()
     try:
-        return bool(s.update_expiry(uid, expires_at_ms=expires_at_ms,
+        return bool(s.update_expiry("WorkBuddy", uid, expires_at_ms=expires_at_ms,
                                     refresh_expires_at_ms=refresh_expires_at_ms,
                                     refreshed_at_ms=refreshed_at_ms)) if s else False
     except Exception:
@@ -70,7 +70,7 @@ def mark_revoked(uid: str, revoked_at: str = "") -> bool:
         return False
     s = _store()
     try:
-        return bool(s.mark_revoked(uid, revoked_at)) if s else False
+        return bool(s.mark_revoked("WorkBuddy", uid, revoked_at)) if s else False
     except Exception:
         return False
 
