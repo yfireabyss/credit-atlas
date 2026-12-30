@@ -257,6 +257,9 @@ async def api_platform_overview(request: Request):
     already_accounts = {_merge_key(c) for c in already_list}
     # 成功账号 = 今日「成功领取」或「已签（今天已领过）」的去重账号
     success_accounts = claimed_accounts | already_accounts
+    # 只返回过「已签」、今天没实际领到积分的账号：与 claimed 互斥，
+    # 这样 已领取账号 + 仅已签账号 == 成功账号，三列可以直接相加核对。
+    already_only_accounts = already_accounts - claimed_accounts
     attempted_accounts = {_merge_key(c) for c in today_checkins}
     failed_accounts = attempted_accounts - success_accounts
 
@@ -278,7 +281,7 @@ async def api_platform_overview(request: Request):
     def _prow(pf: str) -> dict:
         return pstats.setdefault(pf, {
             "platform": pf, "claimed": 0, "already": 0, "failed": 0,
-            "claimedAccounts": 0, "alreadyAccounts": 0, "successAccounts": 0,
+            "claimedAccounts": 0, "alreadyOnlyAccounts": 0, "successAccounts": 0,
             "attemptedAccounts": 0, "failedAccounts": 0, "gained": 0.0,
         })
 
@@ -303,7 +306,7 @@ async def api_platform_overview(request: Request):
         sa = ca | aa
         at = _pf_attempted.get(pf, set())
         row["claimedAccounts"] = len(ca)
-        row["alreadyAccounts"] = len(aa)
+        row["alreadyOnlyAccounts"] = len(aa - ca)
         row["successAccounts"] = len(sa)
         row["attemptedAccounts"] = len(at)
         row["failedAccounts"] = len(at - sa)
@@ -330,7 +333,7 @@ async def api_platform_overview(request: Request):
                          "already": len(already_list),
                          "failed": len(failed_list),
                          "claimedAccounts": len(claimed_accounts),
-                         "alreadyAccounts": len(already_accounts),
+                         "alreadyOnlyAccounts": len(already_only_accounts),
                          "successAccounts": len(success_accounts),
                          "failedAccounts": len(failed_accounts),
                          "gainedToday": round(sum(by_account.values()), 2),

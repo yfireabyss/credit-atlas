@@ -715,10 +715,10 @@ function checkinSection(accounts,history,settings,summary){
   var pfStats=Array.isArray(summary.platformStats)?summary.platformStats.slice():[];
   pfStats.sort(function(a,b){return (b.gained||0)-(a.gained||0)});
   var pfRows=pfStats.map(function(s){
-    return '<tr><td>'+ptag(s.platform||'')+'</td><td class="num">'+fmt(s.gained||0)+'</td><td class="num">'+fmt(s.claimedAccounts||0)+'</td><td class="num">'+fmt(s.alreadyAccounts||0)+'</td><td class="num">'+fmt(s.successAccounts||0)+'</td><td class="num">'+fmt(s.failedAccounts||0)+'</td></tr>';
+    return '<tr><td>'+ptag(s.platform||'')+'</td><td class="num">'+fmt(s.gained||0)+'</td><td class="num">'+fmt(s.claimedAccounts||0)+'</td><td class="num">'+fmt(s.alreadyOnlyAccounts||0)+'</td><td class="num">'+fmt(s.successAccounts||0)+'</td><td class="num">'+fmt(s.failedAccounts||0)+'</td></tr>';
   }).join('');
-  html+='<div class="card-head" style="margin-top:14px"><div><h4 style="margin:0">各平台今日积分</h4><p>按平台归并：获取积分、成功领取账号、已签账号、成功签到账号、失败账号</p></div></div>';
-  html+=pfRows?('<div class="table-wrap" style="margin-bottom:14px"><table class="table responsive-table"><thead><tr><th>平台</th><th>今日获取积分</th><th>成功领取账号</th><th>已签账号</th><th>成功签到账号</th><th>失败账号</th></tr></thead><tbody>'+pfRows+'</tbody></table></div>'):empty('今日暂无平台签到数据','执行签到后按平台汇总显示。','checkin');
+  html+='<div class="card-head" style="margin-top:14px"><div><h4 style="margin:0">各平台今日积分</h4><p>全部按账号去重。成功领取账号 + 仅已签账号 = 成功签到账号；同一账号同一天重复签到只算一次，因此列可相加核对。</p></div></div>';
+  html+=pfRows?('<div class="table-wrap" style="margin-bottom:14px"><table class="table responsive-table"><thead><tr><th>平台</th><th>今日获取积分</th><th>成功领取账号</th><th>仅已签账号</th><th>成功签到账号</th><th>失败账号</th></tr></thead><tbody>'+pfRows+'</tbody></table></div>'):empty('今日暂无平台签到数据','执行签到后按平台汇总显示。','checkin');
   // 自动签到总开关 + 每账号独立开关
   html+='<div class="card" style="border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px;background:rgba(127,227,196,.03)">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">'
