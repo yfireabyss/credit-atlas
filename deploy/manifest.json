@@ -40,7 +40,7 @@
   "backend_py/app/routers/gateway.py": "f684cda98de00c57834598c6d1118e04c5ded20b642f8b836a4ea3bb3dd5d4c4",
   "backend_py/app/routers/health.py": "38aa4ebd4fb52a2c22fb0b92860d3fcb75ec4189723afb022a9049cd364c4eda",
   "backend_py/app/routers/monitoring.py": "5ba5955e2b70659b81b9997325f163937318e541eb77de641317c1dda7821d2b",
-  "backend_py/app/routers/platform_settings.py": "f9e569bb6b765d3028d14ef0f27eb9887ce9d5021e73b2cd46d87d19602233dc",
+  "backend_py/app/routers/platform_settings.py": "63db9c14350b078dc9169bba38ff7da53c439f1638a936d7591109fc66007537",
   "backend_py/app/routers/plugins.py": "d1fe4cbc7b9da1c97fc70d018a1223b668212eb387e427bd0148b7155fa64a2c",
   "backend_py/app/routers/providers.py": "0c8f1bf1ea4704c354ff0e2b320a99868542de8f2674f2b7922d222024664552",
   "backend_py/app/routers/rotation.py": "48181bbd8cf9b883b5a141cb3584976fd4d4f48433a28a3870cf0572192a53ab",
@@ -56,7 +56,7 @@
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
   "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
-  "frontend/console.html": "aad4e7d035bb4377a92015561611f1a8e21ecd8362bfd2451226b97fb5061558",
+  "frontend/console.html": "728da28a7ad91e209ebd7970c0facf64c28ae78ac8da85df91e0742ff4fc6c81",
   "frontend/server.py": "4caa35a812c29fa004e0efc8af5cbe823a938b5b2d9d23c62f38caeac0ff38d2",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -130,6 +130,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "ffce29ea48966bd68ac603997d4bf5a7bf2a7b4ea1f22959c31904ae2cd5f1b8"
  },
- "generatedAt": "2026-12-30T04:47:15Z",
+ "generatedAt": "2026-12-30T04:49:42Z",
  "version": "0.2.1"
 }

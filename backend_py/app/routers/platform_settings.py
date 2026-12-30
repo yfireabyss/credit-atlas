@@ -269,6 +269,47 @@ async def api_platform_overview(request: Request):
         pf = k.split("|", 1)[0]
         by_platform_gain[pf] = round(by_platform_gain.get(pf, 0.0) + v, 2)
 
+    # 分平台明细：今日获取积分 / 领取账号 / 已签账号 / 成功账号 / 失败账号
+    def _pf(c: dict) -> str:
+        return str(c.get("platform") or "")
+
+    pstats: dict[str, dict] = {}
+
+    def _prow(pf: str) -> dict:
+        return pstats.setdefault(pf, {
+            "platform": pf, "claimed": 0, "already": 0, "failed": 0,
+            "claimedAccounts": 0, "alreadyAccounts": 0, "successAccounts": 0,
+            "attemptedAccounts": 0, "failedAccounts": 0, "gained": 0.0,
+        })
+
+    for c in claimed_list:
+        _prow(_pf(c))["claimed"] += 1
+    for c in already_list:
+        _prow(_pf(c))["already"] += 1
+    for c in failed_list:
+        _prow(_pf(c))["failed"] += 1
+    _pf_claimed: dict[str, set] = {}
+    for c in claimed_list:
+        _pf_claimed.setdefault(_pf(c), set()).add(_merge_key(c))
+    _pf_already: dict[str, set] = {}
+    for c in already_list:
+        _pf_already.setdefault(_pf(c), set()).add(_merge_key(c))
+    _pf_attempted: dict[str, set] = {}
+    for c in today_checkins:
+        _pf_attempted.setdefault(_pf(c), set()).add(_merge_key(c))
+    for pf, row in pstats.items():
+        ca = _pf_claimed.get(pf, set())
+        aa = _pf_already.get(pf, set())
+        sa = ca | aa
+        at = _pf_attempted.get(pf, set())
+        row["claimedAccounts"] = len(ca)
+        row["alreadyAccounts"] = len(aa)
+        row["successAccounts"] = len(sa)
+        row["attemptedAccounts"] = len(at)
+        row["failedAccounts"] = len(at - sa)
+        row["gained"] = round(float(by_platform_gain.get(pf, 0.0)), 2)
+    platform_stats = sorted(pstats.values(), key=lambda x: (-float(x.get("gained") or 0), x["platform"]))
+
     # 24h 网关请求统计
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     row24 = db.one("SELECT COUNT(*) AS count, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) AS ok FROM requests WHERE created_at >= %s", (since,)) or {}
@@ -293,7 +334,8 @@ async def api_platform_overview(request: Request):
                          "successAccounts": len(success_accounts),
                          "failedAccounts": len(failed_accounts),
                          "gainedToday": round(sum(by_account.values()), 2),
-                         "gainByPlatform": by_platform_gain},
+                         "gainByPlatform": by_platform_gain,
+                         "platformStats": platform_stats},
             "gateway": {"requests24h": cnt24,
                         "successRate": round(ok24 / cnt24 * 1000) / 10 if cnt24 else 100,
                         "activeUpstreams": sum(1 for u in upstreams if u.get("enabled") is not False and u.get("status") == "healthy"),

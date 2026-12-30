@@ -414,6 +414,7 @@ async function loadProviders(){try{var r=await api('/api/platform/providers');AL
 var EXTRA_PLATFORM_NAMES={qoder:'Qoder',codearts:'CodeArts',budou:'豆包',doubao:'豆包',lingxi:'WPS 灵犀',xiaohuanxiong:'小浣熊',teleagent:'天翼 AI',officeace:'OfficeAce',dumate:'DuMate',astudio:'AStudio',openai:'OpenAI',anthropic:'Anthropic',ofm:'OFM',omniroute:'OmniRoute','external-gateway':'外部聚合网关'};
 var EXTRA_PCOLOR={openai:'#9b8cff',anthropic:'#f2996a',ofm:'#5fd0e0',omniroute:'#e58bd8',qoder:'#b79cff',codearts:'#62c7ff',doubao:'#ff9a8a',lingxi:'#8fe388',xiaohuanxiong:'#ffd166',teleagent:'#79d7ff',officeace:'#c6a8ff',dumate:'#ffb38a',astudio:'#8fd3ff'};
 function providerOf(v){var k=String(v||'').toLowerCase();return PROVIDERS.find(function(p){return String(p.id).toLowerCase()===k||String(p.name||'').toLowerCase()===k})||null}
+function accountSupportsCheckin(a){var pl=providerOf(a&&a.platform);return !!(pl&&(pl.capabilities||[]).indexOf('checkin')>=0)}
 function platform(v){var p=providerOf(v);return p?p.name:(EXTRA_PLATFORM_NAMES[String(v||'').toLowerCase()]||v||'unknown')}
 function pcolor(v){var p=providerOf(v);return p?(p.color||'var(--muted)'):(EXTRA_PCOLOR[String(v||'').toLowerCase()]||'var(--muted)')}
 function ptag(v){var name=platform(v),col=pcolor(v);return '<span class="ptag" style="color:'+col+';border-color:'+col+'55;background:'+col+'18">'+esc(name)+'</span>'}
@@ -600,7 +601,7 @@ function chainStep(title,tone,detail,view){
 function autoManagePanel(s){
   s=s||{};
   var ack=s.checkinOwnerAcknowledged===true&&s.refreshOwnerAcknowledged===true;
-  var autoAcc=cache.accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
+  var autoAcc=cache.accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)&&accountSupportsCheckin(a)}).length;
   var refreshable=cache.accounts.filter(function(a){return a.refreshable===true}).length;
   var running=s.checkinEnabled===true||s.refreshEnabled===true;
   return '<section class="card" id="account-auto-manage" style="margin-bottom:16px;border-color:rgba(110,168,255,.28)"><div class="card-head"><div><h3>自动管理 <span class="badge '+(running?'ok':'no-dot')+'">'+(running?'运行中':'未启用')+'</span></h3>'
@@ -692,6 +693,7 @@ function checkinSection(accounts,history,settings,summary){
   var claimOkStatus=function(st){var k=String(st||'').toLowerCase();return k==='claimed'||k==='success'||k==='ok'||k==='成功'||k==='成功领取'};
   var okTodayList=todayList.filter(function(x){return x.ok===true&&claimOkStatus(x.status)});
   var okToday=summary.claimed!==undefined?n(summary.claimed):okTodayList.length;
+  var successAcc=summary.successAccounts!==undefined?n(summary.successAccounts):okAccountKeys;
   var gainedToday=n(summary.gainedToday);
   // 参与自动签到的账号数（分母）；未启用/停用的不算
   var autoCount=accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
@@ -700,15 +702,23 @@ function checkinSection(accounts,history,settings,summary){
   var todayCount=summary.today!==undefined?n(summary.today):todayList.length;
   // 当前参与自动签到的账号数：账号启用 + 账号级允许自动签到 + 账号存在
   var autoEnabled=settings.checkinEnabled!==false;
-  var autoReady=accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
+  var autoReady=accounts.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)&&accountSupportsCheckin(a)}).length;
   var html='<section class="card" id="account-checkin" style="margin-top:16px"><div class="card-head"><div><h3>签到</h3><p>平台签到执行与签到记录：今日已执行 '+fmt(todayCount)+' 次、成功 '+fmt(okToday)+' 条；支持逐账号签到，或点页面顶部「全部账号签到」批量执行。</p></div></div>';
   // KPI 卡片行
   html+='<div class="kpi-grid" style="margin-bottom:14px">'
     +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>今日获取积分</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(gainedToday)+'</div><div class="kpi-foot">今日签到成功领取累计（已领取不重复累计）</div></article>'
     +'<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>今日成功领取积分账号</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(okAccountKeys)+'</div><div class="kpi-foot">成功领取积分的账号数（去重）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>今日已成功签到</span><i class="kpi-icon">'+icon('success')+'</i></div><div class="kpi-value">'+fmt(okToday)+'</div><div class="kpi-foot">仅统计成功领取积分的记录（不含已签）</div></article>'
+    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>今日成功签到账号</span><i class="kpi-icon">'+icon('success')+'</i></div><div class="kpi-value">'+fmt(successAcc)+'</div><div class="kpi-foot">成功领取或今日已签的账号数（去重）</div></article>'
     +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>参与自动签到</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value" id="kpi-checkin-autoready">'+fmt(autoReady)+'</div><div class="kpi-foot">已启用且允许自动签到的账号</div></article>'
     +'</div>';
+  // 分平台今日积分明细（后端 platformStats 已按平台归并去重）
+  var pfStats=Array.isArray(summary.platformStats)?summary.platformStats.slice():[];
+  pfStats.sort(function(a,b){return (b.gained||0)-(a.gained||0)});
+  var pfRows=pfStats.map(function(s){
+    return '<tr><td>'+ptag(s.platform||'')+'</td><td class="num">'+fmt(s.gained||0)+'</td><td class="num">'+fmt(s.claimedAccounts||0)+'</td><td class="num">'+fmt(s.alreadyAccounts||0)+'</td><td class="num">'+fmt(s.successAccounts||0)+'</td><td class="num">'+fmt(s.failedAccounts||0)+'</td></tr>';
+  }).join('');
+  html+='<div class="card-head" style="margin-top:14px"><div><h4 style="margin:0">各平台今日积分</h4><p>按平台归并：获取积分、成功领取账号、已签账号、成功签到账号、失败账号</p></div></div>';
+  html+=pfRows?('<div class="table-wrap" style="margin-bottom:14px"><table class="table responsive-table"><thead><tr><th>平台</th><th>今日获取积分</th><th>成功领取账号</th><th>已签账号</th><th>成功签到账号</th><th>失败账号</th></tr></thead><tbody>'+pfRows+'</tbody></table></div>'):empty('今日暂无平台签到数据','执行签到后按平台汇总显示。','checkin');
   // 自动签到总开关 + 每账号独立开关
   html+='<div class="card" style="border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px;background:rgba(127,227,196,.03)">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">'
@@ -747,7 +757,7 @@ function refreshAccountsTable(){
 // 不然局部刷新只换了表格，旁边几个数字还是旧的。
 function updateAccountDerivedCounters(){
   var list=cache.accounts||[];
-  var autoReady=list.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
+  var autoReady=list.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)&&accountSupportsCheckin(a)}).length;
   var refreshable=list.filter(function(a){return a.refreshable===true}).length;
   var set=function(id,v){var el=document.getElementById(id);if(el)el.textContent=fmt(v)};
   set('kpi-checkin-autoready',autoReady);

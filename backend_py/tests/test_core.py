@@ -436,3 +436,7 @@ def test_overview_checkins_use_cst_date_and_account_counts(monkeypatch):
     assert c["attemptedAccounts"] == 3, c
     assert c["failedAccounts"] == 1, c
     assert c["gainedToday"] == 100.0, c
+    ps = {r["platform"]: r for r in c["platformStats"]}
+    assert ps["WorkBuddy"]["gained"] == 100.0 and ps["WorkBuddy"]["claimedAccounts"] == 1, ps
+    assert ps["WorkBuddy"]["alreadyAccounts"] == 1 and ps["WorkBuddy"]["successAccounts"] == 2, ps
+    assert ps["Trae"]["failedAccounts"] == 1 and ps["Trae"]["gained"] == 0.0, ps
