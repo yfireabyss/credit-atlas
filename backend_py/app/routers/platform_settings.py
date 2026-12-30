@@ -138,7 +138,8 @@ async def api_platform_models(request: Request):
     if err:
         return err
     # 控制台「平台模型目录」读 entries + summary；models 保留给旧调用方（同一批条目）
-    return {**platform_catalog(), "models": _platform_models(),
+    cat = platform_catalog()
+    return {**cat, "models": cat.get("entries") or [],
             "upstreams": get_platform().get("upstreams") or []}
 
 

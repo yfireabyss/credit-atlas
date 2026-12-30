@@ -2,6 +2,11 @@
 
 ## [0.2.1] - 2026-12-30
 
+### 轮换策略与模型目录
+- 网关选号接入轮换策略：`priority`（多级条件）/ `weighted` / `round-robin` / `least-recently-used` / 自定义策略，支持模型级 `rotation.strategy` 覆盖；运行态记录成功/失败/最近使用时间，连续失败达阈值自动冷却。
+- `/v1/models` 与平台模型目录稳定排序：上游供应商 → 模型名称 a-z → 模型版本；`/api/platform/models` 的 entries 与 models 同序。
+- 上下文长度选择：绑定声明 `contextOptions` 时 `/v1/models` 暴露 `context_length_options` 与 `default_context_length`；请求 `context_length` 校验并传递上游，非法返回 `400 invalid_context_length`；控制台模型目录支持逐平台配置可选长度。
+
 ### 版本化部署与更新
 - 新增 `VERSION`（唯一版本来源），`/health` 与 `/api/system/version` 回报版本号、提交、构建时间与源码指纹文件数。
 - 新增 `deploy/manifest.json` 源码指纹清单与 `scripts/gen_manifest.py`（生成 / `--verify` 校验），校验失败拒绝部署。

@@ -149,7 +149,7 @@ def sync_plugin_models(plugin_result: dict | None = None) -> int:
             # 插件修正声明（上下文窗口、思考档位）后能自动刷新旧数据；用户可改的
             # enabled / modelId / exposed 不受影响。
             owned = str(b.get("pluginManaged") or "") == pid
-            for key in ("contextWindow", "maxTokens", "input", "output", "tools", "reasoning",
+            for key in ("contextWindow", "contextOptions", "maxTokens", "input", "output", "tools", "reasoning",
                         "creditMultiplier", "description", "rate", "capabilities",
                         "embedding", "attachment"):
                 if key in spec and spec[key] is not None and (owned or key not in b):

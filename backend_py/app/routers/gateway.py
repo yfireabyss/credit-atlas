@@ -14,6 +14,7 @@ from .. import provider_hub
 from ..model_catalog import (
     EFFORT_ORDER, DEFAULT_INPUT_MODALITIES, DEFAULT_OUTPUT_MODALITIES,
     _binding_modalities, _binding_capabilities, _entry_reasoning, _reasoning_fields, _model_item, _platform_models,
+    model_item_sort_key,
 )
 
 router = APIRouter()
@@ -91,6 +92,8 @@ async def relay_models(request: Request):
                 auto_item["supports_tools"] = caps_tools
                 auto_item["capabilities"] = (["tools"] if caps_tools else []) + (["vision"] if caps_vision else [])
             items.append(auto_item)
+    auto_items = [it for it in items if it.get("auto")]
+    model_items = [it for it in items if not it.get("auto")]
     for e in entries:
         if not e.get("exposed"):
             continue
@@ -99,8 +102,10 @@ async def relay_models(request: Request):
             if not isinstance(bindings.get(p), dict) or bindings[p].get("enabled", True) is False:
                 continue
             tag = _platform_tag(p)
-            items.append(_model_item(e, p, tag))
-    return {"object": "list", "data": items}
+            model_items.append(_model_item(e, p, tag))
+    # 稳定排序：供应商 → 模型名称 a-z → 模型版本；自动档固定排在最前
+    model_items.sort(key=model_item_sort_key)
+    return {"object": "list", "data": auto_items + model_items}
 
 
 @router.post("/chat/completions")

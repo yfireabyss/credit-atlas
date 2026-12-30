@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from .platform_state import get_platform
 
 
@@ -117,6 +119,12 @@ def _model_item(entry: dict, platform: str, tag: str) -> dict:
             "platforms": [platform], "platform": platform, "available": True}
     if b.get("contextWindow"):
         item["context_length"] = int(b["contextWindow"])
+    opts = b.get("contextOptions")
+    if isinstance(opts, list):
+        vals = sorted({int(x) for x in opts if isinstance(x, (int, float)) and int(x) > 0})
+        if vals:
+            item["context_length_options"] = vals
+            item["default_context_length"] = int(b.get("contextWindow") or vals[-1])
     if b.get("maxTokens"):
         item["max_output_tokens"] = int(b["maxTokens"])
     # 输入/输出模态未声明时走默认值：输入默认「文本 + 图像」，输出默认「文本」。
@@ -174,6 +182,66 @@ def catalog_summary(entries: list[dict] | None = None) -> dict:
 
 def platform_catalog() -> dict:
     """对外模型目录投影：{"entries": [...], "summary": {...}}（控制台表格的唯一数据源）。"""
-    entries = _platform_models()
+    entries = sorted_entries(_platform_models())
     return {"entries": entries, "summary": catalog_summary(entries)}
 
+
+def _version_tuple(text: str) -> tuple:
+    """从模型 ID / 名称中提取版本号（数字元组），用于稳定排序的第三层。"""
+    nums = re.findall(r"\d+", str(text or ""))
+    return tuple(int(x) for x in nums[:4])
+
+
+def model_entry_sort_key(entry: dict) -> tuple:
+    """目录条目稳定排序：上游供应商 → 模型名称 a-z → 模型版本 → ID。"""
+    binds = entry.get("bindings") if isinstance(entry.get("bindings"), dict) else {}
+    providers = sorted(str(p).lower() for p in binds)
+    provider = providers[0] if providers else ""
+    name = str(entry.get("name") or entry.get("id") or "").lower()
+    return (provider, name, _version_tuple(entry.get("id") or entry.get("name") or ""), str(entry.get("id") or "").lower())
+
+
+def model_item_sort_key(item: dict) -> tuple:
+    """对外模型项稳定排序：供应商(platform) → 模型名称 a-z → 模型版本 → ID。"""
+    name = str(item.get("base_name") or item.get("name") or item.get("id") or "").lower()
+    return (str(item.get("platform") or "").lower(), name, _version_tuple(item.get("id") or name), str(item.get("id") or "").lower())
+
+
+def sorted_entries(entries: list[dict]) -> list[dict]:
+    """模型目录条目按稳定规则排序。"""
+    return sorted([e for e in (entries or []) if isinstance(e, dict)], key=model_entry_sort_key)
+
+
+def context_options(binding: dict | None) -> list[int]:
+    """绑定声明的可选上下文长度（升序去重）；未声明返回空列表。"""
+    if not isinstance(binding, dict):
+        return []
+    opts = binding.get("contextOptions")
+    if not isinstance(opts, list):
+        return []
+    out: list[int] = []
+    for x in opts:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in out:
+            out.append(v)
+    return sorted(out)
+
+
+def validate_context_length(body: dict, binding: dict | None) -> tuple[int | None, str]:
+    """校验请求体 context_length；返回 (值, 错误信息)。未传时返回 (None, "")。"""
+    if not isinstance(body, dict) or body.get("context_length") is None:
+        return None, ""
+    raw = body.get("context_length")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None, "context_length 必须是正整数"
+    if value <= 0:
+        return None, "context_length 必须是正整数"
+    opts = context_options(binding)
+    if opts and value not in opts:
+        return None, f"该模型不支持的 context_length={value}，可选：{', '.join(str(x) for x in opts)}"
+    return value, ""

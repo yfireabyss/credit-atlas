@@ -167,16 +167,39 @@ def _stream_timeout_ms() -> int:
     return max(30000, int(settings.default_web_timeout_ms or 300000))
 
 
-def _order_accounts(accounts: list[dict]) -> list[dict]:
-    """可用账号排序：未冷却优先 → 健康优先 → 优先级；全部在冷却时仍按冷却最早结束的先试，避免全站 502。"""
-    now = time.time()
-    def key(a):
-        cid = str(a.get("id") or a.get("accountId"))
-        row_cd = int(a.get("cooldownUntil") or 0) / 1000.0
-        cool_until = max(_ACCOUNT_COOLDOWN.get(cid, 0), row_cd)
-        cooling = 1 if cool_until > now else 0
-        return (cooling, cool_until, 0 if a.get("healthy") else 1, a.get("priority") or 100)
-    return sorted(accounts, key=key)
+def _order_accounts(accounts: list[dict], data: dict | None = None, entry: dict | None = None) -> list[dict]:
+    """可用账号排序：冷却/健康优先，其后按轮换策略（priority/weighted/round-robin/LRU/自定义）逐级比较。"""
+    try:
+        from . import rotation_state as _rs
+        return _rs.order_accounts(accounts, data if isinstance(data, dict) else get_platform(), entry)
+    except Exception:
+        now = time.time()
+        def key(a):
+            cid = str(a.get("id") or a.get("accountId"))
+            row_cd = int(a.get("cooldownUntil") or 0) / 1000.0
+            cool_until = max(_ACCOUNT_COOLDOWN.get(cid, 0), row_cd)
+            cooling = 1 if cool_until > now else 0
+            return (cooling, cool_until, 0 if a.get("healthy") else 1, a.get("priority") or 100)
+        return sorted(accounts, key=key)
+
+
+
+
+def _note_rotation(acc: dict, ok: bool, error: str = "") -> None:
+    """记录一次选号结果（成功/失败）到轮换运行态；失败达到阈值时按设置冷却账号。"""
+    try:
+        from . import rotation_state as _rs
+        _rs.record_rotation(acc, ok, error)
+        if not ok:
+            data = get_platform() or {}
+            policy = _rs.resolve_rotation_policy(data, None)
+            rec = _rs.runtime_state_map(data).get(_rs._rt_key(acc)) or {}
+            if policy.get("enabled", True) is not False and int(rec.get("consecutiveFailures") or 0) >= max(1, int(policy.get("failureThreshold") or 3)):
+                aid = str(acc.get("id") or acc.get("accountId") or "")
+                if aid:
+                    _mark_cooldown(aid, max(1.0, float(policy.get("cooldownMs") or 1800000) / 1000.0))
+    except Exception:
+        pass
 
 
 def _mark_account_cooldown(acc: dict, until_ms: int | None, reason: str = "muted") -> None:
@@ -513,6 +536,17 @@ async def relay_chat(request: Request, path: str, body: dict | None = None) -> A
 
 async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
     platform = str(entry.get("platform") or "").lower()
+    try:
+        from .model_catalog import validate_context_length
+        value, err = validate_context_length(body, entry.get("binding") or {})
+        if err:
+            raise RelayError(400, err, "invalid_context_length")
+        if value is not None:
+            body["context_length"] = value
+    except RelayError:
+        raise
+    except Exception:
+        pass
     status = 200
     err = None
     streaming = bool(body.get("stream"))
@@ -709,7 +743,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     path=path, error=f"{hook.get('platform') or platform_id} 无可轮换账号（共 {len(pool)} 个）",
                     owner=vkey.get("owner"))
         raise RelayError(st, pub_msg, pub_code)
-    accounts = _order_accounts(accounts)
+    accounts = _order_accounts(accounts, data, entry)
     affinity_key = _cache_affinity_key(str(entry.get("upstreamModel") or model), body)
     accounts = _affinity_prefer(accounts, affinity_key)
     timeout_ms = _stream_timeout_ms()
@@ -768,6 +802,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                             pass
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
+                    _note_rotation(acc, False, str(e))
                     if got_slot:
                         try: slot.release()
                         except Exception: pass
@@ -778,6 +813,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         got_global = False
                     continue
                 _remember_affinity(affinity_key, aid)
+                _note_rotation(acc, True)
                 try:
                     from . import keepalive as _ka
                     _ka.note_activity(acc)
@@ -852,6 +888,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("上游返回空消息")
             _remember_affinity(affinity_key, aid)
+            _note_rotation(acc, True)
             try:
                 from . import keepalive as _ka
                 _ka.note_activity(acc)
@@ -926,6 +963,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         hook["on_rate_limit"](acc, entry, model_id, msg)
                 except Exception:
                     pass
+            _note_rotation(acc, False, msg)
             if got_slot:
                 try: slot.release()
                 except Exception: pass
@@ -1027,7 +1065,8 @@ def _load_catalog() -> dict:
                     break
         out[str(bid)] = {"id": bid, "platform": next(iter(bindings), "") if isinstance(bindings, dict) else "",
                          "upstreamModel": first.get("modelId") or bid, "upstream": up,
-                         "binding": first, "alias": False, "tag": ""}
+                         "binding": first, "alias": False, "tag": "",
+                         "rotation": e.get("rotation") if isinstance(e.get("rotation"), dict) else {}}
         for p, b in (bindings.items() if isinstance(bindings, dict) else []):
             tag = _platform_tag(p)
             bup = b.get("upstream") or up
@@ -1037,7 +1076,8 @@ def _load_catalog() -> dict:
                         bup = {"baseUrl": u["baseUrl"], "apiKey": u.get("apiKey") or u.get("key") or ""}
                         break
             out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup,
-                                   "binding": b, "alias": True, "tag": tag}
+                                   "binding": b, "alias": True, "tag": tag,
+                                   "rotation": e.get("rotation") if isinstance(e.get("rotation"), dict) else {}}
     return out
 
 

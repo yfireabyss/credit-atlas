@@ -92,6 +92,8 @@ def anthropic_to_openai_request(body: dict, model_override: str | None = None) -
         out["thinking"] = src["thinking"]
     if src.get("reasoning_effort") is not None:
         out["reasoning_effort"] = src["reasoning_effort"]
+    if src.get("context_length") is not None:
+        out["context_length"] = src["context_length"]
 
     if src.get("system") is not None:
         text = _content_to_text(src.get("system"))
@@ -413,6 +415,8 @@ def responses_request_to_chat(body: dict) -> dict:
         chat["temperature"] = src["temperature"]
     if src.get("top_p") is not None:
         chat["top_p"] = src["top_p"]
+    if src.get("context_length") is not None:
+        chat["context_length"] = src["context_length"]
     if isinstance(src.get("reasoning"), dict) and isinstance(src["reasoning"].get("effort"), str):
         chat["reasoning_effort"] = src["reasoning"]["effort"]
     chat["stream"] = False
