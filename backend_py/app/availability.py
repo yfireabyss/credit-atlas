@@ -290,8 +290,10 @@ def clear_in_snapshot(data: dict, acc: dict) -> int:
         n = 0
         rec = box.get(key_acct)
         if isinstance(rec, dict):
-            box.pop(key_acct, None)
-            n += 1
+            # 与 on_probe_ok 同口径：chat 来源的失效记录不由计费探活清除。
+            if str(rec.get("source") or "") != "chat":
+                box.pop(key_acct, None)
+                n += 1
         for k in list(box.keys()):
             r = box.get(k)
             if not isinstance(r, dict):
@@ -305,6 +307,32 @@ def clear_in_snapshot(data: dict, acc: dict) -> int:
                 box.pop(k, None)
                 n += 1
         return n
+    except Exception:
+        return 0
+
+
+def clear_chat_auth_on_reauth(acc: dict) -> int:
+    """重新授权成功后清掉该账号 **chat 来源** 的账号级失效记录。
+
+    新令牌是一次新机会：上游若只是把这枚旧令牌标了风控，换新令牌后应当重新参与轮换；
+    若新令牌也立刻被拒，chat 路径会再写一条新的 chat 来源记录（failCount 继续累加）。
+    """
+    try:
+        key_acct = make_key(acc, None, "account")
+        removed = [0]
+
+        def mutate(d: dict) -> int:
+            box = d.get("accountAvailability")
+            if not isinstance(box, dict):
+                return 0
+            rec = box.get(key_acct)
+            if isinstance(rec, dict) and str(rec.get("source") or "") == "chat":
+                box.pop(key_acct, None)
+                removed[0] = 1
+            return removed[0]
+
+        update_platform(mutate)
+        return removed[0]
     except Exception:
         return 0
 
@@ -323,8 +351,13 @@ def on_probe_ok(acc: dict) -> int:
             n = 0
             rec = box.get(key_acct)
             if isinstance(rec, dict):
-                box.pop(key_acct, None)
-                n += 1
+                # **只清非 chat 来源的失效记录**：billing 探活 200 只能证明计费端点认这枚令牌，
+                # 不能证明对话通道可用。上游对「计费能用、对话被拒」的令牌（风控标记）也返回 200
+                # —— 2026-12-30 晚 0795 就是被 billing 探活「探活通过」后又放回轮换，随即 402/503。
+                # chat 来源的记录要等重新授权（新令牌给新机会）才清。
+                if str(rec.get("source") or "") != "chat":
+                    box.pop(key_acct, None)
+                    n += 1
             for k in list(box.keys()):
                 r = box.get(k)
                 if not isinstance(r, dict):
