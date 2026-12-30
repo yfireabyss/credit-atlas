@@ -46,18 +46,27 @@ async def refresh_platform_rates() -> dict:
             if not isinstance(b, dict):
                 continue
             native = b.get("modelId")
-            rate = outcome.get("rates", {}).get(native, outcome.get("rates", {}).get(e.get("id")))
-            if rate is None:
-                continue
-            if b.get("creditMultiplier") != rate:
-                b["creditMultiplier"] = rate
-                b["rateUpdatedAt"] = _now_iso()
-                updated += 1
+            # 上下文窗口：插件声明（如 Trae 上游 context_window_tokens）→ 写回绑定的
+            # contextWindow（max 优先、其次 dev）。用户在控制台手工改过的值（contextWindowCustom=true）
+            # 不被自动刷新覆盖——上下文长度是可自定义参数。
+            ctx_map = outcome.get("contexts") or {}
+            if isinstance(ctx_map, dict):
+                ctx = ctx_map.get(native) or ctx_map.get(e.get("id"))
+                if isinstance(ctx, dict) and not b.get("contextWindowCustom"):
+                    cw = ctx.get("max") or ctx.get("dev")
+                    if isinstance(cw, (int, float)) and cw > 0 and b.get("contextWindow") != int(cw):
+                        b["contextWindow"] = int(cw)
+                        b["contextWindowUpdatedAt"] = _now_iso()
             rs_map = outcome.get("reasoning") or {}
             if rs_map:
                 rs = rs_map.get(native) or rs_map.get(e.get("id"))
                 if rs:
                     b["reasoning"] = rs
+            rate = outcome.get("rates", {}).get(native, outcome.get("rates", {}).get(e.get("id")))
+            if rate is not None and b.get("creditMultiplier") != rate:
+                b["creditMultiplier"] = rate
+                b["rateUpdatedAt"] = _now_iso()
+                updated += 1
     at = _now_iso()
     summary = {pid: {"ok": bool((o or {}).get("ok")), "error": (o or {}).get("error", ""),
                      "count": len((o or {}).get("rates", {}) or {})} for pid, o in outcomes.items()}
@@ -98,4 +107,3 @@ async def _rate_refresh_scheduler_loop():
             await asyncio.sleep(max(1.0, interval / 1000.0))
         except asyncio.CancelledError:
             return
-

@@ -39,6 +39,18 @@ def parse_trae_rate(display_contact_config) -> float | None:
         return None
 
 
+def parse_trae_context_window(raw) -> dict:
+    """上游模型目录的上下文窗口：{"dev": N, "max": M}（N 为默认档，M 为 max 档上限）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for k in ("dev", "max"):
+        v = raw.get(k)
+        if isinstance(v, (int, float)) and v > 0:
+            out[k] = int(v)
+    return out
+
+
 async def fetch_trae_rates(timeout: float = 20.0) -> dict:
     import hashlib
     creds = _list_trae_creds()
@@ -67,6 +79,7 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                 "x-uid": uid, "x-request-id": req_id, "x-trae-request-id": req_id, "Accept": "application/json",
             }
             merged: dict[str, float] = {}
+            contexts: dict[str, dict] = {}
             any_ok = False
             failed = ""
             for fn in TRAE_FUNCTIONS:
@@ -86,11 +99,13 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                         rate = parse_trae_rate(row.get("display_contact_config"))
                         if rate is not None and mid not in merged:
                             merged[mid] = rate
+                        cw = parse_trae_context_window(row.get("context_window_tokens"))
+                        if cw and mid not in contexts:
+                            contexts[mid] = cw
                 except Exception as exc:
                     failed = str(exc)[:160]
-            if any_ok and merged:
-                return {"ok": True, "rates": merged, "error": ""}
+            if any_ok and (merged or contexts):
+                return {"ok": True, "rates": merged, "contexts": contexts, "error": ""}
             last_error = failed or "Trae 目录未返回费率"
-    return {"ok": False, "rates": {}, "error": f"Trae 费率读取失败：{last_error}"}
-
+    return {"ok": False, "rates": {}, "contexts": {}, "error": f"Trae 费率读取失败：{last_error}"}
 
