@@ -53,7 +53,7 @@
   "backend_py/app/routers/virtual_keys.py": "382b90c60d0f293e3424c1c1611764dbda81535b673da5d652fe4bc92e90dc57",
   "backend_py/app/security.py": "60c0c9b5cb4242f71fb8c7ade45d29b09bf222a70b984d0f510c02c87b8b55dd",
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
-  "backend_py/app/token_store.py": "8a99fc48b00f7d6a8dd5d819efb62ba655cd30e3d9e6fe5f42d7d1003e005905",
+  "backend_py/app/token_store.py": "dbf866d8d00a4c20243bbc96451c1abca577a76dc3011ca4e36d251cf53799d0",
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "9eb05891ca728a7a215632e230b5b775f692aae8b0ffcdc13ea7ac62bc45dd3b",
@@ -134,6 +134,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T09:53:29Z",
+ "generatedAt": "2026-12-30T09:58:15Z",
  "version": "0.2.6"
 }
