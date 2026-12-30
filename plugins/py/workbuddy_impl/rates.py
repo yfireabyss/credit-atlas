@@ -9,6 +9,15 @@ PRODUCT_UA = "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0"
 EFFORT_LADDER = ["low", "medium", "high", "xhigh", "max"]
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 def parse_workbuddy_credits(value):
     if not isinstance(value, str):
         return None
@@ -18,7 +27,8 @@ def parse_workbuddy_credits(value):
     try:
         n = float(m.group(1))
         return n if n >= 0 else None
-    except Exception:
+    except Exception as exc:
+        _log_error("workbuddy_credits_parse_failed", exc, value=str(value)[:80])
         return None
 
 
@@ -58,7 +68,8 @@ def _list_workbuddy_docs():
             doc = json.load(open(os.path.join(d, name), encoding="utf-8"))
             if (doc.get("auth") or {}).get("accessToken") and (doc.get("account") or {}).get("uid"):
                 out.append(doc)
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_rates_doc_read_failed", exc, file=name)
             continue
     return out
 

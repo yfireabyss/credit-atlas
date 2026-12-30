@@ -57,16 +57,26 @@ def on_load(ctx):
     media_mod = importlib.reload(media_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
+    def _log_error(event, exc=None, **context):
+        try:
+            from workbuddy_impl._core import core as _core
+            _core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                     origin="plugin", **context)
+        except Exception:
+            pass
+
     ps = None
     try:
         ps = _platform_module()
-    except Exception:
+    except Exception as exc:
+        _log_error("workbuddy_platform_module_failed", exc)
         ps = None
 
     def _data():
         try:
             return ps.get_platform() if ps is not None else {}
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_platform_read_failed", exc)
             return {}
 
     def _wb_accounts(data):
@@ -185,7 +195,8 @@ def on_load(ctx):
         try:
             from workbuddy_impl._core import core as _core_fn
             return _core_fn("config")
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_config_module_failed", exc)
             return None
 
     async def growth_summary_route(request):

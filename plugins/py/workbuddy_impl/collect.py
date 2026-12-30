@@ -11,6 +11,15 @@ from . import direct
 CST = timezone(timedelta(hours=8))
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 def _p2(ms: float) -> str:
     return datetime.fromtimestamp(ms / 1000.0, CST).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -30,8 +39,8 @@ def _display_name(raw: str, uid: str = "") -> str:
                 return str(mp[uid])
             if raw and mp.get(raw):
                 return str(mp[raw])
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("workbuddy_phone_map_read_failed", exc, uid=uid)
     return raw
 
 
@@ -62,7 +71,8 @@ def _docs() -> list[dict]:
             if (doc.get("auth") or {}).get("accessToken") and (doc.get("account") or {}).get("uid"):
                 doc["_file"] = name
                 out.append(doc)
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
     return out
 

@@ -27,17 +27,26 @@ async def complete_attempt(handle: dict, model_id: str, body: dict, timeout_ms: 
     return await direct.chat_complete(handle["doc"], handle["salt"], model_id, body, timeout_ms)
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 def on_success(acc: dict, entry: dict, model_id: str) -> None:
     try:
         free_quota.note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
                                           (entry.get("binding") or {}))
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("workbuddy_free_quota_note_failed", exc, modelId=model_id)
 
 
 def on_rate_limit(acc: dict, entry: dict, model_id: str, msg: str) -> None:
     try:
         free_quota.note_free_model_window(acc.get("id") or acc.get("accountId"), "workbuddy", model_id,
                                           entry.get("binding") or {}, free_quota._parse_reset(msg))
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_error("workbuddy_free_quota_note_failed", exc, modelId=model_id)

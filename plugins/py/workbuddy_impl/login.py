@@ -10,6 +10,15 @@ WB_GLOBAL_BASE = "https://www.workbuddy.ai"
 WB_API_PREFIX = "/v2/plugin"
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
+
 async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
     """开始 WorkBuddy 授权：申请 state 并返回授权链接；region 也可传账号 dict 以按其域名选 global/cn。"""
     al = core("account_login")
@@ -81,7 +90,8 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
             if al._first_str(p, ["uid", "Uid", "userId", "UserID"]):
                 profile = p
                 break
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_login_profile_fetch_failed", exc, path=path)
             continue
     uid = (al._first_str(profile, ["uid", "Uid", "userId", "UserID"])
            or al._first_str(jwt, ["sub", "Sub"]) or al._first_str(jwt, ["uid", "Uid"]))

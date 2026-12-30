@@ -27,7 +27,8 @@ def _parse_reset(text: str) -> int | None:
         # 文案里的时间通常是 UTC+8
         ts = int(dt.timestamp() * 1000) - 8 * 3600 * 1000
         return ts if ts > _now_ms() else None
-    except Exception:
+    except Exception as exc:
+        _log_error("workbuddy_free_quota_reset_parse_failed", exc, text=str(text)[:120])
         return None
 
 
@@ -38,7 +39,8 @@ def note_free_model_window(account_id: str, platform: str, model_id: str, bindin
     if isinstance(binding, dict):
         try:
             rate = float(binding.get("creditMultiplier"))
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_free_quota_rate_parse_failed", exc, modelId=str(model_id))
             rate = None
     if rate != 0:
         return

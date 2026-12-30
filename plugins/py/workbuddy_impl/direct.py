@@ -11,6 +11,16 @@ APP_VERSION = "5.8.3"
 DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
 FALLBACK_SYSTEM_PROMPT = "You are a helpful assistant."
 
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        from ._core import core as _core
+        _core("error_log").error(event, exc, component="workbuddy", plugin_id="workbuddy",
+                                 origin="plugin", **context)
+    except Exception:
+        pass
+
 CHANNEL_BANNED_OPENINGS = [
     "you are an ai agent powered by deepseek harness",
     "you are claude code, anthropic's official cli for claude",
@@ -90,7 +100,8 @@ def prepare_body(parsed_body: dict) -> dict:
 def _stable_conversation_id(body_json: str) -> str | None:
     try:
         parsed = json.loads(body_json)
-    except Exception:
+    except Exception as exc:
+        _log_error("workbuddy_stable_conversation_id_failed", exc)
         return None
     model = parsed.get("model") if isinstance(parsed, dict) else ""
     msgs = parsed.get("messages") if isinstance(parsed, dict) else None
@@ -211,7 +222,8 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
                     continue
                 try:
                     chunk = json.loads(payload)
-                except Exception:
+                except Exception as exc:
+                    _log_error("workbuddy_stream_chunk_parse_failed", exc, modelId=model_id)
                     continue
                 yield _openai_chunk(chunk, model_id)
         for line in buffer.split("\n"):
@@ -221,8 +233,8 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
                 if payload and payload != "[DONE]":
                     try:
                         yield _openai_chunk(json.loads(payload), model_id)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _log_error("workbuddy_tail_chunk_parse_failed", exc, modelId=model_id)
 
 
 def _normalize_usage(raw: dict) -> dict:
@@ -352,8 +364,8 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
             salt = str(doc.get("salt") or "")
             if doc.get("version") == 1 and len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
                 return salt
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_error("workbuddy_device_salt_read_failed", exc, path=path)
     return None
 
 
@@ -374,7 +386,8 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
             doc = json.load(open(os.path.join(directory, name), encoding="utf-8"))
             if str((doc.get("account") or {}).get("uid") or "") == str(account_id) or str(doc.get("accountId") or "") == str(account_id):
                 return {"doc": doc, "file": os.path.join(directory, name)}
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
     return None
 
@@ -430,8 +443,8 @@ async def search_with_account(doc: dict, query: str, max_results: int = 10, agen
                 try:
                     c = json.loads(data).get("synthesis", {}).get("content")
                     if isinstance(c, str): synthesis = c
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_error("workbuddy_search_synthesis_parse_failed", exc)
         if not synthesis:
             return {"ok": False, "status": 502, "error": "综述搜索没有返回内容"}
         import re as _re

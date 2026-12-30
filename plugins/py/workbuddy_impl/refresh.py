@@ -57,7 +57,8 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
         try:
             with open(path, encoding="utf-8") as f:
                 doc = json.load(f)
-        except Exception:
+        except Exception as exc:
+            _log_error("workbuddy_refresh_vault_doc_read_failed", exc, file=fname)
             continue
         au = doc.get("auth") if isinstance(doc, dict) else None
         if not isinstance(au, dict) or not au.get("refreshToken"):
