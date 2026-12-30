@@ -119,7 +119,8 @@ except Exception: pass' 2>/dev/null || true)"
     say "Release 未附资产，改用源码包 v$TARGET"
     curl -fsSL -m 120 -o "$WORK/src.tar.gz" "$API/tarball/v$TARGET"
     mkdir -p "$WORK/src"
-    if tar tzf "$WORK/src.tar.gz" 2>/dev/null | grep -qx 'VERSION'; then
+    tar tzf "$WORK/src.tar.gz" > "$WORK/list.txt" 2>/dev/null || true
+    if grep -qx 'VERSION' "$WORK/list.txt"; then
       tar xzf "$WORK/src.tar.gz" -C "$WORK/src"
     else
       tar xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1
@@ -129,8 +130,9 @@ except Exception: pass' 2>/dev/null || true)"
   if [ -z "$SRC" ]; then
     mkdir -p "$WORK/src"
     # 发布资产可能是平铺 tar（顶层直接是 VERSION/backend_py）或带一个顶层目录（GitHub tarball）。
-    top="$(tar tzf "$WORK/$PKG" 2>/dev/null | head -1 | cut -d/ -f1)"
-    if [ "$top" = "VERSION" ] || tar tzf "$WORK/$PKG" 2>/dev/null | grep -qx 'VERSION'; then
+    tar tzf "$WORK/$PKG" > "$WORK/list.txt" 2>/dev/null || true
+    top="$(head -1 "$WORK/list.txt" | cut -d/ -f1)"
+    if [ "$top" = "VERSION" ] || grep -qx 'VERSION' "$WORK/list.txt"; then
       tar xzf "$WORK/$PKG" -C "$WORK/src"
     else
       tar xzf "$WORK/$PKG" -C "$WORK/src" --strip-components=1
