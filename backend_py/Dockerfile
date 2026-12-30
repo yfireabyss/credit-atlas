@@ -27,6 +27,7 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debia
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend_py/app ./app
+COPY --from=crypto-builder /build/_token_crypto.cpython-312-x86_64-linux-gnu.so ./app/
 # 加密模块以编译产物（.so）随镜像发布；源码不进发行镜像（构建上下文里即使有也删掉）
 RUN rm -f /app/app/_token_crypto.py && ls /app/app/_token_crypto*.so
 # 版本号 / 源码指纹 / 变更记录随镜像一起发布：/health 与 /api/system/version 据此回报当前版本
