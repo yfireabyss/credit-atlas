@@ -457,6 +457,7 @@ def _reset_time_cst(msg: str) -> str:
 def _public_upstream_error(last_err: str, entry: dict | None = None) -> tuple[int, str, str]:
     """对外错误不暴露具体后台供应商与上游原文，只给中性提示（细节只写服务端日志/请求表）。"""
     msg = str(last_err or "")
+    lower = msg.lower()
     gate = _upstream_gate_code(msg)
     if gate == 1005:
         return 403, "该模型当前账号套餐不可用，请更换模型后重试", "model_plan_required"
@@ -483,7 +484,9 @@ def _public_upstream_error(last_err: str, entry: dict | None = None) -> tuple[in
             if when:
                 return 429, f"该免费模型今日额度已用尽，将于 {when} 重置，或改用其他模型", "free_quota_exhausted"
         return 429, "请求过于频繁，请稍后重试", "rate_limited"
-    if "401" in msg or "403" in msg or "invalid" in msg:
+    if _is_auth_error(msg):
+        return 503, "上游账号凭据已失效，请重新授权或更换账号", "upstream_auth_invalid"
+    if "401" in msg or "403" in msg or "invalid" in lower:
         return 503, "服务暂时不可用，请稍后重试", "upstream_unavailable"
     if "timeout" in msg.lower() or "timed out" in msg.lower():
         return 504, "请求超时，请稍后重试", "upstream_timeout"
@@ -906,8 +909,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
                                     path=path, error=text[:300], owner=vkey.get("owner"))
                         raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
-                    if _upstream_gate_code(text) is None and _is_auth_error(text) and _auth_is_account_scope(text):
-                        _mark_account_invalid(acc, "auth", text)
+                    if _is_auth_error(text) and _auth_is_account_scope(text):
+                        if _upstream_gate_code(text) is None:
+                            _mark_account_invalid(acc, "auth", text)
                     elif _is_muted_body(text):
                         try:
                             _until = _parse_reset_simple(text)

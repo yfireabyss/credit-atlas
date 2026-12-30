@@ -387,6 +387,11 @@ def classify_failure(msg: str) -> str:
 def auth_is_account_scope(msg: str) -> bool:
     """401 鉴权是否账号级（凭据失效）；仅模型权限/套餐受限则按账号+模型粒度。"""
     lower = str(msg or "").lower()
+    # 网关层 401 HTML（APISIX/openresty「401 Authorization Required」）：凭据/会话被上游整体拒绝，
+    # 属于账号级失效，不是某个模型的权限问题。
+    if "401 authorization required" in lower or (
+            "<html" in lower and ("401" in lower or "authorization required" in lower)):
+        return True
     return any(k in lower for k in ("invalid token", "invalid access token", "unauthorized",
                                    "invalid_grant", "invalid api key", "authentication failed",
                                    "not able to authenticate", "code=1001",

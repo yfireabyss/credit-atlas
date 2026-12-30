@@ -9,7 +9,7 @@
   "backend_py/app/api.py": "9e6a709b82dfb65db2c17d57bda8f856410ffa5b1e90dedfdddbaf0d2e1486ba",
   "backend_py/app/api_deps.py": "e06f4f46695e1169259ac6446d57394279431ee5d48c348e6a54fbe580a504b9",
   "backend_py/app/audio.py": "af0ea845c04605d1818b7d27f98bbce5e9ee3e32ccc010fc10e2caba346df111",
-  "backend_py/app/availability.py": "67bacd4b904a208e96fb6fb272e9fc3b6cbd8d2b4ae8aa312cdafe0f024a949b",
+  "backend_py/app/availability.py": "9315a54790e5b5ca90dcf9cb83dd03c82261a7d2ed77f11f465a826973e67992",
   "backend_py/app/cache_store.py": "f0309254b17efc89c39124f4817a40823d1086be4d8b8eec04ad60dcd7b749bb",
   "backend_py/app/checkins.py": "9813220c5f25e19bcb5a4aef24f7221252d1a72d1aa607a94a346baad15bda8c",
   "backend_py/app/collectors.py": "a920d71f39a097af85c4f2180f09280748b3b86f872df90aefd2bcf9dc3a4850",
@@ -18,7 +18,7 @@
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
   "backend_py/app/device.py": "a66bae3384a092761d03bfb65f006910a35a6b01e9ee1e028f16cbbcc31f3bf4",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
-  "backend_py/app/gateway.py": "284e3bd53df28af00e508ced94c445bb9b8946a642fd408808aa1f106411b4c1",
+  "backend_py/app/gateway.py": "1d22e0e293371c64d04eb8893a4f6a08c40a53bf81a7155ffd2e391c18aa7b56",
   "backend_py/app/keepalive.py": "08cce504bda3e8480502662ec16385c6912aef3c0ef5ff3db9a22a79caa24ba1",
   "backend_py/app/local_gateway.py": "14acb45d252c7e27ae180bb5123a5662360b576643b3e8e8aab6404710b7e106",
   "backend_py/app/main.py": "7c2b35acc73aad2de23a0d40fa2e1acc22f50c8980f12bd636d14d30a2423a38",
@@ -118,7 +118,7 @@
   "plugins/py/workbuddy_impl/growth.py": "850f05b58950df33082de6115c668c4cb35a52ee5f8a9226d47e7dc98f69d816",
   "plugins/py/workbuddy_impl/login.py": "a76e4a5814d8af18919b95980edc0a420f0e087613b48251bccc42aede2da8f7",
   "plugins/py/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
-  "plugins/py/workbuddy_impl/probe.py": "1b758cb8dce2cc1de8228f108d10e86b96a413cf7b400e473ec5597d99f2d2cc",
+  "plugins/py/workbuddy_impl/probe.py": "8c8015feff0106fd919cf1bac16f2d8584e0e40c1f559fa91ed01321b3e783d1",
   "plugins/py/workbuddy_impl/rates.py": "fb4e7ff512ff233ee584b1b30a29f57474242c5caad3a23af7dec060608099af",
   "plugins/py/workbuddy_impl/refresh.py": "5bf2ad2bf7a87c180ac4322a1f3eadcf8d9caa123647e5ef03d1ed3e09185f49",
   "plugins/py/workbuddy_impl/relay.py": "01dc99fa163379e06f7a290d40b1c38720ed8324d96f2300858a0dd3c3bb6858",
@@ -136,6 +136,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T12:07:34Z",
+ "generatedAt": "2026-12-30T12:34:22Z",
  "version": "0.2.6"
 }
