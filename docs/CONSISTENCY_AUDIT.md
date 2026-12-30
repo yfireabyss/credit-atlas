@@ -236,3 +236,29 @@
 插件目录不得出现 `save_platform(`、不得直接赋 `["healthy"]`/`["status"]`、`core("...")` 只能取白名单七个模块。
 
 验证：234 passed，`guard.sh PASS`（路由 128 条）。
+
+## 十二、MiniMax 插件按新官方文档 + 新规范更新，并实测 Prompt 缓存命中（2026-12-30）
+
+新文档口径（platform.minimax.cn/docs，2026-12-30 抓取）：
+- 《Prompt 缓存》已不再写「显式 cache_control 主动缓存 / TTL 5 分钟 / 写入 1.25×」，
+  改为**自动被动缓存**：前缀顺序「系统提示词 → 工具定义 → 历史对话」，`cache_control` 字段仍可声明但统一按自动缓存处理；
+  计费只有两档：新增输入按输入价、命中按「缓存读取」价（M4 5.00/0.30、M4-Highspeed 10.00/0.60、M3.1-Flash 1.00/0.10 元/百万 tokens，无写入倍率）。
+- 《模型对比》更新：M4 / M4-Highspeed / M3.1-Flash / M3 上下文 1M、输入含视频；
+  M4 系 / 3.1-Flash 强制 adaptive、effort 五档（默认 max），M3 可开关、无深度档位。
+
+| 改动 | 说明 |
+|---|---|
+| `backend_py/app/cache_shaping.py` → `plugins/py/minimax_impl/cache_shaping.py` | 平台专有协议逻辑归位插件（PLUGIN_SPEC 8），插件对核心的 import 清零（只剩 `_core.core` 白名单）；测试改 import；ARCHITECTURE 模块表删该行 |
+| 补 `count_tokens` 钩子 | 核心 `/v1/messages/count_tokens` 优先调插件（PLUGIN_SPEC 8.3）；钩子按 `entry.upstreamModel` 换回上游模型名（核心给的是目录别名 `minimax-*-minimax`）、apiKey 被 Token Plan 限额时轮询 OAuth 账号 |
+| 按凭据类型选 Anthropic 端点 | `mmoat_`（OAuth）→ `agent.minimax.cn/mavis/api/v1/llm` Bearer；`sk-`（按量付费 Key）→ `api.minimax.cn/anthropic` x-api-key。此前 baseUrl 写死 api 端点，OAuth 令牌打过去 401（probe-cache 首轮 401 的根因） |
+| 模型声明更新 | M3.1-Flash / M4 / M4-Highspeed 1M 上下文 + video 输入 + reasoning 五档；M3 1M + video；M2.7 行保留不动 |
+| `probe_cache` 令牌回退 | 显式 accessToken → 配置 apiKey → 凭据池 OAuth 账号；apiKey 受 Token Plan 限额（429/2056）时自动换 OAuth 再测，回执带 `tokenKind` |
+| 修 `_core` 未定义 | 此前 `status()` except 分支调 `_core(...)` 但模块没 import（真出错会 NameError），补 `from minimax_impl._core import core as _core` |
+
+Prompt 缓存实测（线上 t430，2026-12-30）：
+- `POST /api/plugins/minimax/probe-cache`（OAuth 令牌，M3.1-Flash）：两轮 200，首轮 `cacheReadInputTokens=1414`，第二轮 `cacheReadInputTokens=1414`、`hitOnSecondCall=true`、`cacheHitRate=0.9993`、`cacheBreakpoints=2`、`tokenKind=oauth`。
+- 冷缓存对照（全新随机前缀，绕过旧缓存）：第 1 轮 `input_tokens=4825, cache_read=186`；第 2、3 轮 `input_tokens=1, cache_read=5010` → 前缀真的入缓存并稳定命中。
+- 网关端到端（虚拟 Key `/v1/chat/completions`，模型 `minimax-m3.1-flash-mm`）：第 1 轮 `cached_tokens=128`，第 2 轮 `cached_tokens=13696`（`prompt_cache_hit_tokens` 同步）、`prompt_tokens_details.cached_tokens` 有值；流式最后一帧也带 `cache_read_input_tokens=13696`。
+- 核心 `/v1/messages/count_tokens` 走插件钩子返回官方值 203（此前回退本地估算只给 42）。
+
+遗留（核心侧，未改）：`gateway.py::_write_request_log` 的 `INSERT INTO requests` 只写 input_tokens/output_tokens，表里已有的 `cache_read`/`cache_write` 列恒 0 —— 缓存命中在响应里给到调用方，但没落库，看板统计不到。
