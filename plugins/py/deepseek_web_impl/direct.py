@@ -324,7 +324,14 @@ def _classify(payload: dict | str, status: int) -> DeepSeekWebError:
     if isinstance(payload, dict):
         msg = payload.get("msg") or payload.get("message") or msg
     if kind == "muted":
-        until = _mute_until_text(payload if isinstance(payload, dict) else {})
+        # SSE 外的响应是字符串：先尝试 JSON 解析，才能拿到 mute_until 解封时间
+        obj = payload
+        if not isinstance(obj, dict):
+            try:
+                obj = json.loads(text)
+            except Exception:
+                obj = {}
+        until = _mute_until_text(obj if isinstance(obj, dict) else {})
         msg = f"账号已被平台禁言（user is muted）{'，解除时间 ' + until if until else ''}"
     return DeepSeekWebError(f"[请求deepseek失败]: {msg}", status=status or 502, kind=kind)
 
