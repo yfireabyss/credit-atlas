@@ -10,7 +10,7 @@ WORKDIR /app
 COPY backend_py/requirements.txt /app/requirements.txt
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
     pip install --no-cache-dir -i ${PIP_INDEX_URL} -r requirements.txt \
     && apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && python -m playwright install --with-deps chromium \
