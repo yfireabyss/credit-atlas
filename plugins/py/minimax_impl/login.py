@@ -102,6 +102,13 @@ async def start_login(site: str = "cn") -> dict:
     interval = int(data.get("interval") or 5)
     login_id = "mm_" + secrets.token_hex(12)
     _sessions()[login_id] = {
+        # platform / loginId / done / error 是**核心会话表**要求的字段：
+        # 核心的 poll 会按 session["platform"] 找插件钩子，看 session["done"] 判断是否已完成。
+        # 缺了 platform，核心这边会取不到钩子直接报错，授权就永远 pending。
+        "platform": "MiniMax",
+        "loginId": login_id,
+        "done": False,
+        "error": "",
         "deviceCode": device_code,
         "codeVerifier": verifier,
         "intervalSec": interval,
@@ -135,14 +142,21 @@ def get_session_info(login_id: str) -> dict | None:
     }
 
 
-async def poll_login(login_id: str, site: str = "cn") -> dict:
-    """轮询一次授权状态；成功时把凭据写回凭据池与 platform.json。"""
-    session = _sessions().get(login_id)
+async def poll_login(login_id, site: str = "cn") -> dict:
+    """轮询一次授权状态；成功时把凭据写回凭据池与 platform.json。
+
+    入参兼容两种：核心会话表里的**会话字典**（核心按 platform 找钩子时传这个）
+    与**登录 id 字符串**（插件自持会话时传这个）。之前两种都存在，MiniMax 固定按
+    字符串实现，会话挪进核心表后就取不到 id，表现为「授权后拿不到授权信息、写不进去」。
+    """
+    session = login_id if isinstance(login_id, dict) else _sessions().get(str(login_id))
     if not session:
         return {"state": "error", "error": "授权会话不存在或已过期，请重新发起"}
+    # 会话自己的 id：入参可能是字典，不能拿它当 key 去 pop。
+    sid = str(session.get("loginId") or (login_id if isinstance(login_id, str) else "") or "")
     now = int(time.time() * 1000)
     if now > session["expiresAtMs"]:
-        _sessions().pop(login_id, None)
+        _sessions().pop(sid, None)
         return {"state": "error", "error": "授权会话已过期，请重新发起"}
     if now < session["nextPollMs"]:
         return {"state": "pending", "pendingMessage": "等待 MiniMax 授权…"}
@@ -172,15 +186,15 @@ async def poll_login(login_id: str, site: str = "cn") -> dict:
         session["nextPollMs"] = int(time.time() * 1000) + session["intervalSec"] * 1000
         return {"state": "pending", "pendingMessage": "MiniMax 要求放慢轮询，继续等待…"}
     if status in ("denied", "access_denied") or err == "access_denied":
-        _sessions().pop(login_id, None)
+        _sessions().pop(sid, None)
         return {"state": "error", "error": "用户拒绝了 MiniMax 授权"}
     if resp.status_code != 200 or not data.get("access_token"):
-        _sessions().pop(login_id, None)
+        _sessions().pop(sid, None)
         return {"state": "error",
                 "error": str(data.get("error_description") or data.get("error")
                              or f"token 交换失败 HTTP {resp.status_code}")[:200]}
 
-    _sessions().pop(login_id, None)
+    _sessions().pop(sid, None)
     expires_in = int(data.get("expires_in") or 0)
     access_token = str(data.get("access_token"))
     refresh_token = str(data.get("refresh_token") or "")
