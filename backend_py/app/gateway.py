@@ -30,29 +30,51 @@ def _cool_file():
     return os.path.join(settings.data_dir, "account-cooldown.json")
 
 
+_COOL_MTIME = None
+
+
 def _load_cool(_=None):
-    # 冷却状态持久化，容器重启后不会立刻再打到刚被限流的账号
-    if _ACCOUNT_COOLDOWN:
+    # 冷却状态持久化，跨 worker 共享：文件变化时重新合并（避免重启后/另一 worker 写入后看不到）
+    global _COOL_MTIME
+    try:
+        import os
+        mtime = os.stat(_cool_file()).st_mtime_ns
+    except Exception:
+        mtime = None
+    if _ACCOUNT_COOLDOWN and mtime == _COOL_MTIME:
         return
     try:
         raw = json.load(open(_cool_file(), encoding="utf-8"))
         if isinstance(raw, dict):
+            now = time.time()
             for k, v in raw.items():
-                if isinstance(v, (int, float)) and v > time.time():
-                    _ACCOUNT_COOLDOWN[str(k)] = float(v)
+                if isinstance(v, (int, float)) and v > now:
+                    _ACCOUNT_COOLDOWN[str(k)] = max(_ACCOUNT_COOLDOWN.get(str(k), 0.0), float(v))
     except Exception:
         pass
+    _COOL_MTIME = mtime
 
 
 def _save_cool():
     try:
         import os
         now = time.time()
-        data = {k: v for k, v in _ACCOUNT_COOLDOWN.items() if v > now}
+        merged = {}
+        try:
+            raw = json.load(open(_cool_file(), encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, (int, float)) and v > now:
+                        merged[str(k)] = max(merged.get(str(k), 0.0), float(v))
+        except Exception:
+            pass
+        for k, v in _ACCOUNT_COOLDOWN.items():
+            if v > now:
+                merged[str(k)] = max(merged.get(str(k), 0.0), float(v))
         _ACCOUNT_COOLDOWN.clear()
-        _ACCOUNT_COOLDOWN.update(data)
+        _ACCOUNT_COOLDOWN.update(merged)
         os.makedirs(settings.data_dir, exist_ok=True)
-        json.dump(data, open(_cool_file(), "w", encoding="utf-8"))
+        json.dump(merged, open(_cool_file(), "w", encoding="utf-8"))
     except Exception:
         pass
 
@@ -77,7 +99,22 @@ def reset_cooldowns(account_id: str | None = None) -> int:
         keys = list(_ACCOUNT_COOLDOWN.keys())
     for k in keys:
         _ACCOUNT_COOLDOWN.pop(k, None)
-    _save_cool()
+    try:
+        import os
+        raw = json.load(open(_cool_file(), encoding="utf-8"))
+        disk = raw if isinstance(raw, dict) else {}
+        for k in keys:
+            disk.pop(str(k), None)
+        os.makedirs(settings.data_dir, exist_ok=True)
+        json.dump({k: v for k, v in disk.items() if isinstance(v, (int, float)) and v > time.time()},
+                  open(_cool_file(), "w", encoding="utf-8"))
+        global _COOL_MTIME
+        try:
+            _COOL_MTIME = os.stat(_cool_file()).st_mtime_ns
+        except Exception:
+            pass
+    except Exception:
+        _save_cool()
     return len(keys)
 
 
@@ -198,6 +235,35 @@ def _note_rotation(acc: dict, ok: bool, error: str = "") -> None:
                 aid = str(acc.get("id") or acc.get("accountId") or "")
                 if aid:
                     _mark_cooldown(aid, max(1.0, float(policy.get("cooldownMs") or 1800000) / 1000.0))
+    except Exception:
+        pass
+
+
+
+
+def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = None) -> None:
+    """失败分类后写入不可用列表：429 限流/余额/禁言按账号+模型，401 账号级凭据失效（不自动重试）。"""
+    try:
+        from . import availability as _av
+        from .platform_state import get_platform as _gp
+        kind = _av.classify_failure(msg)
+        settings = (_gp() or {}).get("settings") or {}
+        now_ms = int(time.time() * 1000)
+        scope = "model"
+        if kind == "rate_limit":
+            recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountModelCooldownMs") or 1800000))
+        elif kind == "muted":
+            recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountRotationCooldownMs") or 1800000))
+        elif kind == "balance":
+            recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
+        elif kind == "auth":
+            if _av.auth_is_account_scope(msg):
+                scope, recover_ms = "account", 0
+            else:
+                recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
+        else:
+            recover_ms = now_ms + 60 * 1000
+        _av.mark_unavailable(acc, None if scope == "account" else model_id, kind, msg, recover_ms, scope=scope)
     except Exception:
         pass
 
@@ -736,6 +802,29 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
         fresh = [a for a in accounts if not _model_frozen(data, a, model_id)]
         if fresh:  # 被冻结的账号-模型只在无其它候选时兜底，不抢占健康账号
             accounts = fresh
+    # 可用账号列表 / 不可用账号列表：轮换只从可用列表选号（按 账号+模型 粒度；免费模型不受余额状态影响）
+    try:
+        from . import availability as _av
+        free_flag = _entry_is_free(entry)
+        usable = [a for a in accounts if _av.blocked(data, a, model_id, free_flag) is None]
+        if usable:
+            accounts = usable
+        elif accounts:
+            recs = [_av.blocked(data, a, model_id, free_flag) for a in accounts]
+            reasons = {str(r.get("reason") or "") for r in recs if isinstance(r, dict)}
+            if reasons and reasons <= {"rate_limit", "muted", "transient"}:
+                log_request(vkey.get("id"), platform_id, model, 429, int((time.monotonic() - started) * 1000),
+                            path=path, error="所有账号当前均在限流/冷却中", owner=vkey.get("owner"))
+                raise RelayError(429, "请求过于频繁，请稍后重试", "rate_limited")
+            if reasons == {"balance"}:
+                log_request(vkey.get("id"), platform_id, model, 402, int((time.monotonic() - started) * 1000),
+                            path=path, error="所有账号额度不足", owner=vkey.get("owner"))
+                raise RelayError(402, "上游账号额度不足，请充值或切换账号", "insufficient_balance")
+            accounts = []
+    except RelayError:
+        raise
+    except Exception:
+        pass
     if not accounts:
         st, pub_msg, pub_code = (503, "该模型当前没有可用账号（账号已失效、过期或停用），请重新授权或更换模型",
                                  "no_available_account")
@@ -803,6 +892,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
                         gate_err = str(e)[:300]
                     _note_rotation(acc, False, str(e))
+                    _note_unavailable(acc, model_id, str(e), entry)
                     if got_slot:
                         try: slot.release()
                         except Exception: pass
@@ -814,6 +904,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     continue
                 _remember_affinity(affinity_key, aid)
                 _note_rotation(acc, True)
+                try:
+                    from . import availability as _av
+                    _av.clear_on_success(acc, model_id)
+                except Exception:
+                    pass
                 try:
                     from . import keepalive as _ka
                     _ka.note_activity(acc)
@@ -890,6 +985,11 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             _remember_affinity(affinity_key, aid)
             _note_rotation(acc, True)
             try:
+                from . import availability as _av
+                _av.clear_on_success(acc, model_id)
+            except Exception:
+                pass
+            try:
                 from . import keepalive as _ka
                 _ka.note_activity(acc)
             except Exception:
@@ -964,6 +1064,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception:
                     pass
             _note_rotation(acc, False, msg)
+            _note_unavailable(acc, model_id, msg, entry)
             if got_slot:
                 try: slot.release()
                 except Exception: pass

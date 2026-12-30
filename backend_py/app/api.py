@@ -47,6 +47,36 @@ PLUGIN_RESULT = plugin_runtime.PLUGIN_RESULT
 HOT_RELOAD_STATE = plugin_runtime.HOT_RELOAD_STATE
 
 
+_SCHED_LOCK_FD = None
+
+
+def _acquire_scheduler_lock() -> bool:
+    """多 worker 下只让一个进程跑后台调度（签到/采集/刷新/探测），避免重复执行。"""
+    global _SCHED_LOCK_FD
+    try:
+        import fcntl
+        path = os.path.join(settings.data_dir, ".scheduler.lock")
+        os.makedirs(settings.data_dir, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _SCHED_LOCK_FD = fd
+        return True
+    except Exception:
+        return False
+
+
+def _release_scheduler_lock() -> None:
+    global _SCHED_LOCK_FD
+    if _SCHED_LOCK_FD is not None:
+        try:
+            import fcntl
+            fcntl.flock(_SCHED_LOCK_FD, fcntl.LOCK_UN)
+            os.close(_SCHED_LOCK_FD)
+        except Exception:
+            pass
+        _SCHED_LOCK_FD = None
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK
@@ -68,32 +98,33 @@ async def lifespan(application: FastAPI):
                 _el.error("plugin_manager_init_failed", exc, component="api", origin="plugin_load")
             except Exception:
                 pass
+    _sched_owner = _acquire_scheduler_lock()
     try:
-        CHECKIN_TASK = asyncio.create_task(_checkins.checkin_scheduler_loop())
+        CHECKIN_TASK = asyncio.create_task(_checkins.checkin_scheduler_loop()) if _sched_owner else None
     except Exception:
         CHECKIN_TASK = None
     try:
-        PROVIDER_TASK = asyncio.create_task(provider_hub.tick_loop())
+        PROVIDER_TASK = asyncio.create_task(provider_hub.tick_loop()) if _sched_owner else None
     except Exception:
         PROVIDER_TASK = None
     try:
-        POLL_TASK = asyncio.create_task(_collectors._poll_interval_loop()) if int(settings.poll_ms or 0) > 0 else None
+        POLL_TASK = asyncio.create_task(_collectors._poll_interval_loop()) if int(settings.poll_ms or 0) > 0 else None if _sched_owner else None
     except Exception:
         POLL_TASK = None
     try:
-        REFRESH_TASK = asyncio.create_task(_refresh_scheduler._refresh_scheduler_loop())
+        REFRESH_TASK = asyncio.create_task(_refresh_scheduler._refresh_scheduler_loop()) if _sched_owner else None
     except Exception:
         REFRESH_TASK = None
     try:
-        RATE_REFRESH_TASK = asyncio.create_task(_rate_refresh._rate_refresh_scheduler_loop())
+        RATE_REFRESH_TASK = asyncio.create_task(_rate_refresh._rate_refresh_scheduler_loop()) if _sched_owner else None
     except Exception:
         RATE_REFRESH_TASK = None
     try:
-        MODEL_PROBE_TASK = asyncio.create_task(_account_probe._model_probe_scheduler_loop())
+        MODEL_PROBE_TASK = asyncio.create_task(_account_probe._model_probe_scheduler_loop()) if _sched_owner else None
     except Exception:
         MODEL_PROBE_TASK = None
     try:
-        KEEPALIVE_TASK = asyncio.create_task(_keepalive.keepalive_scheduler_loop())
+        KEEPALIVE_TASK = asyncio.create_task(_keepalive.keepalive_scheduler_loop()) if _sched_owner else None
     except Exception:
         KEEPALIVE_TASK = None
     yield
@@ -106,6 +137,7 @@ async def lifespan(application: FastAPI):
                 pass
             except Exception:
                 pass
+    _release_scheduler_lock()
     try:
         db.close()
     except Exception:

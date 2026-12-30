@@ -117,6 +117,12 @@ async def _run_model_probe_once() -> dict:
     for acc in accounts:
         res = await probe_account(acc)
         out = apply_probe(acc, res)
+        try:
+            from . import availability as _av
+            if out.get("ok"):
+                _av.on_probe_ok(acc)
+        except Exception:
+            pass
         if not out.get("ok"):
             unavailable += 1
             details.append({"accountId": acc.get("id"), "account": acc.get("account"),
@@ -130,6 +136,11 @@ async def _run_model_probe_once() -> dict:
         details.append({"accountId": acc.get("id"), "account": acc.get("account"),
                         "platform": acc.get("platform"), "ok": True})
     data["accountModelFreeze"] = fm
+    try:
+        from . import availability as _av
+        _av.prune_expired()
+    except Exception:
+        pass
     last = {"lastRunAt": _now_iso(), "durationMs": int((time.time() - started) * 1000),
             "accounts": len(accounts), "frozen": frozen, "recovered": recovered, "unavailableAccounts": unavailable}
     data["modelProbe"] = last

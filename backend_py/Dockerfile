@@ -31,6 +31,7 @@ ENV PORT=3100 \
     USER_PLUGIN_DIR=/app/data/plugins \
     MYSQL_HOST=mysql \
     DEEPSEEK_WEB_HEADLESS=1 \
+    UVICORN_WORKERS=2 \
     DEEPSEEK_WEB_PROFILE_DIR=/app/data/deepseek-web-profiles
 
 EXPOSE 3100
@@ -38,4 +39,4 @@ EXPOSE 3100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3100/health', timeout=3).read()"
 
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "3100"]
+CMD ["sh", "-c", "exec python -m uvicorn app.main:app --host 0.0.0.0 --port 3100 --workers ${UVICORN_WORKERS:-2}"]

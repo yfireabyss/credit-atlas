@@ -104,6 +104,7 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/platform/models` | 模型目录（合并关系、暴露开关、轮换策略、运行态、自动模式） |
+| `GET /api/platform/account-availability` | 查询不可用账号列表（账号+模型粒度、原因、恢复时间） |
 | `PATCH /api/platform/models/:id` | 修改暴露（`exposed`）、轮换策略（`rotation.strategy/platformOrder/enabledPlatforms`）、平台绑定开关/优先级/权重 |
 | `POST /api/platform/models/bulk` | 批量暴露/收起（`{exposed:true/false, ids?:[...]}`） |
 | `POST /api/platform/models/import` | 导入完整目录条目（保留已配置暴露/轮换） |

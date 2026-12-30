@@ -249,6 +249,11 @@ async def api_account_rotation_reset(request: Request):
         data["accountRuntime"] = {}
         data["accountRotationState"] = {}
         save_platform(data)
+    try:
+        from .. import availability as _av
+        _av.reset_all()
+    except Exception:
+        pass
     return {"ok": True, "cleared": cleared}
 
 
@@ -322,3 +327,14 @@ async def api_web_search_status(request: Request):
             "defaultAgentic": st.get("webSearchDefaultAgentic") is True, "workbuddyAccounts": accounts, "workbuddyReady": ready,
             "searchAccounts": accounts, "searchReady": ready}
 
+
+@router.get("/api/platform/account-availability")
+@router.get("/v1/api/platform/account-availability")
+async def api_account_availability(request: Request):
+    """账号可用性列表：返回当前不可用（含原因与恢复时间）的 账号+模型 记录。"""
+    _, err = _require_admin(request)
+    if err:
+        return err
+    from .. import availability as _av
+    rows = _av.list_rows()
+    return {"ok": True, "unavailable": rows, "count": len(rows)}

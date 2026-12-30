@@ -2,6 +2,12 @@
 
 ## [0.2.1] - 2026-12-30
 
+### 账号可用性列表与多 worker
+- 账号轮换只从可用账号列表选号；失败按 账号+模型 粒度写入 `accountAvailability`（429 限流到期、401 账号级鉴权不自动重试、余额不足仅限收费模型、禁言/临时失败），后台探测与请求成功自动恢复；新增 `GET /api/platform/account-availability`。
+- 401 与 429 失败分类区分，不再混为同一种失败空转重试。
+- Uvicorn 改为 `--workers 2`；后台调度用文件锁保证仅一个 worker 执行；账号冷却文件跨 worker 合并共享。
+- 模型列表排序改为上游供应商顺序 → 名称 a-z → 版本号升序（默认 WorkBuddy→Trae→MiniMax→DeepSeek web）。
+
 ### 轮换策略与模型目录
 - 网关选号接入轮换策略：`priority`（多级条件）/ `weighted` / `round-robin` / `least-recently-used` / 自定义策略，支持模型级 `rotation.strategy` 覆盖；运行态记录成功/失败/最近使用时间，连续失败达阈值自动冷却。
 - `/v1/models` 与平台模型目录稳定排序：上游供应商 → 模型名称 a-z → 模型版本；`/api/platform/models` 的 entries 与 models 同序。
