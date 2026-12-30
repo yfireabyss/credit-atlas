@@ -4,6 +4,7 @@ import httpx
 
 from ._core import core
 from . import direct
+from . import headers
 from . import busy as _busy
 
 
@@ -21,11 +22,11 @@ async def probe_workbuddy(acc: dict) -> dict:
         return {"ok": False, "status": "invalid", "error": "缺少 WorkBuddy accessToken"}
     domain = str(auth.get("domain") or "")
     base = _wb_base(domain)
-    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
-    headers = direct.billing_headers(doc, salt)
+    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
+    hdrs = headers.billing_headers(doc, salt)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.post(f"{base}/v2/billing/meter/checkin-activity-status", headers=headers, content=b"{}")
+            r = await client.post(f"{base}/v2/billing/meter/checkin-activity-status", headers=hdrs, content=b"{}")
     except Exception as exc:
         return {"ok": False, "status": "error", "error": f"探测失败：{str(exc)[:120]}"}
     if r.status_code in (401, 403):

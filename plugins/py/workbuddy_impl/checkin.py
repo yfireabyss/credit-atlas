@@ -4,6 +4,7 @@ import httpx
 
 from ._core import core
 from . import direct
+from . import headers
 
 
 async def _post(client: httpx.AsyncClient, url: str, headers: dict, timeout: float = 30.0) -> httpx.Response:
@@ -18,8 +19,8 @@ async def checkin_workbuddy(account: dict) -> dict:
     doc = found["doc"]
     domain = str((doc.get("auth") or {}).get("domain") or "")
     base = "https://www.workbuddy.ai" if ".workbuddy.ai" in domain else "https://www.codebuddy.cn"
-    salt = direct.read_workbuddy_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", "")) or ""
-    headers = direct.billing_headers(doc, salt)
+    salt = headers.read_salt(getattr(settings, "cred_dir", ""), getattr(settings, "data_dir", ""))
+    headers = headers.billing_headers(doc, salt)
     async with httpx.AsyncClient() as client:
         st = await _post(client, f"{base}/v2/billing/meter/checkin-activity-status", headers)
         try: sj = st.json()

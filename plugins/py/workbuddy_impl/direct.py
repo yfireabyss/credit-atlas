@@ -4,6 +4,8 @@ import asyncio, copy, hashlib, json, os, re as _re, time, uuid
 from typing import Any, AsyncIterator
 import httpx
 
+from . import headers
+
 CN_CHAT_BASE = "https://copilot.tencent.com"
 CN_BILLING_BASE = "https://www.codebuddy.cn"
 CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
@@ -128,44 +130,8 @@ def _stable_conversation_id(body_json: str) -> str | None:
 
 
 def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = None) -> dict:
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    conversation_id = stable_conversation_id or uuidv7()
-    conversation_request_id = uuidv7()
-    message_id = uuidv7()
-    base = chat_base(doc)
-    auth = doc.get("auth") or {}
-    headers = {
-        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
-        "Accept": "application/json, text/plain, */*",
-        "Content-Type": "application/json",
-        "User-Agent": CLIENT_UA,
-        "X-Requested-With": "XMLHttpRequest",
-        "X-CodeBuddy-Request": "1",
-        "Accept-Language": "zh-CN",
-        "Origin": _origin(doc),
-        "Referer": _origin(doc) + "/",
-        "X-Private-Data": "true",
-        "X-Product": "WorkBuddy",
-        "X-Agent-Purpose": "conversation",
-        "X-IDE-Name": "WorkBuddy",
-        "X-IDE-Type": "WorkBuddy",
-        "X-IDE-Version": APP_VERSION,
-        "X-No-Enterprise-Id": "1",
-        "X-No-Department-Info": "1",
-        "X-Machine-ID": derive_device_id(uid, "machine", salt),
-        "X-Session-ID": derive_device_id(uid, "session", salt),
-        "X-Conversation-ID": conversation_id,
-        "X-Conversation-Request-ID": conversation_request_id,
-        "X-Root-Request-ID": conversation_request_id,
-        "X-Conversation-Message-ID": message_id,
-    }
-    if uid:
-        headers["X-User-Id"] = uid
-    else:
-        headers["X-No-User-Id"] = "1"
-    if auth.get("domain"):
-        headers["X-Domain"] = auth["domain"]
-    return {k: v for k, v in headers.items() if v not in ("", None)}
+    """对话请求头：唯一出处是 headers.chat_headers（与 dsh-connect-workbuddy chatHeaders 同形状）。"""
+    return headers.chat_headers(doc, salt, stable_conversation_id)
 
 
 def parse_error(text: str) -> dict:

@@ -4,6 +4,7 @@ import re
 import httpx
 
 from ._core import core
+from . import headers as _headers
 
 PRODUCT_UA = "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0"
 EFFORT_LADDER = ["low", "medium", "high", "xhigh", "max"]
@@ -75,20 +76,7 @@ async def fetch_workbuddy_rates(timeout: float = 20.0) -> dict:
             acct = doc.get("account") or {}
             global_ = ".workbuddy.ai" in str(auth.get("domain") or "")
             base = "https://www.workbuddy.ai" if global_ else "https://copilot.tencent.com"
-            headers = {"Authorization": f"Bearer {auth.get('accessToken') or ''}", "Accept": "application/json",
-                       "User-Agent": PRODUCT_UA,
-                       "Origin": base if global_ else "https://www.codebuddy.cn",
-                       "Referer": (base if global_ else "https://www.codebuddy.cn") + "/",
-                       "X-User-Id": str(acct.get("uid") or "")}
-            if acct.get("enterpriseId"):
-                headers["X-Enterprise-Id"] = str(acct["enterpriseId"])
-                headers["X-Tenant-Id"] = str(acct["enterpriseId"])
-            else:
-                headers["X-No-Enterprise-Id"] = "1"
-            if auth.get("domain"):
-                headers["X-Domain"] = auth["domain"]
-            else:
-                headers["X-No-Department-Info"] = "1"
+            headers = _headers.catalog_headers(doc)
             merged = {}
             reasoning = {}
             any_ok = False
