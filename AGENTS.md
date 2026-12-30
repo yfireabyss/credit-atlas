@@ -98,3 +98,71 @@
 - 任何对话在未发版时**不得**修改 `VERSION`、**不得**推 `v*` tag、**不得**触发 Release 工作流。
 - 不得把 `VERSION` 与提交码混写（`0.2.6.5805fd5` 只能作为开发版标识出现，不能写进 `VERSION` 文件）。
 - 改代码后仍要重建 `deploy/manifest.json`（指纹与版本号是两件事，指纹每次改动都要重建）。
+
+## 部署方案（强制）
+
+本项目的部署只有**两条通道**，都用 `scripts/update.sh`，其它方式（手工 scp、git 拉代码到部署目录、
+直接改容器内文件）一律禁止。
+
+### 通道一：发布通道（打 tag 的正式版）
+
+```bash
+cd /home/fireabyss/credit-mcp
+bash scripts/update.sh --version 0.2.6        # 部署某个发布版
+bash scripts/update.sh                        # 部署最新 Release
+bash scripts/update.sh --check                # 只看有没有更新
+```
+
+- 取 Release 资产（`credit-atlas-<版本>.tar.gz` + `SHA256SUMS`）；无资产时回退 GitHub 源码包。
+- 校验链：SHA256 → 包内源码指纹（`gen_manifest.py --verify`）→ 版本号一致。
+
+### 通道二：分支通道（未发布改动的日常部署）
+
+```bash
+cd /home/fireabyss/credit-mcp
+bash scripts/update.sh --ref main             # 部署 main 分支最新提交
+```
+
+- 走 GitHub 分支 tarball；**提交号**取自 tarball 顶层目录名（`yfireabyss-credit-atlas-<提交码>`），
+  API `commits/<ref>` 作为兜底（匿名接口可能被限流）。
+- **不改版本号**：版本号仍是被发布的那个（如 `0.2.6`），内容身份靠提交号区分，
+  对外标识为 `0.2.6.<提交码>`（`/health` 的 `build` 字段）。
+- 用途：改完代码当天就能上线，不必为每次改动发一个 Release。
+
+### update.sh 内部流程（8 步）
+
+1. 解析目标（版本号或分支 → 提交号）。
+2. 比对内容身份：版本号 + 提交号都相同 → 直接退出，不重建。
+3. 取发布包/源码包，校验 SHA256 与源码指纹。
+4. 备份当前代码到 `.update-backups/<时间戳>-<旧版本>/`（不含 data/）。
+5. 原子替换源码（只换代码目录与 VERSION 等文件）。
+6. 写 `COMMIT`（部署目录 + `release-src/`），供容器回报提交号。
+7. `docker compose up -d --build`，随后 `docker compose restart`（frontend 目录是 bind mount，
+   整目录替换后 inode 会变，不重启会报「页面加载失败 [Errno 2]」）。
+8. 健康闸门：轮询 `/health`，版本号一致、提交号一致才算就绪；否则回滚。
+
+### 失败回滚
+
+构建失败或健康闸门不通过 → 自动从 `.update-backups/` 恢复旧代码 → 重建旧版本 → 退出码非零。
+**任何一步失败都不会留下半新半旧的部署。**
+
+### 绝不触碰的数据
+
+`data/`、`data/credentials/`、`.env`、MySQL 数据卷、`mysql-data/`。更新只改代码与 `VERSION` 等。
+
+### 部署后验证（每次都要做）
+
+```bash
+curl -s http://192.168.188.11:3100/health | python3 -m json.tool | head -20
+# 期望：version=发布版本号、build=0.2.6.<提交码>、commit=完整提交号、manifestFiles>0
+curl -s -o /dev/null -w "%{http_code}\n" http://192.168.188.11:18080/   # 前端期望 200
+docker top credit-pool-service-mcp | grep uvicorn                        # 期望 --workers 2
+```
+
+### 构建耗时
+
+镜像里 `apt-get install` + `playwright install --with-deps chromium` 这层最慢（约 100MB）。
+Docker 按层缓存：**该层指令不变时命中缓存，重建 1～2 秒**。改镜像源 / 改 `requirements.txt` /
+清缓存都会让这层作废、又跑一遍几十分钟的下载。镜像源固定 `mirrors.aliyun.com`，不要随手改。
+详见 `docs/UPDATE.md` 的「构建缓存」章节。
+

@@ -52,8 +52,8 @@ done
 # 1) 解析目标版本
 if [ -n "$REF" ]; then
   say "目标来源：分支 $REF（未发布改动按提交编号指代，不改版本号）"
+  # 提交号来源①：API（匿名接口可能被限流，取不到不致命）
   REF_SHA="$(curl -fsSL -m 15 "$API/commits/$REF" 2>/dev/null | python3 -c 'import json,sys;print((json.load(sys.stdin) or {}).get("sha","") or "")' 2>/dev/null || true)"
-  [ -n "$REF_SHA" ] || die "无法解析分支 $REF 的提交编号"
   TARGET="dev"
 elif [ -z "$TARGET" ] && [ -z "$SOURCE_DIR" ]; then
   say "查询最新 Release：$REPO"
@@ -157,7 +157,13 @@ except Exception: pass' 2>/dev/null || true)"
 fi
 
 # 2.5) 内容身份比对：版本号相同但提交不同，也要更新；两者都同则无需更新
-if [ -n "$REF" ] && [ -n "$REF_SHA" ]; then
+if [ -n "$REF" ]; then
+  # 提交号来源②：tarball 顶层目录名（形如 yfireabyss-credit-atlas-1dea05e），不依赖 API
+  if [ -z "$REF_SHA" ]; then
+    _tar_root="$(head -1 "$WORK/list.txt" 2>/dev/null | cut -d/ -f1)"
+    REF_SHA="$(printf '%s' "$_tar_root" | grep -oE '[0-9a-f]{7,40}$' || true)"
+  fi
+  [ -n "$REF_SHA" ] || die "无法确定分支 $REF 的提交编号"
   printf '%s\n' "$REF_SHA" > "$SRC/COMMIT"
 fi
 _cur_id="$(head -1 COMMIT 2>/dev/null | tr -d '[:space:]' || true)"
@@ -167,7 +173,7 @@ _tgt_id="$_tgt_commit"
 [ -z "$_tgt_id" ] && _tgt_id="$(sha256sum "$SRC/deploy/manifest.json" 2>/dev/null | cut -c1-40)"
 _TGT_VER="$(head -1 "$SRC/VERSION" 2>/dev/null | tr -d '[:space:]' || echo "$TARGET")"
 [ -n "$REF" ] && TARGET="$_TGT_VER"
-if [ "$CURRENT" = "$_TGT_VER" ] && [ -n "$_cur_id" ] && [ "$_cur_id" = "$_tgt_id" ]; then
+if [ "$CURRENT" = "$_TGT_VER" ] && [ -n "$_cur_id" ] && [ "${_cur_id:0:7}" = "${_tgt_id:0:7}" ]; then
   say "当前已是最新（$CURRENT.${_cur_id:0:7}）"
   exit 0
 fi
@@ -252,10 +258,10 @@ for i in $(seq 1 60); do
     ver="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
     hcommit="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("commit","") or "")' 2>/dev/null || true)"
     if [ -n "$REF" ]; then
-      if [ -n "$hcommit" ] && [ "${_tgt_commit:0:12}" = "${hcommit:0:12}" ]; then OK=1; break; fi
+      if [ -n "$hcommit" ] && [ "${_tgt_commit:0:7}" = "${hcommit:0:7}" ]; then OK=1; break; fi
     elif [ "$ver" = "$TARGET" ]; then
       # 目标提交已知且线上回报了提交编号时，两者必须一致（同版本不同提交也算内容变化）
-      if [ -n "$_tgt_commit" ] && [ -n "$hcommit" ] && [ "${_tgt_commit:0:12}" != "${hcommit:0:12}" ]; then
+      if [ -n "$_tgt_commit" ] && [ -n "$hcommit" ] && [ "${_tgt_commit:0:7}" != "${hcommit:0:7}" ]; then
         sleep 2; continue
       fi
       OK=1; break

@@ -103,7 +103,9 @@ git tag v0.2.2 && git push origin v0.2.2
 ./scripts/update.sh --ref main            # 开发通道：部署分支最新提交（版本号不变）
 ```
 
-`--ref` 走 GitHub 分支 tarball，并用分支 HEAD 的提交号写入 `COMMIT`；未发布的改动就是这样上线的，
+`--ref` 走 GitHub 分支 tarball，**提交号取自 tarball 顶层目录名**（`yfireabyss-credit-atlas-<提交码>`），
+API `commits/<ref>` 仅作兜底（匿名接口常被限流）；取到的提交号写入 `COMMIT`，容器据此回报新内容。
+未发布的改动就是这样上线的，
 不需要为每次改动发一个 Release。输出形如：
 
 ```

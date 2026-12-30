@@ -75,3 +75,12 @@ def test_update_script_supports_ref_channel():
     assert "--ref) REF=" in text
     assert "$API/tarball/${REF:-v$TARGET}" in text
     assert "$API/commits/$REF" in text
+
+
+def test_update_script_derives_sha_from_tarball_root():
+    """分支通道的提交号兜底来源：tarball 顶层目录名（不依赖可能被限流的 API）。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    text = open(os.path.join(root, "scripts", "update.sh"), encoding="utf-8").read()
+    assert "_tar_root=" in text
+    assert "grep -oE '[0-9a-f]{7,40}$'" in text
+    assert "$SRC/COMMIT" in text
