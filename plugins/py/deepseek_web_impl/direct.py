@@ -29,6 +29,15 @@ def _cfg():
         _settings = core("config").settings
     return _settings
 
+
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        core("error_log").error(event, exc, component="deepseek_web", plugin_id="deepseek-web",
+                                origin="plugin", **context)
+    except Exception:
+        pass
+
 API = "https://chat.deepseek.com"
 WASM_NAME = "sha3_wasm_bg.7b9ca65ddd.wasm"
 
@@ -308,6 +317,7 @@ async def upload_file(credential: dict, name: str, data: bytes, mime: str = "app
 async def wait_file_ready(credential: dict, file_id: str, timeout_ms: int = 120000, interval_ms: int = 1500) -> bool:
     """轮询 /api/v0/file/fetch_files 直到解析完成（SUCCESS）。返回是否就绪。"""
     deadline = time.time() + timeout_ms / 1000.0
+    poll_err = None
     async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
         while time.time() < deadline:
             try:
@@ -322,9 +332,11 @@ async def wait_file_ready(credential: dict, file_id: str, timeout_ms: int = 1200
                         return True
                     if st in ("FAILED", "ERROR"):
                         return False
-            except Exception:
-                pass
+            except Exception as exc:
+                poll_err = poll_err or exc
             await asyncio.sleep(interval_ms / 1000.0)
+    if poll_err is not None:
+        _log_error("deepseek_file_ready_poll_failed", poll_err, fileId=file_id)
     return False
 
 
@@ -688,8 +700,9 @@ async def chat_direct(credential: dict, model_id: str, body: dict, timeout_ms: i
                         fid = await upload_file(credential, "image", r.content, r.headers.get("content-type") or "image/png", timeout_ms)
                         await wait_file_ready(credential, fid, timeout_ms)
                         ref_file_ids.append(fid)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_error("deepseek_inline_image_upload_failed", exc,
+                               accountId=str(credential.get("id") or ""))
                 continue
             if up.get("data"):
                 fid = await upload_file(credential, up.get("name") or "upload.bin", up["data"],

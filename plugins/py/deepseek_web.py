@@ -69,8 +69,13 @@ def on_load(ctx):
             reg("deepseek-web", hooks)
         elif hub is not None and hasattr(hub, "register"):
             hub.register("deepseek-web", hooks)
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            from deepseek_web_impl._core import core as _core
+            _core("error_log").error("provider_register_failed", exc, component="deepseek_web",
+                                     plugin_id="deepseek-web", origin="plugin")
+        except Exception:
+            pass
     return handler
 
 
