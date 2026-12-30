@@ -65,6 +65,16 @@ API_HOST_CN = "https://api.minimax.cn"
 API_HOST_GLOBAL = "https://api.minimax.io"
 
 
+def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
+    """统一错误日志（PLUGIN_SPEC 第 10 节）：插件异常不得静默 pass。"""
+    try:
+        from ._core import core as _core
+        _core("error_log").error(event, exc, component="minimax", plugin_id="minimax",
+                                 origin="plugin", **context)
+    except Exception:
+        pass
+
+
 def api_host(site: str = "cn") -> str:
     return API_HOST_GLOBAL if str(site or "cn").lower() == "global" else API_HOST_CN
 
@@ -1005,8 +1015,8 @@ async def t2a_websocket(token: str, body: dict, site: str = "cn", timeout: float
                     break
             try:
                 await ws.send(__import__("json").dumps({"event": "task_finish"}))
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_error("minimax_ws_task_finish_send_failed", exc)
     except Exception as exc:
         return {"ok": False, "error": f"WebSocket 失败：{str(exc)[:200]}"}
     joined = "".join(chunks)

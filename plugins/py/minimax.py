@@ -501,8 +501,12 @@ def on_load(ctx):
     # PLUGIN_SPEC：插件拿核心能力优先用 ctx 注入（ctx.db），不额外 core import
     try:
         mm_collect.set_db(_get(ctx, "db"))
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            _core("error_log").error("minimax_set_db_failed", exc, component="minimax",
+                                     plugin_id="minimax", origin="plugin")
+        except Exception:
+            pass
 
     def status(request):
         try:
@@ -995,8 +999,12 @@ def on_load(ctx):
             reg("minimax", hooks)
         elif hub is not None and hasattr(hub, "register"):
             hub.register("minimax", hooks)
-    except Exception:
-        pass
+    except Exception as exc:
+        try:
+            _core("error_log").error("provider_register_failed", exc, component="minimax",
+                                     plugin_id="minimax", origin="plugin")
+        except Exception:
+            pass
     return status
 
 
