@@ -55,6 +55,22 @@ def tag_of(platform: str, default: str | None = None) -> str | None:
     return default
 
 
+def display_name(platform: str) -> str:
+    """平台键 → 展示名：优先供应商插件注册名，其次插件清单里的 name，最后原样返回。"""
+    key = str(platform or "")
+    hook = get(key)
+    if hook and hook.get("platform"):
+        return str(hook["platform"])
+    try:
+        from . import plugin_runtime
+        for m in (plugin_runtime.PLUGIN_RESULT.get("manifests") or []):
+            if str(m.get("id")) == key and m.get("name"):
+                return str(m["name"])
+    except Exception:
+        pass
+    return key
+
+
 async def tick_loop() -> None:
     """后台通用调度：每分钟调用一次各供应商插件注册的 tick（如免费配额窗口重激活）。"""
     try:

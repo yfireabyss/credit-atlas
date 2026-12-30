@@ -541,6 +541,11 @@ class PluginManager:
                 hub.clear()
             except Exception:
                 pass
+        try:
+            from . import rotation_hub as _rotation_hub
+            _rotation_hub.clear()
+        except Exception:
+            pass
 
         def _fail(pid: str, stage: str, exc: BaseException, item: dict, plugin_id: str = "") -> None:
             msg = str(exc).strip()[:300] or exc.__class__.__name__

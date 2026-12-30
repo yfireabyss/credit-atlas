@@ -220,36 +220,33 @@ def _stream_timeout_ms() -> int:
 
 
 def _order_accounts(accounts: list[dict], data: dict | None = None, entry: dict | None = None) -> list[dict]:
-    """可用账号排序：冷却/健康优先，其后按轮换策略（priority/weighted/round-robin/LRU/自定义）逐级比较。"""
+    """可用账号排序：优先交给轮换插件（rotation_hub）的策略排序；
+
+    插件缺失、被停用或抛错时走核心兜底 rotation_fallback：同模型候选里积分余额最多的账号优先。
+    """
+    data = data if isinstance(data, dict) else get_platform()
     try:
-        from . import rotation_state as _rs
-        return _rs.order_accounts(accounts, data if isinstance(data, dict) else get_platform(), entry)
+        from . import rotation_hub as _rh
+        ordered = _rh.order_accounts(accounts, data, entry)
+        if ordered is not None:
+            return ordered
     except Exception:
-        now = time.time()
-        def key(a):
-            cid = str(a.get("id") or a.get("accountId"))
-            row_cd = int(a.get("cooldownUntil") or 0) / 1000.0
-            cool_until = max(_ACCOUNT_COOLDOWN.get(cid, 0), row_cd)
-            cooling = 1 if cool_until > now else 0
-            return (cooling, cool_until, 0 if a.get("healthy") else 1, a.get("priority") or 100)
-        return sorted(accounts, key=key)
+        try:
+            from . import error_log as _el
+            _el.error("rotation_plugin_order_failed", None, component="gateway", origin="core")
+        except Exception:
+            pass
+    from . import rotation_fallback as _rf
+    return _rf.order_accounts(accounts, data, entry)
 
 
 
 
 def _note_rotation(acc: dict, ok: bool, error: str = "") -> None:
-    """记录一次选号结果（成功/失败）到轮换运行态；失败达到阈值时按设置冷却账号。"""
+    """记录一次选号结果（成功/失败）：交给轮换插件（计数 + 阈值冷却）；无插件时核心兜底不计数。"""
     try:
-        from . import rotation_state as _rs
-        _rs.record_rotation(acc, ok, error)
-        if not ok:
-            data = get_platform() or {}
-            policy = _rs.resolve_rotation_policy(data, None)
-            rec = _rs.runtime_state_map(data).get(_rs._rt_key(acc)) or {}
-            if policy.get("enabled", True) is not False and int(rec.get("consecutiveFailures") or 0) >= max(1, int(policy.get("failureThreshold") or 3)):
-                aid = str(acc.get("id") or acc.get("accountId") or "")
-                if aid:
-                    _mark_cooldown(aid, max(1.0, float(policy.get("cooldownMs") or 1800000) / 1000.0))
+        from . import rotation_hub as _rh
+        _rh.record_rotation(acc, ok, error)
     except Exception:
         pass
 

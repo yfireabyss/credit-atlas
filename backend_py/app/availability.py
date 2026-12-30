@@ -391,3 +391,45 @@ def auth_is_account_scope(msg: str) -> bool:
                                    "invalid_grant", "invalid api key", "authentication failed",
                                    "not able to authenticate", "code=1001",
                                    "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+
+
+# ---------- 账号-模型冻结 / 免费配额窗口只读视图（原 rotation_state 的基础状态辅助） ----------
+def freeze_map(data: dict | None = None) -> dict:
+    data = data or get_platform()
+    fm = data.get("accountModelFreeze")
+    return fm if isinstance(fm, dict) else {}
+
+
+def freeze_list(data: dict, active_only: bool = False) -> list[dict]:
+    now = int(time.time() * 1000)
+    out = []
+    for key, rec in freeze_map(data).items():
+        if not isinstance(rec, dict):
+            continue
+        until = float(rec.get("frozenUntil") or 0)
+        active = until > now
+        if active_only and not active:
+            continue
+        item = dict(rec)
+        item["key"] = key
+        item["active"] = active
+        item["remainingMs"] = max(0, int(until - now))
+        out.append(item)
+    out.sort(key=lambda x: float(x.get("frozenUntil") or 0))
+    return out
+
+
+def free_quota_list(data: dict) -> list[dict]:
+    """平台免费模型 24h 配额窗口：下次可激活/重置倒计时。"""
+    now = int(time.time() * 1000)
+    out = []
+    for key, w in (data.get("freeQuotaWindows") or {}).items():
+        if not isinstance(w, dict):
+            continue
+        next_at = float(w.get("nextAt") or 0)
+        out.append({"key": key, "accountId": w.get("accountId"), "platform": w.get("platform") or "",
+                    "modelId": w.get("modelId"), "startedAt": w.get("startedAt"), "nextAt": next_at,
+                    "remainingMs": max(0, int(next_at - now)), "updatedAt": w.get("updatedAt"),
+                    "lastResult": w.get("lastResult"), "activatedCount": w.get("activatedCount") or 0})
+    out.sort(key=lambda x: x["nextAt"])
+    return out

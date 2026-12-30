@@ -18,7 +18,7 @@ from .config import settings
 from .platform_state import get_platform, save_platform, update_platform
 from . import provider_hub
 from . import error_log as _error_log
-from .rotation_state import _freeze_map
+from .availability import freeze_map as _freeze_map
 
 import asyncio
 

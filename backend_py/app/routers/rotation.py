@@ -11,10 +11,7 @@ from ..accounts import find_account as _find_account
 from ..platform_state import get_platform, save_platform
 from .. import provider_hub
 from ..model_catalog import _platform_models
-from ..rotation_state import (
-    _freeze_map, _freeze_list, _free_quota_list, _platform_display_name,
-    ROTATION_PRIORITY_FIELDS, _rotation_settings, _rotation_state,
-)
+from ..availability import freeze_map as _freeze_map, freeze_list as _freeze_list, free_quota_list as _free_quota_list
 
 router = APIRouter()
 
@@ -35,7 +32,7 @@ async def api_account_models(request: Request):
         for pkey, binding in (e.get("bindings") or {}).items():
             if not isinstance(binding, dict) or binding.get("enabled", True) is False:
                 continue
-            platform = _platform_display_name(pkey)
+            platform = provider_hub.display_name(pkey)
             plat_accounts = [a for a in accounts if str(a.get("platform")) == platform]
             if not plat_accounts:
                 continue
@@ -198,79 +195,6 @@ async def api_platform_audit(request: Request):
     return {"lines": lines, "data": lines}
 
 
-@router.get("/api/platform/account-rotation")
-@router.get("/v1/api/platform/account-rotation")
-async def api_account_rotation(request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    data = get_platform()
-    return {
-        "settings": _rotation_settings(data),
-        "state": _rotation_state(data),
-        "profiles": data.get("rotationProfiles") or [],
-        "customStrategies": data.get("customStrategies") or [],
-        "priorityFields": ROTATION_PRIORITY_FIELDS,
-    }
-
-
-@router.patch("/api/platform/account-rotation")
-@router.patch("/v1/api/platform/account-rotation")
-async def api_account_rotation_patch(request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    body = await _body(request)
-    data = get_platform()
-    st = data.setdefault("settings", {})
-    field_map = {
-        "strategy": "accountRotationStrategy",
-        "enabled": "accountRotationEnabled",
-        "priorityLevels": "accountRotationPriorityLevels",
-        "cooldownMs": "accountRotationCooldownMs",
-        "failureThreshold": "accountRotationFailureThreshold",
-    }
-    for src, dst in field_map.items():
-        if src in body:
-            st[dst] = body[src]
-    save_platform(data)
-    return {"ok": True, "settings": _rotation_settings(data)}
-
-
-@router.post("/api/platform/account-rotation/reset")
-@router.post("/v1/api/platform/account-rotation/reset")
-async def api_account_rotation_reset(request: Request):
-    """重置全部账号冷却与失败计数（控制台「重置账号轮换」按钮）。"""
-    _, err = _require_admin(request)
-    if err: return err
-    from .. import gateway as _gateway
-    cleared = _gateway.reset_cooldowns(None)
-    data = get_platform()
-    stat = data.get("accountRuntime") or data.get("accountRotationState")
-    if isinstance(stat, dict) and stat:
-        data["accountRuntime"] = {}
-        data["accountRotationState"] = {}
-        save_platform(data)
-    try:
-        from .. import availability as _av
-        _av.reset_all()
-    except Exception:
-        pass
-    return {"ok": True, "cleared": cleared}
-
-
-@router.post("/api/platform/accounts/{account_id}/rotation/reset")
-@router.post("/v1/api/platform/accounts/{account_id}/rotation/reset")
-async def api_account_rotation_reset_one(account_id: str, request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    data = get_platform()
-    acc = _find_account(data, account_id)
-    if not acc:
-        return _err("账号不存在", 404)
-    from .. import gateway as _gateway
-    cleared = _gateway.reset_cooldowns(str(acc.get("id") or account_id))
-    return {"ok": True, "cleared": cleared, "account": acc.get("id")}
-
-
 @router.post("/api/platform/models/runtime/reset")
 @router.post("/v1/api/platform/models/runtime/reset")
 async def api_models_runtime_reset(request: Request):
@@ -286,25 +210,6 @@ async def api_models_runtime_reset(request: Request):
             e["runtime"] = {}
     save_platform(data)
     return {"ok": True, "clearedFreezes": n}
-
-
-@router.get("/api/platform/rotation-profiles")
-@router.get("/v1/api/platform/rotation-profiles")
-async def api_rotation_profiles(request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    profiles = get_platform().get("rotationProfiles") or []
-    return {"profiles": profiles, "data": profiles,
-            "activeId": get_platform().get("activeRotationProfileId") or ""}
-
-
-@router.get("/api/platform/rotation-strategies")
-@router.get("/v1/api/platform/rotation-strategies")
-async def api_rotation_strategies(request: Request):
-    _, err = _require_admin(request)
-    if err: return err
-    strategies = get_platform().get("customStrategies") or []
-    return {"strategies": strategies, "data": strategies}
 
 
 @router.get("/api/platform/web-search/status")
