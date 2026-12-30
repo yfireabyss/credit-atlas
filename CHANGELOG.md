@@ -1,5 +1,12 @@
 # 变更记录
 
+## [0.2.4] - 2026-12-30
+
+### 授权凭据安全收口
+- 授权轮询响应统一脱敏：`account` / `persisted` 中剔除 `refreshToken` / `accessToken`，令牌只在服务端加密入库。
+- WorkBuddy/Trae「手动新增账号」支持把请求体里的 `refreshToken` 经统一 `token_store` 加密入库（不写入凭据文件明文）；MiniMax 仍由写池前加密并清空。
+- 新增回归测试 `test_login_token_security.py`。
+
 ## [0.2.3] - 2026-12-30
 
 ### 签到统计口径收口
