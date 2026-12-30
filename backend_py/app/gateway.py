@@ -283,7 +283,11 @@ def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = N
                 recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
         else:
             recover_ms = now_ms + 60 * 1000
-        _av.mark_unavailable(acc, None if scope == "account" else model_id, kind, msg, recover_ms, scope=scope)
+        # source="chat"：这条失效记录来自**对话通道**。计费探活 200 不能证明对话可用，
+        # 所以它不由探活清除，只由重新授权清除（见 availability.clear_chat_auth_on_reauth）。
+        extra = {"source": "chat"} if kind == "auth" else None
+        _av.mark_unavailable(acc, None if scope == "account" else model_id, kind, msg, recover_ms,
+                             scope=scope, extra=extra)
     except Exception:
         pass
 

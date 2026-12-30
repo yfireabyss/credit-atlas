@@ -124,6 +124,13 @@ async def api_account_login_poll(login_id: str, request: Request):
             _st = get_platform().get("settings") or {}
         except Exception:
             _st = {}
+        # 重新授权 = 新令牌 = 新机会：清掉该账号此前由**对话通道**写下的失效记录，
+        # 让它重新参与轮换。若新令牌也立刻被拒，chat 路径会再写一条新的 chat 来源记录。
+        try:
+            from .. import availability as _av
+            _av.clear_chat_auth_on_reauth(acct)
+        except Exception:
+            pass
         if _st.get("probeAfterGrantEnabled") is not False:
             try:
                 probed = await _probe_saved_account(platform, acct)
