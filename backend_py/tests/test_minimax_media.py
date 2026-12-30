@@ -612,3 +612,82 @@ def test_official_openai_and_anthropic_endpoints(monkeypatch):
     _install(monkeypatch, m, {"input_tokens": 12})
     out3 = asyncio.run(m.chat_anthropic_count_tokens("sk", {"model": "MiniMax-M4", "messages": []}))
     assert out3["ok"] and out3["input_tokens"] == 12
+
+
+# ---------------- 2026-12-30 官方文档更新后的参数校验 ----------------
+
+def test_video_create_validates_model_tier_resolution_duration(monkeypatch):
+    """官方《创建视频生成任务》分档：H3 才支持 2K，H3-Max 5~15 秒，其余 4~15。"""
+    m = _load()
+    import asyncio as _a
+    base = {"content": [{"type": "text", "text": "cat"}], "ratio": "16:9"}
+    # 缺 resolution / duration 必填
+    assert _a.run(m.video_create("sk", {"model": "MiniMax-H3", **base}))["ok"] is False
+    assert _a.run(m.video_create("sk", {"model": "MiniMax-H3", "resolution": "768P", **base}))["ok"] is False
+    # H3-Highspeed 不支持 2K
+    bad = _a.run(m.video_create("sk", {"model": "MiniMax-H3-Highspeed", "resolution": "2K",
+                                       "duration": 5, **base}))
+    assert bad["ok"] is False and "resolution" in bad["error"]
+    # H3-Max 不支持 4 秒
+    bad2 = _a.run(m.video_create("sk", {"model": "MiniMax-H3-Max", "resolution": "768P",
+                                        "duration": 4, **base}))
+    assert bad2["ok"] is False and "duration" in bad2["error"]
+    # 未知模型
+    assert _a.run(m.video_create("sk", {"model": "MiniMax-H3-Pro", "resolution": "768P",
+                                        "duration": 5, **base}))["ok"] is False
+    # 文生视频必须给非 adaptive 的 ratio
+    bad3 = _a.run(m.video_create("sk", {"model": "MiniMax-H3", "resolution": "768P",
+                                        "duration": 5, "content": [{"type": "text", "text": "cat"}]}))
+    assert bad3["ok"] is False and "ratio" in bad3["error"]
+    # extra 只有 H3-Max 支持，且只认 prompt_expansion_mode
+    bad4 = _a.run(m.video_create("sk", {"model": "MiniMax-H3", "resolution": "768P", "duration": 5,
+                                        "ratio": "16:9", "extra": {"prompt_expansion_mode": "balanced"},
+                                        "content": [{"type": "text", "text": "cat"}]}))
+    assert bad4["ok"] is False and "extra" in bad4["error"]
+    bad5 = _a.run(m.video_create("sk", {"model": "MiniMax-H3-Max", "resolution": "768P", "duration": 5,
+                                        "ratio": "16:9", "extra": {"bogus": 1},
+                                        "content": [{"type": "text", "text": "cat"}]}))
+    assert bad5["ok"] is False
+    bad6 = _a.run(m.video_create("sk", {"model": "MiniMax-H3", "resolution": "768P", "duration": 5,
+                                        "ratio": "16:9", "generate_audio": "yes",
+                                        "content": [{"type": "text", "text": "cat"}]}))
+    assert bad6["ok"] is False and "generate_audio" in bad6["error"]
+    # 新文档的 H3-Max 合法用例
+    _install(monkeypatch, m, {"task_id": "t1"})
+    ok = _a.run(m.video_create("sk", {"model": "MiniMax-H3-Max", "resolution": "768P", "duration": 5,
+                                      "ratio": "16:9", "generate_audio": False,
+                                      "content": [{"type": "text", "text": "cat"}]}))
+    assert ok["ok"] is True
+
+
+def test_image_generate_validates_new_doc_fields(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"data": [{"url": "https://img"}]})
+    base = {"model": "MiniMax-H3-Image", "prompt": "cat"}
+    # 未知模型
+    assert asyncio.run(m.image_generate("sk", {**base, "model": "MiniMax-H3-Image-Pro"}))["ok"] is False
+    # output_format 枚举
+    assert asyncio.run(m.image_generate("sk", {**base, "output_format": "gif"}))["ok"] is False
+    # output_compression 范围
+    assert asyncio.run(m.image_generate("sk", {**base, "output_compression": 101}))["ok"] is False
+    # aigc_watermark 类型
+    assert asyncio.run(m.image_generate("sk", {**base, "aigc_watermark": "yes"}))["ok"] is False
+    # stream 仅支持 url
+    assert asyncio.run(m.image_generate("sk", {**base, "stream": True,
+                                               "response_format": "b64_json"}))["ok"] is False
+    # area 枚举
+    assert asyncio.run(m.image_generate("sk", {**base, "area": "8K"}))["ok"] is False
+    # 合法组合
+    ok = asyncio.run(m.image_generate("sk", {**base, "area": "4K", "output_format": "webp"}))
+    assert ok["ok"] is True
+
+
+def test_t2a_sync_validates_model_and_text_length(monkeypatch):
+    m = _load()
+    _install(monkeypatch, m, {"data": {"audio": "00ff"}})
+    assert asyncio.run(m.t2a_sync("sk", {"model": "speech-unknown", "text": "hi"}))["ok"] is False
+    long_text = "字" * 10000
+    bad = asyncio.run(m.t2a_sync("sk", {"model": "speech-2.8-hd", "text": long_text}))
+    assert bad["ok"] is False and "10000" in bad["error"]
+    ok = asyncio.run(m.t2a_sync("sk", {"model": "speech-2.8-hd", "text": "你好"}))
+    assert ok["ok"] is True

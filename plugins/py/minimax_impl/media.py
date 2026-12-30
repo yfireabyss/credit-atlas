@@ -132,23 +132,91 @@ def _envelope_fail(data: Any) -> str:
 # 视频生成 V2
 # ---------------------------------------------------------------------------
 VIDEO_MODELS = ("MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max")
+# 官方《创建视频生成任务》2026-12-30：分辨率与时长按模型分档
+VIDEO_RESOLUTIONS = {
+    "MiniMax-H3": ("768P", "2K"),
+    "MiniMax-H3-Highspeed": ("480P", "768P"),
+    "MiniMax-H3-Lite": ("480P", "768P"),
+    "MiniMax-H3-Max": ("480P", "768P"),
+}
+VIDEO_DURATIONS = {
+    "MiniMax-H3": (4, 15), "MiniMax-H3-Highspeed": (4, 15),
+    "MiniMax-H3-Lite": (4, 15), "MiniMax-H3-Max": (5, 15),
+}
+VIDEO_RATIOS = ("adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+VIDEO_PROMPT_EXPANSION_MODES = ("disabled", "balanced", "quality")
+VIDEO_RESPONSE_FORMATS = ("task", "flat")
+
+
+def _video_request_guard(body: dict) -> str:
+    """按官方《创建视频生成任务》(2026-12-30) 的必填与分档规则预检，省一次无效请求。"""
+    model = str(body.get("model") or "").strip()
+    if not model:
+        return "缺少 model（可用：MiniMax-H3 / -Highspeed / -Lite / -Max）"
+    if model not in VIDEO_MODELS:
+        return f"model 不在可选范围：{', '.join(VIDEO_MODELS)}"
+    content = body.get("content")
+    if not isinstance(content, list) or not any(
+            isinstance(c, dict) and c.get("type") == "text" and str(c.get("text") or "").strip()
+            for c in content):
+        return "content 必须包含一个非空 text 项（prompt 必填）"
+    roles = {str(c.get("role") or "") for c in content if isinstance(c, dict) and c.get("role")}
+    if roles & {"first_frame", "last_frame"} and roles & {
+            "reference_image", "reference_video", "reference_audio"}:
+        return "图生视频（first_frame/last_frame）与多模态参考（reference_*）互斥，不能混用"
+    is_t2va = not roles
+    resolution = str(body.get("resolution") or "").strip()
+    if not resolution:
+        return "缺少 resolution（必填）"
+    if resolution not in VIDEO_RESOLUTIONS[model]:
+        return f"{model} 的 resolution 仅支持 {', '.join(VIDEO_RESOLUTIONS[model])}"
+    duration = body.get("duration")
+    try:
+        duration_i = int(duration)
+    except (TypeError, ValueError):
+        return "缺少 duration（必填，整数秒）"
+    lo, hi = VIDEO_DURATIONS[model]
+    if duration_i < lo or duration_i > hi:
+        return f"{model} 的 duration 仅支持 {lo}~{hi} 秒"
+    ratio = str(body.get("ratio") or "").strip()
+    if ratio and ratio not in VIDEO_RATIOS:
+        return f"ratio 不在可选范围：{', '.join(VIDEO_RATIOS)}"
+    if is_t2va and (not ratio or ratio == "adaptive"):
+        return "文生视频（content 仅 text）必须给 ratio，且不能为 adaptive"
+    is_r2va = bool(roles & {"reference_image", "reference_video", "reference_audio"})
+    if model == "MiniMax-H3-Lite" and is_r2va and (not ratio or ratio == "adaptive"):
+        return "MiniMax-H3-Lite 多模态参考生视频不支持 adaptive，请显式指定 ratio"
+    # 官方原文：MiniMax-H3-Max 系列尾帧需与 first_frame 成对传入
+    if model == "MiniMax-H3-Max" and "last_frame" in roles and "first_frame" not in roles:
+        return "MiniMax-H3-Max 的 last_frame 需与 first_frame 成对传入"
+    extra = body.get("extra")
+    if extra is not None:
+        if not isinstance(extra, dict):
+            return "extra 必须是对象"
+        if model not in ("MiniMax-H3-Max",):
+            return "extra 仅 MiniMax-H3-Max 支持"
+        if set(extra) - {"prompt_expansion_mode"}:
+            return "extra 仅支持 prompt_expansion_mode"
+        mode = str(extra.get("prompt_expansion_mode") or "")
+        if mode and mode not in VIDEO_PROMPT_EXPANSION_MODES:
+            return f"prompt_expansion_mode 仅支持 {', '.join(VIDEO_PROMPT_EXPANSION_MODES)}"
+    if "generate_audio" in body and not isinstance(body.get("generate_audio"), bool):
+        return "generate_audio 必须是布尔值"
+    if "aigc_watermark" in body and not isinstance(body.get("aigc_watermark"), bool):
+        return "aigc_watermark 必须是布尔值"
+    rf = str(body.get("response_format") or "")
+    if rf and rf not in VIDEO_RESPONSE_FORMATS:
+        return "response_format 仅支持 task / flat"
+    return ""
 
 
 async def video_create(token: str, body: dict, site: str = "cn") -> dict:
     """POST /v2/video_generation —— 创建视频任务（异步），返回 task_id。"""
     if not isinstance(body, dict):
         return {"ok": False, "error": "请求体必须是对象"}
-    if not str(body.get("model") or "").strip():
-        return {"ok": False, "error": "缺少 model（可用：MiniMax-H3 / -Highspeed / -Lite / -Max）"}
-    content = body.get("content")
-    if not isinstance(content, list) or not any(
-            isinstance(c, dict) and c.get("type") == "text" and str(c.get("text") or "").strip()
-            for c in content):
-        return {"ok": False, "error": "content 必须包含一个非空 text 项（prompt 必填）"}
-    content_roles = {str(c.get("role") or "") for c in content if isinstance(c, dict) and c.get("role")}
-    if content_roles & {"first_frame", "last_frame"} and content_roles & {
-            "reference_image", "reference_video", "reference_audio"}:
-        return {"ok": False, "error": "图生视频（first_frame/last_frame）与多模态参考（reference_*）互斥，不能混用"}
+    guard = _video_request_guard(body)
+    if guard:
+        return {"ok": False, "error": guard}
     code, data, _ = await _request(token, "POST", "/v2/video_generation", site=site, json_body=body, timeout=120.0)
     err = _envelope_fail(data)
     if code != 200 or err:
@@ -236,12 +304,19 @@ async def video_regeneration(token: str, body: dict, site: str = "cn") -> dict:
 # ---------------------------------------------------------------------------
 # 图片生成（同步）
 # ---------------------------------------------------------------------------
+IMAGE_MODELS = ("MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed")
+IMAGE_AREAS = ("1K", "2K", "4K")
+IMAGE_OUTPUT_FORMATS = ("png", "jpeg", "jpg", "webp")
+
+
 def _image_request_guard(body: dict) -> str:
-    """按官方文档校验 size/aspect_ratio/area 的互斥与必填，省一次无效请求。"""
+    """按官方《H3-Image 文生图》(2026-12-30) 校验互斥/必填/枚举，省一次无效请求。"""
     if not isinstance(body, dict):
         return "请求体必须是对象"
     if not str(body.get("model") or "").strip():
         return "缺少 model（MiniMax-H3-Image / MiniMax-H3-Image-Highspeed）"
+    if str(body.get("model") or "").strip() not in IMAGE_MODELS:
+        return f"model 不在可选范围：{', '.join(IMAGE_MODELS)}"
     if not str(body.get("prompt") or "").strip():
         return "缺少 prompt"
     size = str(body.get("size") or "").strip()
@@ -254,6 +329,8 @@ def _image_request_guard(body: dict) -> str:
             return "size 为 宽x高 时不能传 aspect_ratio"
         if area:
             return "size 为 宽x高 时不能传 area"
+    elif area and area not in IMAGE_AREAS:
+        return f"area 仅支持 {', '.join(IMAGE_AREAS)}"
     if body.get("disable_prompt_enhanced") is True and (not size or size == "auto"):
         if not ratio or ratio == "auto":
             return "关闭 Prompt 增强时必须给具体 aspect_ratio（X:Y）"
@@ -265,6 +342,17 @@ def _image_request_guard(body: dict) -> str:
         return "n 必须是整数"
     if str(body.get("response_format") or "") == "b64_json" and body.get("stream") is True:
         return "b64_json 不支持 stream"
+    fmt = str(body.get("output_format") or "")
+    if fmt and fmt not in IMAGE_OUTPUT_FORMATS:
+        return f"output_format 仅支持 {', '.join(IMAGE_OUTPUT_FORMATS)}"
+    if body.get("stream") is True and str(body.get("response_format") or "") not in ("", "url"):
+        return "stream 仅支持 response_format=url"
+    oc = body.get("output_compression")
+    if oc is not None:
+        if isinstance(oc, bool) or not isinstance(oc, (int, float)) or not 0 <= int(oc) <= 100:
+            return "output_compression 必须是 0~100 的整数"
+    if "aigc_watermark" in body and not isinstance(body.get("aigc_watermark"), bool):
+        return "aigc_watermark 必须是布尔值"
     return ""
 
 
@@ -336,12 +424,33 @@ async def image_context_ir(token: str, body: dict, site: str = "cn") -> dict:
 # ---------------------------------------------------------------------------
 # 语音
 # ---------------------------------------------------------------------------
+T2A_MODELS = ("speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo",
+              "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo")
+T2A_MAX_TEXT = 10000
+
+
+def _t2a_request_guard(body: dict) -> str:
+    """按官方《同步语音合成》文档的必填与上限做预检。"""
+    model = str(body.get("model") or "").strip()
+    text = str(body.get("text") or "").strip()
+    if not model or not text:
+        return "缺少 model 或 text"
+    if model not in T2A_MODELS:
+        return f"model 不在可选范围：{', '.join(T2A_MODELS)}"
+    if len(text) >= T2A_MAX_TEXT:
+        return f"text 长度必须小于 {T2A_MAX_TEXT} 字符（当前 {len(text)}）"
+    if "aigc_watermark" in body and not isinstance(body.get("aigc_watermark"), bool):
+        return "aigc_watermark 必须是布尔值"
+    return ""
+
+
 async def t2a_sync(token: str, body: dict, site: str = "cn") -> dict:
     """POST /v1/t2a_v2 —— 同步语音合成（hex 或 url；流式时 SSE）。"""
     if not isinstance(body, dict):
         return {"ok": False, "error": "请求体必须是对象"}
-    if not str(body.get("model") or "").strip() or not str(body.get("text") or "").strip():
-        return {"ok": False, "error": "缺少 model 或 text"}
+    guard = _t2a_request_guard(body)
+    if guard:
+        return {"ok": False, "error": guard}
     code, data, _ = await _request(token, "POST", "/v1/t2a_v2", site=site, json_body=body, timeout=600.0)
     err = _envelope_fail(data)
     if code != 200 or err:
