@@ -1,7 +1,7 @@
 {
  "algorithm": "sha256",
  "files": {
-  "VERSION": "1725bfa6524c5265e7c171cf06568417d39b947fff49c242f03859479c82334b",
+  "VERSION": "e959f750e92dbb7614ae28ac96f0a37272caed81d8bbb758791af7bfbb6106a0",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "caa868fe07a4429e38ad4a360f85e87ed2dd7b926933b38f7c2e8f31548bf1ad",
   "backend_py/app/account_probe.py": "0c431aca1c8c3354b10685c3376502e6734842269a26a7f90e59cda82e8add1a",
@@ -67,7 +67,7 @@
   "plugins/py/deepseek_web_impl/__init__.py": "804eb37e524098471265a39fd28ba94ead30ff7502b10a5204bb6755e6f2eef4",
   "plugins/py/deepseek_web_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
   "plugins/py/deepseek_web_impl/direct.py": "9a2a8c2d397608e388287acd82f19b3944e38e44d7d34696998bff7454a4efbb",
-  "plugins/py/deepseek_web_impl/login.py": "2ad5ebfb16df4ceaff77eb8fca3cbfe88de548ce3c77c0536532a015f335f157",
+  "plugins/py/deepseek_web_impl/login.py": "9e0e3762ca06f6000aa3fdd6b6004c7493c8b925d512dc1fd30d01fb4a039c7b",
   "plugins/py/deepseek_web_impl/relay.py": "5661bc69b4dabc633a5ca8741702af3c17e4179b9cf9a0f0796dc159a40ca7a6",
   "plugins/py/framework.py": "88dcd27c5fe5d3b45e2974ea34eb5b40f3fe171964e79db20d93b5341adc8d16",
   "plugins/py/hello_ui.py": "33c8bd7ff1ccdb88a58b888ce1caa353fc42066e240b1732658385ed0d3f796d",
@@ -130,8 +130,8 @@
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
-  "scripts/update.sh": "d4442513e0d9fad5d6d7285071a0102b50866476f7f1001c203f25e64d48447a"
+  "scripts/update.sh": "99c41dd440e8ef3fe5cbff489bd9a0608c20effaae3df622a15c4bff0314912f"
  },
- "generatedAt": "2026-12-30T06:53:06Z",
- "version": "0.2.4"
+ "generatedAt": "2026-12-30T07:00:33Z",
+ "version": "0.2.5"
 }
