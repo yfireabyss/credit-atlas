@@ -312,6 +312,11 @@ def classify_failure(msg: str) -> str:
             or "402" in text or "insufficient_balance" in lower or "insufficient balance" in lower
             or "1008" in text or "额度不足" in text or "余额不足" in text):
         return "balance"
+    # access_rejected [U002]：上游端点级拒绝（请求特征/流量画像被拒），既不是额度用尽也不是
+    # 凭据失效，也不是「这个账号+模型被限流」——冻结 30 分钟会把该模型在所有账号上一起打死。
+    # 按临时失败处理：短冷却后自动重试，不写长冻结。
+    if "access_rejected" in lower:
+        return "transient"
     # 先判限流：Trae 4011 / access_rejected 带 401/403 但属限流
     if ("4011" in text or "access_rejected" in lower or "429" in text
             or "频率" in text or "限流" in text or "rate limit" in lower

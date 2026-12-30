@@ -22,7 +22,11 @@ def _acc(aid="a1", platform="workbuddy"):
 
 def test_classify_failure_distinguishes_401_429_balance_muted():
     assert av.classify_failure("HTTP 429 Too Many Requests") == "rate_limit"
-    assert av.classify_failure('{"code":4011,"message":"access_rejected"}') == "rate_limit"
+    # 纯 4011（今日用量上限）仍是限流
+    assert av.classify_failure('{"code":4011,"message":"操作过于频繁啦，请稍候再试。"}') == "rate_limit"
+    # access_rejected [U002] 是端点级拒绝（实测由 user_input 超上游 256 KiB 触发），
+    # 不能当限流：否则会把该模型在所有账号上一起冻结 30 分钟。
+    assert av.classify_failure('{"code":4011,"message":"access_rejected [U002]"}') == "transient"
     assert av.classify_failure("HTTP 401 Unauthorized invalid token") == "auth"
     assert av.classify_failure("403 Forbidden") == "auth"
     assert av.classify_failure("402 insufficient_balance 额度不足") == "balance"

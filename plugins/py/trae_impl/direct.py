@@ -157,7 +157,10 @@ def _tool_specs(payload: dict) -> dict:
     }
 
 
-TRAE_MAX_USER_INPUT_BYTES = 1_048_576
+# 上游对 user_input 的真实上限是 256 KiB（实测边界：261964 字节通过、262164 字节起回
+# HTTP 403 code=4011 access_rejected [U002]）。原先按 1 MiB 放行，于是 256 KiB~1 MiB 的
+# 请求全部撞到上游 403，被网关按「限流」记到账号+模型上，把该模型在所有账号上一起冻死。
+TRAE_MAX_USER_INPUT_BYTES = 262_144
 
 
 def user_input_bytes(body: dict) -> int:
@@ -166,7 +169,7 @@ def user_input_bytes(body: dict) -> int:
 
 
 def check_user_input_size(body: dict) -> None:
-    """超过 1 MiB 先在本端拒绝：否则上游回 403/4011，会被误当成账号限流烧掉整个号池。"""
+    """超过 256 KiB 先在本端拒绝：否则上游回 403/4011，会被误当成账号限流烧掉整个号池。"""
     n = user_input_bytes(body)
     if n >= TRAE_MAX_USER_INPUT_BYTES:
         raise RuntimeError(f"TRAE_PROMPT_TOO_LARGE {n} >= {TRAE_MAX_USER_INPUT_BYTES}")
@@ -444,4 +447,3 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
     if not saw_any:
         raise RuntimeError("Trae agent-v3 未返回内容")
     yield {"kind": "finish", "finish_reason": finish_reason}
-
