@@ -31,7 +31,7 @@
   "backend_py/app/provider_hub.py": "5b7472555b6bfb43dedbee875b7882f965cf6067f67dce6deeb0e0f2133f20a4",
   "backend_py/app/provider_state.py": "13b272bcf8039120488da74cd71484db3ce5f4ca82c7fb0a37115488efa99d85",
   "backend_py/app/rate_refresh.py": "ffec8a39c29c47ed4c9bc48125a584bf8b6cce368fc4eacced095cc5ab55fa66",
-  "backend_py/app/refresh_scheduler.py": "94e9ecb40ac08340d7f3fdfda9182639b9ba85afc87678455e2fde225e235699",
+  "backend_py/app/refresh_scheduler.py": "70d52b806cc8839ff5d1e3845d1a0e774b8990241904307c1ecac61b2039c45f",
   "backend_py/app/rotation_fallback.py": "7db15321fb17bbc34ae9322202625ddbdb613c307ab8cdf0b14621c9b45e382f",
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
@@ -82,7 +82,7 @@
   "plugins/py/minimax_impl/collect.py": "13c6285f469c0d22efce2636d6d65b1d0b59b88027f4b503f01f00d67e293680",
   "plugins/py/minimax_impl/login.py": "abe6fa6b08c1669a4ea69674bb5fba7e6d2dfe37c2b0436d6d8d9c5505b67f06",
   "plugins/py/minimax_impl/media.py": "bf9ee392bf0b192a8e4ec592d5dc3af0436a985cb404a21036516ae6bb0edf95",
-  "plugins/py/minimax_impl/pool.py": "4cf6a63807f3458bc60a68e6092c30b89b004187c7762a1b746c4fb0eaa4df11",
+  "plugins/py/minimax_impl/pool.py": "8d2f8ddbdac5794b8e1d4c6b005e8f0f66e28c6919d2677fef79dfb043b3635d",
   "plugins/py/minimax_impl/probe.py": "13bc29561bf547c269ac609e9ddd80df42b34f70de0ae7dc37afe85ea3a37e30",
   "plugins/py/minimax_impl/profile.py": "e943b32d6ae0a57a65365ad3f831be553e33071162a1df4ee37c920d883785fe",
   "plugins/py/minimax_impl/refresh.py": "a5a731661830bec1513a234549915395d946890cb1ad019582033cfe90d32d48",
@@ -136,6 +136,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T12:34:22Z",
+ "generatedAt": "2026-12-30T13:27:17Z",
  "version": "0.2.6"
 }

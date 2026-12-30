@@ -10,15 +10,40 @@ from app import refresh_scheduler as rs
 
 def test_refresh_token_expiry_triggers_due_before_expiry():
     now = int(time.time() * 1000)
+    h = 3600 * 1000
     data = {"accounts": [{
         "id": "acc_1", "accountId": "acc_1", "account": "18600000000", "platform": "MiniMax",
         "enabled": True, "present": True, "refreshable": True,
-        "expiresAtMs": now + 10 * 3600 * 1000,      # accessToken 10h 后到期，尚未进 1h 窗口
+        "expiresAtMs": now + 10 * h,        # accessToken 10h 后到期，尚未进 25% 窗口
         "obtainedAtMs": now,
-        "refreshExpiresAtMs": now + 2 * 3600 * 1000,  # refreshToken 2h 后到期
+        "refreshExpiresAtMs": now + 20 * h,  # refreshToken 寿命 20h，还剩 20h → 未进窗口
     }]}
     due = rs._due_account_ids(data, force=False)
-    assert "minimax" in due and "acc_1" in due["minimax"]
+    assert "acc_1" not in due.get("minimax", set())
+    # refreshToken 12h 寿命、已过 9h（剩 3h ≤ 25% 窗口）→ 必须续期
+    data2 = {"accounts": [{
+        "id": "acc_1", "accountId": "acc_1", "account": "18600000000", "platform": "MiniMax",
+        "enabled": True, "present": True, "refreshable": True,
+        "expiresAtMs": now + 3 * h, "obtainedAtMs": now - 9 * h,
+        "refreshExpiresAtMs": now + 3 * h,
+    }]}
+    due2 = rs._due_account_ids(data2, force=False)
+    assert "minimax" in due2 and "acc_1" in due2["minimax"]
+
+
+def test_minimax_12h_access_token_window_is_3h():
+    """MiniMax access 12h 寿命 → 续期窗口 3h（不是旧口径的 1h），已过 9h 即进入窗口。"""
+    from app import refresh_scheduler as rs2
+    now = int(time.time() * 1000)
+    h = 3600 * 1000
+    data = {"accounts": [{
+        "id": "acc_2", "accountId": "acc_2", "account": "18600000000", "platform": "MiniMax",
+        "enabled": True, "present": True, "refreshable": True,
+        "expiresAtMs": now + 3 * h, "obtainedAtMs": now - 9 * h,
+        "refreshExpiresAtMs": now + 15 * h,
+    }]}
+    due = rs2._due_account_ids(data, force=False)
+    assert "acc_2" in due.get("minimax", set())
 
 
 def test_refresh_token_expiry_far_away_not_due():

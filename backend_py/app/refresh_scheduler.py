@@ -9,9 +9,23 @@ from . import provider_hub
 
 
 def _refresh_window_ms(expires_at_ms: int, obtained_at_ms: int) -> int:
-    """按用户口径计算续期窗口：总有效期 >12h 则到期前 12h 续；<=12h 则到期前 1h 续。"""
+    """续期窗口：总有效期 > 12h 则到期前 12h 续；<= 12h 则按寿命的 25% 续（下限 30 分钟）。
+
+    ⚠️ 为什么短寿命账号不再是「到期前 1h」：
+    MiniMax 的 access token 只活 12 小时（上游 expires_in=43200），而它的
+    refresh token 是**一次性轮换**的（旧值刷新后立即作废）。窗口压到 1 小时时，
+    一次网络抖动或一次错过调度就意味着这枚 refresh token 永远换不出新令牌，
+    账号只能重新授权（上游返回 invalid_grant）。按寿命的 25% 给余量，
+    每次续期都发生在 access 失效之前，链不会断。
+
+    长寿命账号（WorkBuddy 28 天等）保持「到期前 12h」的用户口径不变。
+    """
     lifetime = int(expires_at_ms or 0) - int(obtained_at_ms or 0)
-    return 12 * 3600 * 1000 if lifetime > 12 * 3600 * 1000 else 1 * 3600 * 1000
+    if lifetime <= 0:
+        return 12 * 3600 * 1000
+    if lifetime > 12 * 3600 * 1000:
+        return 12 * 3600 * 1000
+    return max(30 * 60 * 1000, int(lifetime * 0.25))
 
 
 def _refresh_settings() -> dict:
@@ -128,10 +142,16 @@ def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None,
         if ahead:
             window = min(window, ahead)
         due_now = bool(exp > 0 and (exp - now_ms) <= window)
-        # refreshToken 自身到期（如 MiniMax 一次性轮换、有效期 1 天）：到期前提前量（默认 12h，
-        # 受 ahead_ms 约束）内必须刷新一次，用轮换拿到的新 refreshToken 续期，避免链断只能重新授权。
+        # refreshToken 自身到期（MiniMax 一次性轮换）：必须在它失效前换出新令牌，否则旧值
+        # 作废、账号只能重新授权。提前量按 **refreshToken 寿命的 25%**（与 access 窗口同一
+        # 口径）：12h 寿命 → 剩 3h 时续，即每约 9 小时换一枚新令牌，链始终轮换得动。
         if not due_now and ref_exp > 0:
-            rw = max(60_000, min(ahead or 12 * 3600 * 1000, 12 * 3600 * 1000))
+            ref_obtained = obtained or int(acc.get("refreshedAtMs") or 0)
+            if ref_obtained > 0 and ref_exp > ref_obtained:
+                rw = _refresh_window_ms(ref_exp, ref_obtained)
+            else:
+                rw = 12 * 3600 * 1000
+            rw = max(60_000, min(rw, ahead or 12 * 3600 * 1000, 12 * 3600 * 1000))
             due_now = (ref_exp - now_ms) <= rw
         if due_now:
             ids.update(keys)

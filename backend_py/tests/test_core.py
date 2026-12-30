@@ -204,13 +204,17 @@ def test_refresh_due_accounts_serializes_concurrent_calls(monkeypatch):
         provider_hub.clear()
 
 
-def test_refresh_window_12h_or_1h():
+def test_refresh_window_12h_or_ratio():
     from app import api
     # 总有效期 28 天 → 到期前 12h
     exp = 1800000000000
     assert api._refresh_window_ms(exp, exp - 28 * 86400000) == 12 * 3600 * 1000
-    # 总有效期 6 小时 → 到期前 1h
-    assert api._refresh_window_ms(exp, exp - 6 * 3600 * 1000) == 3600 * 1000
+    # 总有效期 6 小时 → 寿命的 25% = 1.5h（短寿命令牌不再压到 1h 窗口）
+    assert api._refresh_window_ms(exp, exp - 6 * 3600 * 1000) == int(6 * 3600 * 1000 * 0.25)
+    # 总有效期 12 小时（MiniMax access）→ 3h 窗口
+    assert api._refresh_window_ms(exp, exp - 12 * 3600 * 1000) == 3 * 3600 * 1000
+    # 极短寿命 → 窗口下限 30 分钟
+    assert api._refresh_window_ms(exp, exp - 10 * 60 * 1000) == 30 * 60 * 1000
 
 
 def test_core_decides_due_accounts_by_12h_or_1h():
