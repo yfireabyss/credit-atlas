@@ -47,11 +47,40 @@ async def refresh_due_accounts(force: bool = False, ahead_ms: int | None = None,
         _REFRESH_DUE_LOCK = asyncio.Lock()
     if _REFRESH_DUE_LOCK.locked():
         return {"ok": True, "skipped": True, "reason": "已有续期轮次在运行，跳过并发刷新"}
+    # 跨进程互斥（uvicorn 多 worker）：MiniMax 等 refresh_token 一次性轮换，两个进程同时拿
+    # 同一枚去换 → 一个成功、另一个 invalid_grant，会把整条刷新链打断。
+    import os as _os
+    lock_fd = None
+    try:
+        from .platform_state import platform_path
+        lock_path = _os.path.join(_os.path.dirname(platform_path()) or ".", ".refresh.lock")
+        lock_fd = _os.open(lock_path, _os.O_CREAT | _os.O_RDWR, 0o644)
+        try:
+            import fcntl as _fcntl
+            _fcntl.flock(lock_fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except Exception:
+            _os.close(lock_fd)
+            return {"ok": True, "skipped": True, "reason": "其它进程正在续期，跳过并发刷新"}
+    except Exception:
+        lock_fd = None
     async with _REFRESH_DUE_LOCK:
-        return await _refresh_due_accounts_impl(force=force, ahead_ms=ahead_ms, only_accounts=only_accounts)
+        try:
+            return await _refresh_due_accounts_impl(force=force, ahead_ms=ahead_ms, only_accounts=only_accounts)
+        finally:
+            if lock_fd is not None:
+                try:
+                    import fcntl as _fcntl
+                    _fcntl.flock(lock_fd, _fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    _os.close(lock_fd)
+                except Exception:
+                    pass
 
 
-def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None) -> dict[str, set[str]]:
+def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None,
+                     ahead_ms: int | None = None) -> dict[str, set[str]]:
     """核心统一裁定「哪些账号该续期」，返回 {platform_key: {account_id/account_name}}。
 
     规则：
@@ -78,8 +107,10 @@ def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None) 
             ids.update(keys)
             continue
         exp = int(acc.get("expiresAtMs") or 0)
-        if exp <= 0:
+        ref_exp = int(acc.get("refreshExpiresAtMs") or 0)
+        if exp <= 0 and ref_exp <= 0:
             continue
+        ahead = int(ahead_ms) if ahead_ms and int(ahead_ms) > 0 else 0
         # 凭据总有效期：优先取显式 obtainedAtMs；否则按缓存的 lifetimeMs 或 vault 的 refreshedAtMs 推断。
         obtained = int(acc.get("obtainedAtMs") or 0)
         if not obtained and acc.get("refreshedAtMs"):
@@ -94,7 +125,15 @@ def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None) 
             window = _refresh_window_ms(exp, exp - int(acc["lifetimeMs"]))
         else:
             window = 12 * 3600 * 1000
-        if exp - now_ms <= window:
+        if ahead:
+            window = min(window, ahead)
+        due_now = bool(exp > 0 and (exp - now_ms) <= window)
+        # refreshToken 自身到期（如 MiniMax 一次性轮换、有效期 1 天）：到期前提前量（默认 12h，
+        # 受 ahead_ms 约束）内必须刷新一次，用轮换拿到的新 refreshToken 续期，避免链断只能重新授权。
+        if not due_now and ref_exp > 0:
+            rw = max(60_000, min(ahead or 12 * 3600 * 1000, 12 * 3600 * 1000))
+            due_now = (ref_exp - now_ms) <= rw
+        if due_now:
             ids.update(keys)
     return due
 
@@ -103,7 +142,7 @@ async def _refresh_due_accounts_impl(force: bool = False, ahead_ms: int | None =
                                     only_accounts: set | None = None) -> dict:
     """核心裁定到期窗口 → 把待续账号白名单交给插件做协议级令牌交换。"""
     data = get_platform()
-    due = _due_account_ids(data, force=force, only_accounts=only_accounts)
+    due = _due_account_ids(data, force=force, only_accounts=only_accounts, ahead_ms=ahead_ms)
     outcomes: dict[str, dict] = {}
     for pid, hook in provider_hub.all().items():
         fn = hook.get("refresh")
@@ -220,4 +259,3 @@ async def _refresh_scheduler_loop():
             await asyncio.sleep(max(1.0, _refresh_settings()["intervalMs"] / 1000.0))
         except asyncio.CancelledError:
             return
-

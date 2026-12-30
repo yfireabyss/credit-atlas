@@ -196,6 +196,7 @@ async def poll_login(login_id: str, site: str = "cn") -> dict:
         "accessToken": access_token,
         "refreshToken": refresh_token,
         "expiresAtMs": int(time.time() * 1000) + expires_in * 1000 if expires_in else None,
+        "refreshExpiresAtMs": (int(time.time() * 1000) + pool.REFRESH_TOKEN_TTL_MS) if refresh_token else 0,
     }
     persisted = persist_account(account)
     return {"state": "done", "account": account, "persisted": persisted}
@@ -217,6 +218,7 @@ def persist_account(acc: dict) -> dict:
         "accessToken": acc.get("accessToken"),
         "refreshToken": acc.get("refreshToken") or "",
         "expiresAtMs": acc.get("expiresAtMs"),
+        "refreshExpiresAtMs": acc.get("refreshExpiresAtMs") or ((now + pool.REFRESH_TOKEN_TTL_MS) if acc.get("refreshToken") else 0),
         "obtainedAtMs": now,
     }
     entry = pool.upsert({"id": account_id, "label": label}, credential)
@@ -235,6 +237,8 @@ def persist_account(acc: dict) -> dict:
         "healthy": True,
         "status": "active",
         "expiresAtMs": credential.get("expiresAtMs"),
+        "refreshExpiresAtMs": credential.get("refreshExpiresAtMs") or 0,
+        "obtainedAtMs": credential.get("obtainedAtMs"),
         "refreshable": bool(credential.get("refreshToken")),
         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
@@ -277,11 +281,13 @@ def persist_account(acc: dict) -> dict:
 def save_credential(account: str, account_id: str, token: str, body: dict | None = None, aid: str = "") -> dict:
     """手动导入 accessToken（控制台「添加账号」入口）。"""
     info = dict(body or {})
+    _now = int(time.time() * 1000)
     credential = {
         "accessToken": token,
         "refreshToken": str(info.get("refreshToken") or ""),
         "expiresAtMs": info.get("expiresAtMs"),
-        "obtainedAtMs": int(time.time() * 1000),
+        "refreshExpiresAtMs": (int(info.get("refreshExpiresAtMs") or 0) or ((_now + pool.REFRESH_TOKEN_TTL_MS) if info.get("refreshToken") else 0)),
+        "obtainedAtMs": _now,
     }
     entry = pool.upsert({"id": account_id, "label": account}, credential)
     pool_id = str(entry.get("id") or account_id)
@@ -298,6 +304,8 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
         "healthy": True,
         "status": "active",
         "expiresAtMs": credential.get("expiresAtMs"),
+        "refreshExpiresAtMs": credential.get("refreshExpiresAtMs") or 0,
+        "obtainedAtMs": credential.get("obtainedAtMs"),
         "refreshable": bool(credential.get("refreshToken")),
         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
         "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,
@@ -483,6 +491,8 @@ def sync_accounts() -> dict:
                 "healthy": True,
                 "status": "active",
                 "expiresAtMs": cred.get("expiresAtMs"),
+                "refreshExpiresAtMs": cred.get("refreshExpiresAtMs") or 0,
+                "obtainedAtMs": cred.get("obtainedAtMs") or 0,
                 "refreshable": bool(cred.get("refreshToken")),
                 "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
                 "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None,

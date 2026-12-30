@@ -1,0 +1,71 @@
+"""MiniMax refreshToken 1 天口径排期 + 删除账号需登录密码。"""
+import asyncio
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from app import refresh_scheduler as rs
+
+
+def test_refresh_token_expiry_triggers_due_before_expiry():
+    now = int(time.time() * 1000)
+    data = {"accounts": [{
+        "id": "acc_1", "accountId": "acc_1", "account": "18600000000", "platform": "MiniMax",
+        "enabled": True, "present": True, "refreshable": True,
+        "expiresAtMs": now + 10 * 3600 * 1000,      # accessToken 10h 后到期，尚未进 1h 窗口
+        "obtainedAtMs": now,
+        "refreshExpiresAtMs": now + 2 * 3600 * 1000,  # refreshToken 2h 后到期
+    }]}
+    due = rs._due_account_ids(data, force=False)
+    assert "minimax" in due and "acc_1" in due["minimax"]
+
+
+def test_refresh_token_expiry_far_away_not_due():
+    now = int(time.time() * 1000)
+    data = {"accounts": [{
+        "id": "acc_1", "accountId": "acc_1", "account": "18600000000", "platform": "MiniMax",
+        "enabled": True, "present": True, "refreshable": True,
+        "expiresAtMs": now + 20 * 3600 * 1000,
+        "obtainedAtMs": now,
+        "refreshExpiresAtMs": now + 20 * 3600 * 1000,
+    }]}
+    due = rs._due_account_ids(data, force=False)
+    assert "minimax" not in due or "acc_1" not in due.get("minimax", set())
+
+
+class _Req:
+    def __init__(self, body):
+        self._body = body
+
+    async def json(self):
+        return self._body
+
+
+def test_delete_account_requires_login_password(monkeypatch):
+    from app.routers import accounts as acc_r
+    from app import platform_state
+    from app import security
+
+    store = {"accounts": [{"id": "a1", "account": "acc1", "platform": "MiniMax"}]}
+    monkeypatch.setattr(acc_r, "_require_admin", lambda req: ({"username": "fireabyss"}, None))
+    monkeypatch.setattr(acc_r, "get_platform", lambda: store)
+    saved = {}
+    monkeypatch.setattr(acc_r, "save_platform", lambda d: saved.update(d))
+
+    # 缺密码 → 400，不删
+    res = asyncio.run(acc_r.api_platform_account_delete("a1", _Req({})))
+    assert getattr(res, "status_code", 200) == 400
+    assert len(store["accounts"]) == 1
+
+    # 密码错 → 403，不删
+    monkeypatch.setattr(security, "check_user_password", lambda u, p: False)
+    res = asyncio.run(acc_r.api_platform_account_delete("a1", _Req({"password": "wrong"})))
+    assert getattr(res, "status_code", 200) == 403
+    assert len(store["accounts"]) == 1
+
+    # 密码对 → 删除
+    monkeypatch.setattr(security, "check_user_password", lambda u, p: u == "fireabyss" and p == "right")
+    res = asyncio.run(acc_r.api_platform_account_delete("a1", _Req({"password": "right"})))
+    assert res.get("ok") is True
+    assert store["accounts"] == []

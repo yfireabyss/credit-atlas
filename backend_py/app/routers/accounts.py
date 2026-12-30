@@ -264,9 +264,22 @@ async def api_platform_account_device_rotate(account_id: str, request: Request):
 @router.delete("/api/platform/accounts/{account_id}")
 @router.delete("/v1/api/platform/accounts/{account_id}")
 async def api_platform_account_delete(account_id: str, request: Request):
-    _, err = _require_admin(request)
+    ident, err = _require_admin(request)
     if err:
         return err
+    # 删除账号是不可恢复操作：必须输入当前登录账户的密码二次确认（前端弹窗收集后随 body 提交）。
+    body = await _body(request)
+    password = str((body or {}).get("password") or "")
+    username = str((ident or {}).get("username") or "")
+    if not password:
+        return _err("删除账号需要输入当前账户登录密码", 400)
+    try:
+        from ..security import check_user_password
+        pwd_ok = bool(username) and check_user_password(username, password)
+    except Exception:
+        pwd_ok = False
+    if not pwd_ok:
+        return _err("当前账户登录密码不正确", 403)
     data = get_platform()
     acc = _find_account(data, account_id)
     if not acc:
