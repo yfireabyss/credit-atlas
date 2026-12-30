@@ -150,10 +150,12 @@ def test_provider_order_from_config_and_defaults(monkeypatch):
     # 默认顺序：workbuddy → trae
     store2 = {"settings": {}, "models": {"entries": []}}
     assert model_catalog.provider_order(store2)[:2] == ["workbuddy", "trae"]
-    # 未配置 reads 模型 rotation.platformOrder 聚合
-    store3 = {"settings": {}, "models": {"entries": [
-        {"id": "m", "rotation": {"platformOrder": ["trae", "workbuddy"]}, "bindings": {"trae": {}, "workbuddy": {}}}]}}
+    # settings.rotation.platformOrder 也作为供应商顺序来源
+    store3 = {"settings": {"rotation": {"platformOrder": ["trae", "workbuddy"]}}, "models": {"entries": []}}
     assert model_catalog.provider_order(store3)[:2] == ["trae", "workbuddy"]
+    # 默认顺序覆盖全部平台：WorkBuddy → Trae → MiniMax → DeepSeek web
+    store4 = {"settings": {}, "models": {"entries": []}}
+    assert model_catalog.provider_order(store4)[:4] == ["workbuddy", "trae", "minimax", "deepseek-web"]
 
 
 def test_same_name_sorted_by_version():

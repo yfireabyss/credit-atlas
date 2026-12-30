@@ -192,7 +192,7 @@ DEFAULT_PROVIDER_ORDER = ("workbuddy", "trae", "minimax", "deepseek-web")
 
 def provider_order(data: dict | None = None) -> list[str]:
     """上游供应商顺序：优先读配置（settings.providerOrder / settings.rotation.platformOrder），
-    再从各模型 rotation.platformOrder 聚合，其次默认顺序，未知平台按出现顺序补末尾。"""
+    其次默认顺序（WorkBuddy → Trae → MiniMax → DeepSeek web），其余平台按出现顺序补末尾。"""
     data = data if isinstance(data, dict) else (get_platform() or {})
     st = data.get("settings") or {}
     out: list[str] = []
@@ -214,12 +214,6 @@ def provider_order(data: dict | None = None) -> list[str]:
         entries = [e for e in models if isinstance(e, dict)]
     else:
         entries = _platform_models()
-    for e in entries:
-        rot = e.get("rotation") if isinstance(e.get("rotation"), dict) else {}
-        po = rot.get("platformOrder")
-        if isinstance(po, list):
-            for x in po:
-                add(x)
     for p in DEFAULT_PROVIDER_ORDER:
         add(p)
     for e in entries:
