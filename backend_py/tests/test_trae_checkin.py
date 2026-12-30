@@ -18,20 +18,20 @@ def _load():
 
 def test_checkin_device_id_is_stable_15_digits():
     m = _load()
-    a = m.derive_checkin_device_id("14711909784412")
-    b = m.derive_checkin_device_id("14711909784412")
+    a = m.derive_checkin_device_id("1000000000000003")
+    b = m.derive_checkin_device_id("1000000000000003")
     c = m.derive_checkin_device_id("14712217556919")
     assert a == b and len(a) == 15 and a.isdigit()
     assert a != c
-    mid = m.derive_market_user_id("14711909784412")
+    mid = m.derive_market_user_id("1000000000000003")
     assert len(mid) == 36 and mid[14] == "4"
-    assert len(m.derive_session_id("14711909784412")) == 64
+    assert len(m.derive_session_id("1000000000000003")) == 64
 
 
 def test_checkin_headers_use_solo_style_and_direct_does_not(monkeypatch):
     m = _load()
-    h = m.build_checkin_headers("14711909784412", "tok")
-    assert h["X-Device-Id"] == m.derive_checkin_device_id("14711909784412")
+    h = m.build_checkin_headers("1000000000000003", "tok")
+    assert h["X-Device-Id"] == m.derive_checkin_device_id("1000000000000003")
     assert h["Authorization"] == "Cloud-IDE-JWT tok"
     assert h["Package-Type"] == "stable_cn"
     assert h["User-Agent"].startswith("VSCode")
@@ -56,15 +56,15 @@ def test_checkin_claim_success_requires_status_confirm(monkeypatch, tmp_path):
             return FakeResp(responses[len(calls) - 1])
     monkeypatch.setattr(m.httpx, "AsyncClient", lambda **kw: FakeClient())
     # 让 core("config") 返回带 cred_dir 的假 settings
-    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "14711909784412", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
+    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "1000000000000003", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
     fake_cfg = types.SimpleNamespace(settings=types.SimpleNamespace(cred_dir=str(tmp_path)))
     monkeypatch.setattr(m, "core", lambda name: fake_cfg)
-    r = asyncio.run(m.checkin_trae({"accountId": "14711909784412"}))
+    r = asyncio.run(m.checkin_trae({"accountId": "1000000000000003"}))
     assert r["ok"] is True and r["status"] == "claimed" and r["credit"] == 50.0
     assert len(calls) == 3
     assert calls[0][0].endswith("/checkin_credits/status")
     assert calls[1][0].endswith("/checkin_credits/claim")
-    assert calls[1][1]["X-Device-Id"] == m.derive_checkin_device_id("14711909784412")
+    assert calls[1][1]["X-Device-Id"] == m.derive_checkin_device_id("1000000000000003")
 
 
 def test_checkin_auth_code_not_reported_as_disabled(monkeypatch, tmp_path):
@@ -77,10 +77,10 @@ def test_checkin_auth_code_not_reported_as_disabled(monkeypatch, tmp_path):
         async def __aexit__(self, *a): return False
         async def post(self, *a, **k): return FakeResp()
     monkeypatch.setattr(m.httpx, "AsyncClient", lambda **kw: FakeClient())
-    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "14711909784412", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
+    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "1000000000000003", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
     fake_cfg = types.SimpleNamespace(settings=types.SimpleNamespace(cred_dir=str(tmp_path)))
     monkeypatch.setattr(m, "core", lambda name: fake_cfg)
-    r = asyncio.run(m.checkin_trae({"accountId": "14711909784412"}))
+    r = asyncio.run(m.checkin_trae({"accountId": "1000000000000003"}))
     assert r["ok"] is False and r["status"] == "invalid"
 
 
@@ -96,8 +96,8 @@ def test_checkin_9004_reports_code_not_silent(monkeypatch, tmp_path):
         async def __aexit__(self, *a): return False
         async def post(self, *a, **k): return FakeResp(seq.pop(0))
     monkeypatch.setattr(m.httpx, "AsyncClient", lambda **kw: FakeClient())
-    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "14711909784412", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
+    (tmp_path / ".trae-auth.cn.json").write_text('{"credentials": [{"userId": "1000000000000003", "accessToken": "tok", "host": "https://api.trae.cn"}]}', encoding="utf-8")
     fake_cfg = types.SimpleNamespace(settings=types.SimpleNamespace(cred_dir=str(tmp_path)))
     monkeypatch.setattr(m, "core", lambda name: fake_cfg)
-    r = asyncio.run(m.checkin_trae({"accountId": "14711909784412"}))
+    r = asyncio.run(m.checkin_trae({"accountId": "1000000000000003"}))
     assert r["ok"] is False and r.get("code") == 9004

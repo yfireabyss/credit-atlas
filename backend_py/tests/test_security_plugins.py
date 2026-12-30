@@ -36,7 +36,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("SESSIONS_FILE", str(data_dir / "sessions.json"))
     monkeypatch.setenv("JWT_SECRET", "test-secret-for-credit-atlas")
     monkeypatch.setenv("FRONTEND_ORIGIN", "https://console.example.com")
-    monkeypatch.setenv("ADMIN_USER", "fireabyss")
+    monkeypatch.setenv("ADMIN_USER", "operator")
     monkeypatch.setenv("ADMIN_PASS", "seed-password-123456")
     monkeypatch.delenv("CORS_ORIGINS", raising=False)
 
@@ -91,7 +91,7 @@ def test_node_users_json_compatibility_and_no_overwrite(isolated):
     iterations = 600000
     node_hash = hashlib.pbkdf2_hmac("sha256", b"node-password-99", salt.encode(), iterations, dklen=32).hex()
     node_users = {
-        "fireabyss": {
+        "operator": {
             "salt": salt, "hash": node_hash, "pbkdf2Iterations": iterations,
             "role": "superadmin", "createdAt": "2026-12-29T00:00:00.000Z",
             "disabled": False, "credits": 0, "totalCredits": 0, "usedCredits": 0,
@@ -101,19 +101,19 @@ def test_node_users_json_compatibility_and_no_overwrite(isolated):
     users_file.write_text(json.dumps(node_users, ensure_ascii=False, indent=2), encoding="utf-8")
     before = users_file.read_text(encoding="utf-8")
 
-    assert sec.check_password("fireabyss", "node-password-99") is True
-    assert sec.check_password("fireabyss", "wrong") is False
-    assert sec.read_users()["fireabyss"]["role"] == "superadmin"
-    assert sec.seed_user("another", "other-password", role="user")["fireabyss"]["hash"] == node_hash
+    assert sec.check_password("operator", "node-password-99") is True
+    assert sec.check_password("operator", "wrong") is False
+    assert sec.read_users()["operator"]["role"] == "superadmin"
+    assert sec.seed_user("another", "other-password", role="user")["operator"]["hash"] == node_hash
     assert users_file.read_text(encoding="utf-8") == before  # 已存在用户不覆盖
-    assert sec.get_user("fireabyss", include_secret=False)["salt"] is None if False else "salt" not in sec.get_user("fireabyss", include_secret=False)
+    assert sec.get_user("operator", include_secret=False)["salt"] is None if False else "salt" not in sec.get_user("operator", include_secret=False)
 
-    result = isolated["auth"].login_user("fireabyss", "node-password-99", ip="127.0.0.1", user_agent="pytest")
+    result = isolated["auth"].login_user("operator", "node-password-99", ip="127.0.0.1", user_agent="pytest")
     assert result["role"] == "superadmin"
     assert result["token_type"] == "Bearer"
     assert result["token"] == result["access_token"]
     assert result["expiresAt"] > 0
-    assert sec.decode_access_token(result["token"])["sub"] == "fireabyss"
+    assert sec.decode_access_token(result["token"])["sub"] == "operator"
     assert users_file.read_text(encoding="utf-8") == before
 
 
@@ -122,14 +122,14 @@ def test_seed_admin_when_users_file_missing(isolated):
     users_file = isolated["data_dir"] / "users.json"
     assert not users_file.exists()
     users = sec.read_users()
-    assert "fireabyss" in users
-    assert users["fireabyss"]["role"] == "superadmin"
-    assert users["fireabyss"]["allowWebLogin"] is True
-    assert users["fireabyss"]["pbkdf2Iterations"] == 120000
+    assert "operator" in users
+    assert users["operator"]["role"] == "superadmin"
+    assert users["operator"]["allowWebLogin"] is True
+    assert users["operator"]["pbkdf2Iterations"] == 120000
     payload = json.loads(users_file.read_text(encoding="utf-8"))
-    assert isinstance(payload, dict) and "fireabyss" in payload
+    assert isinstance(payload, dict) and "operator" in payload
     assert oct(users_file.stat().st_mode & 0o777) == "0o600"
-    assert sec.check_password("fireabyss", "seed-password-123456") is True
+    assert sec.check_password("operator", "seed-password-123456") is True
 
 
 # ---------- TOTP ----------
@@ -146,7 +146,7 @@ def test_totp_rfc6238_vector_and_verify(isolated):
     assert sec.totp_verify(secret_b32, "000000") is False
     assert sec.totp_verify(secret_b32, "12345") is False
     assert sec.totp_verify(secret_b32, sec.totp_generate(secret_b32, counter_offset=-1)) is True
-    assert "otpauth://totp/" in sec.totp_uri("fireabyss", secret_b32)
+    assert "otpauth://totp/" in sec.totp_uri("operator", secret_b32)
     assert len(sec.generate_totp_secret()) == 32
 
 
@@ -154,13 +154,13 @@ def test_totp_rfc6238_vector_and_verify(isolated):
 def test_jwt_refresh_rotation_logout_and_identify(isolated):
     sec = isolated["security"]
     svc = isolated["auth"]
-    login = svc.login_user("fireabyss", "seed-password-123456", ip="10.0.0.1", user_agent="pytest")
+    login = svc.login_user("operator", "seed-password-123456", ip="10.0.0.1", user_agent="pytest")
     claims = jwt.decode(login["token"], isolated["config"].settings.jwt_secret, algorithms=["HS256"])
     assert claims["exp"] - claims["iat"] == 900
 
     req = types.SimpleNamespace(headers={"authorization": f"Bearer {login['token']}"}, query_params={})
     ident = sec.identify(req)
-    assert ident["username"] == "fireabyss" and ident["role"] == "superadmin"
+    assert ident["username"] == "operator" and ident["role"] == "superadmin"
     assert ident["sid"] == claims["sid"]
     assert sec.identify(types.SimpleNamespace(headers={}, query_params={})) is None
     assert sec.cors_headers("https://console.example.com", isolated["config"].settings)["Access-Control-Allow-Origin"] == "https://console.example.com"

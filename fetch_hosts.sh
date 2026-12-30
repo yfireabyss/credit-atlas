@@ -11,7 +11,7 @@
 # 用法: bash fetch_hosts.sh
 set -u
 
-BASE="${BASE:-/home/fireabyss/credit-mcp}"
+BASE="${BASE:-${HOME}/credit-atlas}"
 DATA="$BASE/data"
 # 归档后：主机快照统一落 data/archive/hosts/{tokens,sessions}/（见 backend_py/app/data_paths.py）
 HOSTS_DATA="$DATA/archive/hosts"

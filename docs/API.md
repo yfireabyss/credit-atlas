@@ -81,7 +81,7 @@
 ```json
 {
   "platform": "Trae",
-  "account": "Fireabyss",
+  "account": "DemoUser",
   "accessToken": "<accessToken>",
   "accountId": "可选 UID",
   "refreshToken": "可选 refreshToken",

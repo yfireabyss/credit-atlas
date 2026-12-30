@@ -13,10 +13,10 @@ echo "==> 目标: $USER@$HOST:$REMOTE"
 ssh -o ConnectTimeout=8 "$USER@$HOST" 'echo OK' >/dev/null || { echo "SSH 不通，请检查 IP/凭据"; exit 1; }
 
 # 2. 打包源码 + 凭据（凭据单独打包，权限 600）
-cd /home/fireabyss/DSH
+cd ${HOME}/DSH
 tar czf /tmp/credit-mcp-src.tar.gz credit-mcp
 tar czf /tmp/credit-mcp-creds.tar.gz \
-  -C /home/fireabyss/.dsh \
+  -C ${HOME}/.dsh \
   .trae-auth.cn.json \
   .minimax-code-pool.json \
   workbuddy-vault/cn

@@ -18,7 +18,7 @@
 
 ```bash
 # 把 credit-mcp 目录打包传过去（在 kylin-pc 上执行）
-cd /home/fireabyss/DSH
+cd ${HOME}/DSH
 tar czf credit-mcp.tar.gz credit-mcp/
 scp credit-mcp.tar.gz user@<T430-IP>:~/
 ssh user@<T430-IP> 'tar xzf ~/credit-mcp.tar.gz'

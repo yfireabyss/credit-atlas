@@ -246,12 +246,12 @@ def test_grant_account_keys_resolves_uid_and_nickname(monkeypatch):
     store = {"accounts": [
         {"id": "wb-row-1", "platform": "WorkBuddy", "accountId": "47ab76f1-34a5-4686-9612-fc6f4642945a",
          "account": "186****9231"},
-        {"id": "tr-row-1", "platform": "Trae", "accountId": "14711909784412", "account": "用户019933"},
+        {"id": "tr-row-1", "platform": "Trae", "accountId": "1000000000000003", "account": "测试用户001"},
     ]}
     from app import accounts as _accounts
     monkeypatch.setattr(_accounts, "get_platform", lambda: store)
     assert api._grant_account_keys({"uid": "47ab76f1-34a5-4686-9612-fc6f4642945a", "nickname": "186****9231"}, "WorkBuddy") == ["wb-row-1"]
-    assert api._grant_account_keys({"userId": "14711909784412", "accountName": "用户019933"}, "Trae") == ["tr-row-1"]
+    assert api._grant_account_keys({"userId": "1000000000000003", "accountName": "测试用户001"}, "Trae") == ["tr-row-1"]
 
 
 def test_error_log_writes_unified_core_and_plugin_dirs(monkeypatch, tmp_path):

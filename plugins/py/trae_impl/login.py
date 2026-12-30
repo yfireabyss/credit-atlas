@@ -12,7 +12,7 @@ TRAE_APP_VERSION = "1.107.1"
 TRAE_PLUGIN_VERSION = "2.3.110868"
 TRAE_CALLBACK_URL = "http://127.0.0.1:1/authorize"
 TRAE_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
-TRAE_DEVICE_NAME = "fireabyss-pc"
+TRAE_DEVICE_NAME = "credit-atlas-pc"
 TRAE_OS_INFO = "linux"
 TRAE_OS_VERSION = "Ubuntu 26.04.1 LTS"
 

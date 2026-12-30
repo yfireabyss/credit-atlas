@@ -60,7 +60,7 @@ services:
       # 音频上游（TTS/ASR）：comfyfleet serv 队列。无此地址时 /v1/audio/* 返回 503 audio_not_configured
       COMFYFLEET_URL: ${COMFYFLEET_URL:-}
       # 可选：如仍想用 DSH 聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
-      # DSH_MODEL_GATEWAY_URL: ${DSH_MODEL_GATEWAY_URL:-http://172.19.0.1:18326}
+      # DSH_MODEL_GATEWAY_URL: ${DSH_MODEL_GATEWAY_URL:-http://host.docker.internal:18326}
       # DSH_MODEL_GATEWAY_KEY_FILE: ${DSH_MODEL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
       USERS_FILE: /app/data/users.json
       KEYS_FILE: /app/data/apikeys.json
@@ -70,7 +70,7 @@ services:
       PGID: ${PGID:-0}
     depends_on:
       - credit-pool-service-mysql
-    # 接入 credit-mcp_default 网络才能访问宿主 18327 的 comfyfleet 音频队列（172.19.0.1）
+    # 接入 credit-mcp_default 网络才能访问宿主 18327 的 comfyfleet 音频队列（host.docker.internal）
     networks:
       - default
       - credit-mcp_default

@@ -82,7 +82,7 @@ docker build -f backend_py/Dockerfile -t credit-pool-service-mcp:2.0-py .
 |---|---|
 | 主机 | `server-T430` = 192.0.2.10（Ubuntu 24.04，容器镜像为 Debian bookworm） |
 | 访问地址 | http://192.0.2.10:3100/ （**仅 192.168 内网**，Tailscale/外网不可达） |
-| 登录 | 用户名密码 `fireabyss` / 见 `.env` 的 `ADMIN_PASS` |
+| 登录 | 用户名密码见 `.env` 的 `ADMIN_USER` / `ADMIN_PASS` |
 | 凭据目录 | `~/.dsh/credentials/`（容器内 `/app/credentials`，可写） |
 | 数据目录 | `~/credit-mcp/data/`（platform.json / users.json / apikeys.json / plugin-manager.json 等运行时 JSON；用量与请求记录在 MySQL） |
 
@@ -168,7 +168,7 @@ curl http://192.0.2.10:3100/v1/chat/completions \
 ```bash
 TOKEN=$(curl -s -X POST http://192.0.2.10:3100/api/login \
   -H 'Content-Type: application/json' \
-  -d '{"user":"fireabyss","pass":"..."}' | jq -r .token)
+  -d '{"user":"admin","pass":"..."}' | jq -r .token)
 
 curl -H "Authorization: Bearer $TOKEN" 'http://192.0.2.10:3100/api/query?group=day'
 curl -H "Authorization: Bearer $TOKEN" http://192.0.2.10:3100/api/balances

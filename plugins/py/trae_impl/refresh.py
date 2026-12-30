@@ -117,7 +117,7 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
                     "DeviceInfo": {
                         "DeviceID": str(c.get("deviceId") or "0"),
                         "MachineID": str(c.get("machineId") or ""),
-                        "PlatformCode": "IDE_PC", "DeviceType": "PC", "DeviceName": "fireabyss-pc",
+                        "PlatformCode": "IDE_PC", "DeviceType": "PC", "DeviceName": "credit-atlas-pc",
                         "DeviceModel": "", "ClientVersion": "1.107.1",
                         "DevicePublicKey": str(c.get("devicePublicKey") or ""),
                         "DeviceBrand": "", "DeviceCPU": "",

@@ -156,7 +156,7 @@ curl -s $BASE/api/plugins -H "Authorization: Bearer $TOKEN"
 ```http
 POST /api/login
 Content-Type: application/json
-{"user":"fireabyss","pass":"••••••"}
+{"user":"admin","pass":"••••••"}
 
 200 OK
 Set-Cookie: ct_refresh=<opaque>; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=604800
@@ -166,7 +166,7 @@ Set-Cookie: ct_refresh=<opaque>; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age
   "token_type": "Bearer",
   "expiresAt": 1798539999999,
   "role": "superadmin",
-  "user": {"name":"fireabyss","role":"superadmin","credits":0,"allowWebLogin":true},
+  "user": {"name":"admin","role":"superadmin","credits":0,"allowWebLogin":true},
   "session": {"sid":"...","current":true,"login_method":"password"}
 }
 ```

@@ -117,7 +117,7 @@ def test_stream_attempt_emits_chunk_per_event(monkeypatch):
 def test_refresh_trae_rotates_and_writes_back(monkeypatch, tmp_path):
     import trae_impl.refresh as refresh
 
-    cred = {"userId": "14711909784412", "accountName": "u1", "refreshToken": "rt-old",
+    cred = {"userId": "1000000000000003", "accountName": "u1", "refreshToken": "rt-old",
             "accessToken": "at-old", "expiresAtMs": 1, "host": "https://api.trae.cn"}
     pool = {"credentials": [cred]}
     cred_file = tmp_path / ".trae-auth.cn.json"

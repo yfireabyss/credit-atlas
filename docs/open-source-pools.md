@@ -108,6 +108,6 @@ Aaron-gx/ChinaCPA         → HIT 0
 
 用 `android id spoof quota`、`device farm quota`、`api key pool rotation device` 等关键词在 GitHub 仓库搜索与 HTML 搜索中检索，**未找到成规模、可复用的开源实现**。该方向目前基本是闭源商业工具或一次性脚本，**不适合作为自建平台的依赖**。
 
-可替代路径已经成熟：**同一账号多配额 + 代理出口分绑** —— `teamclaude` 与 `claude-rotate` 都实现了 per-account 独立出站 HTTP/SOCKS 代理绑定，本机 `192.168.188.7:7897` 与 `127.0.0.1:7897` 两个出口天然可作分绑池。
+可替代路径已经成熟：**同一账号多配额 + 代理出口分绑** —— `teamclaude` 与 `claude-rotate` 都实现了 per-account 独立出站 HTTP/SOCKS 代理绑定，本机 `127.0.0.1:7897` 与 `127.0.0.1:7897` 两个出口天然可作分绑池。
 
 对免费 API 层则完全不需要：这些额度按 **key/账号** 计（`Moark` 100 calls/天、`AMD` 每日 points、`ModelScope` 250 魔粒/天、`Kado` 1000 req/UTC day、`OpenRouter` 50 req/天），与设备指纹无关，多设备模拟拿不到第二份额度。

@@ -54,9 +54,9 @@
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
   "backend_py/app/update_check.py": "516ef388779e9ce3bff054e84f505dd69372c974310299bebbee061a2676a5e7",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
-  "backend_py/app/wb_token_store.py": "bdbca2907cfa68a5306ad8b81b205c8e4e930ffef08481952aefc360507b5500",
+  "backend_py/app/wb_token_store.py": "9959f32597f65d0cf76721f26718f1f49c65a49e23ba1139d07ebf5f2abe9904",
   "frontend/Dockerfile": "9930f32f044fd057f721bc18668371dc6dc23c573228e41f222bd27557c36140",
-  "frontend/console.html": "3526aab9766bc598c8fb25f16bbe9734c785b90fea8e1e0c32222863d7919ae6",
+  "frontend/console.html": "5e942c6d6862f2d5d824a563c48111617d62fc3633a4f61ca55b87e446bdd833",
   "frontend/server.py": "d6763e1eeebcd1cfd5f8da30074268c0fed879be192affd7ff2987a8c2f879f8",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -91,10 +91,10 @@
   "plugins/py/trae_impl/checkin.py": "4f85625b4316583cca2036dc4ebea59f320aacd82460fbfe1173ce1b0d5a736f",
   "plugins/py/trae_impl/collect.py": "c560faf628d7d395e14a11e093e7e635985582b136a2d1ad775c1b9c1e61af9e",
   "plugins/py/trae_impl/direct.py": "ced9d5a0a89f3c66354378b2ea2c97e6b215068ddc5ba63afd3faa99b83e9f97",
-  "plugins/py/trae_impl/login.py": "22eb7fa7d34be834ac3b96791658dac60b0e2042e8d8cec1fc7158fc9813f141",
+  "plugins/py/trae_impl/login.py": "5359b4ac812110d9ffb491672f73a572f6f3cf68358c3ee127becf2365fea503",
   "plugins/py/trae_impl/probe.py": "345ca523c32bdbf5492ed0bcc3d1b73338eb2b23ca1b5ecf86eee65864f25c64",
   "plugins/py/trae_impl/rates.py": "c167fa9fa52054f5daa3d239e4883fd5703bd437270a825d14477499389f4b66",
-  "plugins/py/trae_impl/refresh.py": "7df2be89c444b3788cbdecb9e48a732763ea8f12cf111be805471ae3f8e97812",
+  "plugins/py/trae_impl/refresh.py": "670148d66be0bc949cce1b0a161b8ba65857b5e3597a6205acb51575846ae445",
   "plugins/py/trae_impl/relay.py": "66dac734cbf33a67727564053bf75f66a9979f45e38536b948afc7deb3c66cb2",
   "plugins/py/user_management.py": "7de8d9e9ed26b010492bb6415dbcfdf8907f069849786834105e95b2e85724bb",
   "plugins/py/workbuddy.py": "61dab9b8d8e1f2c5da6c611a5c49321fe82d5da3716900066511ac17182b4130",
@@ -128,6 +128,6 @@
   "scripts/migrate_wb_tokens.py": "8a164703d9b3036d99703e73188d337531b66ffd97445af35bc7117394ad1776",
   "scripts/update.sh": "8f43382d9d3c30b6301376323a61c41e76b6e28e764eec2163cb5e476a7a6760"
  },
- "generatedAt": "2026-12-30T04:01:29Z",
+ "generatedAt": "2026-12-30T04:14:17Z",
  "version": "2.1.0"
 }

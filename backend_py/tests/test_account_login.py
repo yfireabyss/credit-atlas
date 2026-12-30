@@ -61,7 +61,7 @@ def test_trae_poll_requires_code_then_exchanges_token(monkeypatch):
         if "ExchangeToken" in url:
             return 200, {"Result": {"Token": "tok-1", "RefreshToken": "ref-1", "TokenExpireAt": 1790000000000}}
         if "GetUserInfo" in url:
-            return 200, {"Result": {"UserID": "4056568110776816", "ScreenName": "Fireabyss"}}
+            return 200, {"Result": {"UserID": "1000000000000001", "ScreenName": "DemoUser"}}
         return 200, {}
 
     monkeypatch.setattr(al, "_request_json", fake_request)
@@ -70,8 +70,8 @@ def test_trae_poll_requires_code_then_exchanges_token(monkeypatch):
     assert done["state"] == "done"
     acc = done["account"]
     assert acc["accessToken"] == "tok-1"
-    assert acc["userId"] == "4056568110776816"
-    assert acc["accountName"] == "Fireabyss"
+    assert acc["userId"] == "1000000000000001"
+    assert acc["accountName"] == "DemoUser"
     exchange = [c for c in calls if "ExchangeToken" in c[1]][0]
     assert exchange[1].endswith("/trae/api/v3/oauth/ExchangeToken")
     body = exchange[2]["json"]
@@ -310,14 +310,14 @@ def _trae_phone_sandbox(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     ref = data_dir / "archive" / "reference"
     ref.mkdir(parents=True)
-    (ref / "phone-map.json").write_text(json.dumps({"trae": {"4056568110776816": "18815377589"}}), encoding="utf-8")
+    (ref / "phone-map.json").write_text(json.dumps({"trae": {"1000000000000001": "13800138004"}}), encoding="utf-8")
     cred_dir = tmp_path / "credentials"; cred_dir.mkdir()
     data_file = tmp_path / "platform.json"
-    old_row = {"id": "old-row-id", "platform": "Trae", "account": "Fireabyss",
-               "accountId": "4056568110776816", "present": True, "healthy": False, "status": "invalid"}
+    old_row = {"id": "old-row-id", "platform": "Trae", "account": "DemoUser",
+               "accountId": "1000000000000001", "present": True, "healthy": False, "status": "invalid"}
     data_file.write_text(json.dumps({"version": 2, "settings": {}, "accounts": [old_row]}), encoding="utf-8")
     (cred_dir / ".trae-auth.cn.json").write_text(json.dumps({"version": 1, "credentials": [
-        {"userId": "4056568110776816", "accountName": "Fireabyss", "accessToken": "old", "refreshToken": "r"}]}), encoding="utf-8")
+        {"userId": "1000000000000001", "accountName": "DemoUser", "accessToken": "old", "refreshToken": "r"}]}), encoding="utf-8")
     monkeypatch.setattr(app_config.settings, "data_dir", str(data_dir))
     monkeypatch.setattr(app_config.settings, "cred_dir", str(cred_dir))
     monkeypatch.setenv("PLATFORM_FILE", str(data_file))
@@ -326,28 +326,28 @@ def _trae_phone_sandbox(tmp_path, monkeypatch):
 
 def test_trae_identity_keys_include_phone_from_map(tmp_path, monkeypatch):
     _trae_phone_sandbox(tmp_path, monkeypatch)
-    keys = trae_login.identity_keys({"accountId": "4056568110776816", "platform": "Trae"})
-    assert "18815377589" in keys
+    keys = trae_login.identity_keys({"accountId": "1000000000000001", "platform": "Trae"})
+    assert "13800138004" in keys
     # 新 UID 不在表里，但脱敏号能反查到手机号
-    assert trae_login.resolve_phone({"userId": "999", "maskedMobile": "188******89"}) == "18815377589"
+    assert trae_login.resolve_phone({"userId": "999", "maskedMobile": "138******04"}) == "13800138004"
 
 
 def test_trae_persist_account_merges_by_old_uid_and_phone(tmp_path, monkeypatch):
     """UID 迁移后重新授权：复用旧账号行与旧凭据，不新增重复条目。"""
     data_file, cred_dir = _trae_phone_sandbox(tmp_path, monkeypatch)
-    acc = {"userId": "2742600336161888", "oldUserId": "4056568110776816",
-           "accountName": "Fireabyss", "maskedMobile": "188******89",
+    acc = {"userId": "1000000000000002", "oldUserId": "1000000000000001",
+           "accountName": "DemoUser", "maskedMobile": "138******04",
            "accessToken": "newtok", "refreshToken": "newref", "expiresAtMs": 1799806353905,
            "devicePrivateKey": "PRIV", "devicePublicKey": "PUB", "deviceId": "100931908958420",
            "machineId": "m" * 64}
     res = trae_login.persist_account(acc)
-    assert res["id"] == "old-row-id" and res["credentialPhone"] == "18815377589"
+    assert res["id"] == "old-row-id" and res["credentialPhone"] == "13800138004"
     data = json.loads(data_file.read_text(encoding="utf-8"))
     rows = [a for a in data["accounts"] if a["platform"] == "Trae"]
     assert len(rows) == 1 and rows[0]["id"] == "old-row-id"
-    assert rows[0]["accountId"] == "2742600336161888"
-    assert rows[0]["credentialPhone"] == "18815377589"
+    assert rows[0]["accountId"] == "1000000000000002"
+    assert rows[0]["credentialPhone"] == "13800138004"
     pool = json.loads((cred_dir / ".trae-auth.cn.json").read_text(encoding="utf-8"))
     assert len(pool["credentials"]) == 1
     c = pool["credentials"][0]
-    assert c["userId"] == "2742600336161888" and c["accessToken"] == "newtok" and c["devicePrivateKey"] == "PRIV"
+    assert c["userId"] == "1000000000000002" and c["accessToken"] == "newtok" and c["devicePrivateKey"] == "PRIV"
