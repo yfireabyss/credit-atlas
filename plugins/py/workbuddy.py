@@ -51,9 +51,11 @@ def on_load(ctx):
                                 refresh as refresh_mod, direct_test)
     from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod, media as media_mod
     from workbuddy_impl import tokens as tokens_mod
+    from workbuddy_impl import token_store as token_store_mod
     # 热重载时 sys.modules 会缓存子模块，必须对**所有**被改过的子模块强制 reload，
     # 否则线上跑的还是旧代码（本项目曾因漏 reload login_mod 导致 persist_account 修复不生效）。
     # 顺序：先底层协议模块，再依赖它的模块（同 trae/minimax 做法）。
+    token_store_mod = importlib.reload(token_store_mod)
     direct_mod = importlib.reload(direct_mod)
     login_mod = importlib.reload(login_mod)
     relay_mod = importlib.reload(relay_mod)

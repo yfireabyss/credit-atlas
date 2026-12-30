@@ -20,10 +20,14 @@ def save_manual_credential(account: str, account_id: str, token: str, body: dict
                                  domain="www.codebuddy.cn", nickname=account)
         except Exception:
             stored = False
+    exp_sec = int(exp_ms / 1000) if exp_ms > 10 ** 12 else exp_ms
     doc = {"version": 1, "accountId": account_id,
-           "auth": {"accessToken": token, "refreshToken": "" if stored else "",
-                    "domain": "www.codebuddy.cn"},
+           "auth": {"accessToken": token,
+                    # 入库成功才清空文件里的明文；开关关闭或入库失败时回退明文，不能丢 refreshToken
+                    "refreshToken": "" if stored else refresh_tok,
+                    "expiresAt": exp_sec, "domain": "www.codebuddy.cn"},
            "account": {"uid": account_id, "nickname": account}}
     safe_id = str(account_id).replace("/", "_") or (aid[:16] if aid else "unknown")
-    json.dump(doc, open(os.path.join(vdir, f"{safe_id}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    with open(os.path.join(vdir, f"{safe_id}.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
     return {"ok": True, "refreshStored": stored}

@@ -84,10 +84,9 @@ def test_checkin_after_grant_skips_platform_without_hook(monkeypatch):
 def _today_iso():
     """今天（北京时间）的一个 UTC ISO 时间戳。"""
     import datetime
-    from zoneinfo import ZoneInfo
-    cn = ZoneInfo("Asia/Shanghai")
-    now = datetime.datetime.now(datetime.timezone.utc).astimezone(cn)
-    return now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    # 必须是真正的 UTC 时刻再带 Z：先转北京时间再拼 Z 会在北京时间 16:00 之后
+    # 被解析成次日，导致「今天已签到」判定偶发失败。
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def test_pending_skips_account_already_claimed_today_even_if_last_status_failed():
