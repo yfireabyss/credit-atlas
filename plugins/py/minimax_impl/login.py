@@ -44,6 +44,20 @@ ACCOUNT_HOST_GLOBAL = "https://account.minimax.io"
 _SESSIONS: dict[str, dict] = {}
 
 
+def _mm_accounts(data: dict) -> list[dict]:
+    """取 platform.json 里的 MiniMax 账号行（走 accounts 模块，不内联遍历）。
+
+    ARCHITECTURE 第五节：账号身份与查找的唯一实现是 core accounts.py，
+    其它模块不得再内联「遍历 accounts 找 id」。
+    """
+    try:
+        return list(core("accounts").accounts_for_platform(data, "MiniMax"))
+    except Exception:
+        want = "minimax"
+        return [a for a in (data.get("accounts") or [])
+                if isinstance(a, dict) and str(a.get("platform") or "").strip().lower() == want]
+
+
 def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -228,21 +242,19 @@ def persist_account(acc: dict) -> dict:
     }
     def _mut(data):
         accounts = data.setdefault("accounts", [])
+        mine = _mm_accounts(data)
         # 先按 accountId 找（同一账号的稳定身份），再按账号行 id 找
-        existing = next((a for a in accounts
-                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                         and str(a.get("accountId")) == pool_id),
+        existing = next((a for a in mine
+                         if str(a.get("accountId")) == pool_id),
                         None)
         if existing is None:
-            existing = next((a for a in accounts
-                             if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                             and str(a.get("id")) == aid),
+            existing = next((a for a in mine
+                             if str(a.get("id")) == aid),
                             None)
         if existing is None:
             # 同名但 accountId 不同（历史遗留的重复账号）→ 就地合并，不新增行
-            existing = next((a for a in accounts
-                             if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                             and str(a.get("account") or "") == label and label),
+            existing = next((a for a in mine
+                             if str(a.get("account") or "") == label and label),
                             None)
         if existing:
             existing.update({k: v for k, v in record.items() if k != "createdAt"})
@@ -288,9 +300,8 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
     }
     def _mut(data):
         accounts = data.setdefault("accounts", [])
-        existing = next((a for a in accounts
-                         if isinstance(a, dict) and str(a.get("platform")) == "MiniMax"
-                         and (str(a.get("id")) == row_id or str(a.get("accountId")) == pool_id)),
+        existing = next((a for a in _mm_accounts(data)
+                         if str(a.get("id")) == row_id or str(a.get("accountId")) == pool_id),
                         None)
         if existing:
             existing.update({k: v for k, v in record.items() if k != "createdAt"})
@@ -350,9 +361,7 @@ async def backfill_labels(site: str = "cn") -> dict:
         pool.upsert({"id": entry.get("id"), "label": new_label}, {})
         # platform.json 账号行同步改名（每账号一次原子读改写，避免 await 后用旧快照覆盖）
         def _mut(d, _eid=str(entry.get("id")), _label=new_label):
-            for row in d.get("accounts") or []:
-                if not isinstance(row, dict) or str(row.get("platform")) != "MiniMax":
-                    continue
+            for row in _mm_accounts(d):
                 if str(row.get("accountId")) != _eid:
                     continue
                 row["account"] = _label
@@ -430,10 +439,10 @@ def sync_accounts() -> dict:
 
     def _mut(data):
         accounts = data.setdefault("accounts", [])
+        mine = _mm_accounts(data)
         old_rows = {}
-        for row in accounts:
-            if isinstance(row, dict) and str(row.get("platform")) == "MiniMax":
-                old_rows[str(row.get("accountId"))] = row
+        for row in mine:
+            old_rows[str(row.get("accountId"))] = row
 
         new_rows: list[dict] = []
         for entry in merged:
@@ -470,8 +479,8 @@ def sync_accounts() -> dict:
                 record["createdAt"] = previous["createdAt"]
             new_rows.append(record)
 
-        kept = [a for a in accounts
-                if not (isinstance(a, dict) and str(a.get("platform")) == "MiniMax")]
+        mine_ids = {id(a) for a in mine}
+        kept = [a for a in accounts if id(a) not in mine_ids]
         data["accounts"] = kept + new_rows
         stats["platformRows"] = len(new_rows)
         stats["removedRows"] = len(old_rows) - len(new_rows)
