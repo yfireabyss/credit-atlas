@@ -34,7 +34,7 @@ def build_overview() -> dict:
     """按「账号」与「模型」两个维度给出可用/不可用列表。"""
     from app.platform_state import get_platform
     from app import availability as _av
-    from app.rotation_state import _platform_display_name
+    from app.provider_hub import display_name as _platform_display_name
 
     data = get_platform() or {}
     now_ms = int(time.time() * 1000)

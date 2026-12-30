@@ -1,11 +1,19 @@
 """三项产品需求回归测试：轮换策略、模型稳定排序、上下文长度选择。"""
 import asyncio
+import importlib.util
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import model_catalog, rotation_state, gateway
+from app import model_catalog, gateway, rotation_hub, rotation_fallback
 from app.routers import gateway as gateway_router
+
+_PLUGIN_PATH = Path(__file__).resolve().parents[2] / "plugins" / "py" / "account_rotation.py"
+_spec = importlib.util.spec_from_file_location("account_rotation_under_test", _PLUGIN_PATH)
+rotation_state = importlib.util.module_from_spec(_spec)
+assert _spec and _spec.loader
+_spec.loader.exec_module(rotation_state)
 
 
 def _acc(aid, **kw):
@@ -62,8 +70,58 @@ def test_rotation_gateway_uses_strategy(monkeypatch):
             "settings": {"accountRotationStrategy": "priority",
                          "accountRotationPriorityLevels": [{"field": "priority", "direction": "asc"}]}}
     monkeypatch.setattr(gateway, "get_platform", lambda: data)
-    out = gateway._order_accounts(data["accounts"], data, None)
+    rotation_hub.clear()
+    rotation_hub.register("account-rotation-test", {
+        "order_accounts": rotation_state.order_accounts,
+        "record_rotation": rotation_state.record_rotation,
+    })
+    try:
+        out = gateway._order_accounts(data["accounts"], data, None)
+    finally:
+        rotation_hub.clear()
     assert [a["id"] for a in out] == ["b", "a"]
+
+
+def test_fallback_order_highest_balance_first_without_plugin(monkeypatch):
+    """核心兜底：没有轮换插件时，同模型候选里积分余额最多的账号排第一。"""
+    rotation_hub.clear()
+    data = {"accounts": [], "settings": {}}
+    accs = [_acc("a", balance=10), _acc("b", balance=50), _acc("c", balance=None), _acc("d", balance=30)]
+    out = rotation_fallback.order_accounts(accs, data, None)
+    assert [a["id"] for a in out] == ["b", "d", "a", "c"]
+    # 冷却中的账号排到最后，不抢占积分正常的账号
+    accs2 = [_acc("x", balance=999, cooldownUntil=int((__import__("time").time() + 600) * 1000)),
+             _acc("y", balance=5)]
+    out2 = rotation_fallback.order_accounts(accs2, data, None)
+    assert [a["id"] for a in out2] == ["y", "x"]
+
+
+def test_gateway_fallback_used_when_plugin_absent(monkeypatch):
+    rotation_hub.clear()
+    data = {"accounts": [_acc("low", balance=1), _acc("high", balance=99)], "settings": {}}
+    monkeypatch.setattr(gateway, "get_platform", lambda: data)
+    out = gateway._order_accounts(data["accounts"], data, None)
+    assert [a["id"] for a in out] == ["high", "low"]
+
+
+def test_rotation_plugin_load_registers_engine_and_routes():
+    routes = {}
+
+    class _Ctx:
+        def register_route(self, method, path, handler):
+            routes[(method.upper(), path)] = handler
+
+    rotation_hub.clear()
+    try:
+        rotation_state.on_load(_Ctx())
+        assert rotation_hub.plugins() == ["account-rotation"]
+        assert callable((rotation_hub.get("account-rotation") or {}).get("order_accounts"))
+        assert ("GET", "/api/platform/account-rotation") in routes
+        assert ("PATCH", "/api/platform/account-rotation") in routes
+        assert ("POST", "/api/platform/account-rotation/reset") in routes
+        assert ("POST", "/api/platform/accounts/{account_id}/rotation/reset") in routes
+    finally:
+        rotation_hub.clear()
 
 
 def test_model_entry_and_item_stable_sort():

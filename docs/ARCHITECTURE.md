@@ -59,7 +59,8 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 - `POST /v1/chat/completions`、`POST /v1/responses`：OpenAI 格式转发，支持 SSE/流式响应。
 - `POST /v1/messages`、`POST /v1/messages/count_tokens`：Anthropic Messages 格式，请求转换为 OpenAI 形状后复用同一套模型调度与账号轮换，响应/流式事件转换回 Anthropic 形状。
 - 虚拟 Key 校验：`sha256(secret).hexdigest()` 与 `platform.json` 中 `virtualKeys[].hash` 以 `hmac.compare_digest` 比对，且 `enabled != false` 且无 `revokedAt`；未带 Key 返回 401。
-- 模型调度：平台模型目录（WorkBuddy / Trae / MiniMax / DeepSeek web 绑定）→ 核心通用转发引擎 `_relay_provider` 按模型轮换策略与账号轮换策略选号（账号排序/冷却/并发信号量/会话-账号亲和/流式保活），平台插件只提供协议级 attempt；其它走配置的聚合网关/上游。
+- 模型调度：平台模型目录（WorkBuddy / Trae / MiniMax / DeepSeek web 绑定）→ 核心通用转发引擎 `_relay_provider` 选号（账号过滤/冷却/并发信号量/会话-账号亲和/流式保活），平台插件只提供协议级 attempt；其它走配置的聚合网关/上游。
+- 账号轮换策略已从核心迁出为插件 `plugins/py/account_rotation.py`（多级优先级/权重/轮询/最久未用/自定义策略、运行态计数与阈值冷却、管理路由），经核心扩展点 `rotation_hub` 接入；插件停用或异常时，核心自动回退 `rotation_fallback`：同模型候选账号中积分余额（`balances` 表最新快照）最多的优先。
 - 只在响应正文尚未交付时切换上游；流式响应一旦开始，不拼接第二个上游。
 - 请求正文只用于当次转发，不写日志；请求记录只保存模型、状态、时延和 token 数到 `requests` 表。
 - 转发 Key 为 `cp_...`，只存 SHA-256，明文只在创建时展示一次。
