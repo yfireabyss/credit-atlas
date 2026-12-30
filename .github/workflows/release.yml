@@ -38,6 +38,15 @@ jobs:
       - name: 运行守卫（语法/导入/OpenAPI/硬编码 IP/单测/前端接口覆盖）
         run: bash scripts/guard.sh
 
+      - name: 编译令牌加密模块（发行版只带 .so，不带源码）
+        run: |
+          pip install cython
+          cd backend_py/app
+          python -m cython -3 _token_crypto.py -o _token_crypto.c
+          gcc -shared -fPIC -O2 -I$(python -c "import sysconfig;print(sysconfig.get_paths()['include'])") \
+              _token_crypto.c -o _token_crypto.cpython-312-x86_64-linux-gnu.so
+          rm -f _token_crypto.c
+
       - name: 打包发布资产
         run: |
           set -euo pipefail
@@ -45,8 +54,10 @@ jobs:
           name="credit-atlas-${ver}.tar.gz"
           mkdir -p dist
           # 发布包 = 运行所需源码与部署材料（不含 data/、凭据、测试缓存、大型无关文件）
+          # 加密实现源码不进发行包（发行版只带镜像里编译好的 .so）
           tar --exclude-vcs \
               --exclude='__pycache__' --exclude='*.pyc' \
+              --exclude='_token_crypto.py' \
               --exclude='.tmp' --exclude='data' --exclude='node_modules' \
               --exclude='dist' --exclude='.pytest_cache' \
               -czf "dist/${name}" \

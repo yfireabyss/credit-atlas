@@ -1,3 +1,13 @@
+FROM python:3.12-slim AS crypto-builder
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir cython
+WORKDIR /build
+COPY backend_py/app/_token_crypto.py ./
+RUN python -m cython -3 _token_crypto.py -o _token_crypto.c \
+    && gcc -shared -fPIC -O2 -I/usr/local/include/python3.12 _token_crypto.c \
+       -o _token_crypto.cpython-312-x86_64-linux-gnu.so
+
 FROM python:3.12-slim
 
 # 容器内无头浏览器：DeepSeek web 端「手机号 + 密码」登录必须在真实 chromium 里完成。
@@ -17,6 +27,8 @@ RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debia
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend_py/app ./app
+# 加密模块以编译产物（.so）随镜像发布；源码不进发行镜像（构建上下文里即使有也删掉）
+RUN rm -f /app/app/_token_crypto.py && ls /app/app/_token_crypto*.so
 # 版本号 / 源码指纹 / 变更记录随镜像一起发布：/health 与 /api/system/version 据此回报当前版本
 COPY VERSION /app/VERSION
 COPY deploy/manifest.json /app/manifest.json

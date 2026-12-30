@@ -31,7 +31,7 @@
   "backend_py/app/provider_hub.py": "0f1765137fe2e4db378ea69856a84d2399d99961f35b4664e6389adaea9d4466",
   "backend_py/app/provider_state.py": "13b272bcf8039120488da74cd71484db3ce5f4ca82c7fb0a37115488efa99d85",
   "backend_py/app/rate_refresh.py": "ffec8a39c29c47ed4c9bc48125a584bf8b6cce368fc4eacced095cc5ab55fa66",
-  "backend_py/app/refresh_scheduler.py": "d47477a741a48e9c74ecdbf99f4a48187ace01ea75e27246fe85b78ef8d52ab0",
+  "backend_py/app/refresh_scheduler.py": "b4b2aa4ddcf2da158c6fda954fd943f647307a8f07d967ae88e5c36354076e0d",
   "backend_py/app/rotation_state.py": "e21848139c4c074811036ac4d88731492c539a3fcce4e7ca77e16106a0e7d30c",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
   "backend_py/app/routers/account_login.py": "826e278bca2d4468a50f49a60b5150acd4d3ab5b1a76777b3204ede394bf8f7d",
@@ -53,7 +53,7 @@
   "backend_py/app/routers/virtual_keys.py": "382b90c60d0f293e3424c1c1611764dbda81535b673da5d652fe4bc92e90dc57",
   "backend_py/app/security.py": "60c0c9b5cb4242f71fb8c7ade45d29b09bf222a70b984d0f510c02c87b8b55dd",
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
-  "backend_py/app/token_store.py": "390d22232a22c05e2d70e9e5a28f19e30ee57f3d126cd1e16e62552aee0cd779",
+  "backend_py/app/token_store.py": "f68806b5c824bfe89b0ec949107ac892b3f06ac1cb431b8f709e3145e1b64a0a",
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
   "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
@@ -126,12 +126,12 @@
   "scripts/check_console_api.py": "5b697ab8399183f5e18e9f62646fa8663be320bc4304c42964e3fae432ac714d",
   "scripts/check_imports.py": "ccab5985749cb8a47d23a9428d0688b094756908a4b9f1021814311a339bc682",
   "scripts/check_openapi.py": "bcdd6fdd1e74d66df8adf5666a99150d54714a08d832cc26bf3d3f425fdc0133",
-  "scripts/gen_manifest.py": "61d50bed9b7e66b26b3b54d78d3a9f9160b2aa05676f62e97fa84637d0408e24",
+  "scripts/gen_manifest.py": "f27c8b2133c6d209b0ea6bdf91b85c137ae60075e3bc87e7e37bc14a848bf0a7",
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d4442513e0d9fad5d6d7285071a0102b50866476f7f1001c203f25e64d48447a"
  },
- "generatedAt": "2026-12-30T06:11:19Z",
+ "generatedAt": "2026-12-30T06:53:06Z",
  "version": "0.2.4"
 }

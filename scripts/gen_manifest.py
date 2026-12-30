@@ -34,6 +34,9 @@ SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules", ".git"}
 
 SKIP_SUFFIX = (".pyc", ".pyo", ".png", ".jpg", ".log")
 
+# 加密实现源码只在开发仓，发行包只带编译产物 .so；清单不收录源码以免发行版校验失败
+SKIP_NAMES = {"_token_crypto.py"}
+
 
 def _sha256(path: str) -> str:
     h = hashlib.sha256()
@@ -52,6 +55,8 @@ def _walk(root: str, rel_dir: str) -> list[str]:
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
             if name.endswith(SKIP_SUFFIX):
+                continue
+            if name in SKIP_NAMES:
                 continue
             full = os.path.join(dirpath, name)
             out.append(os.path.relpath(full, root).replace(os.sep, "/"))

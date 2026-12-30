@@ -202,6 +202,20 @@ async def _refresh_scheduler_loop():
                 _el.error("refresh_scheduler_tick_failed", exc, component="refresh", origin="core")
             except Exception:
                 pass
+        # 过期条目自动清理：只在「已确认上游吊销且超过 30 天」或「refreshToken 过期超 90 天」时才删，
+        # 仍在有效期内的行一律不动（先写后删，不会把刚换的新 refreshToken 误删）。
+        try:
+            from . import token_store as _ts
+            res = _ts.cleanup_expired()
+            if res.get("deleted"):
+                try:
+                    from . import error_log as _el
+                    _el.error("token_store_cleanup_expired", str(res)[:200],
+                              component="refresh", origin="core")
+                except Exception:
+                    pass
+        except Exception:
+            pass
         try:
             await asyncio.sleep(max(1.0, _refresh_settings()["intervalMs"] / 1000.0))
         except asyncio.CancelledError:

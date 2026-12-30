@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .config import settings
 from .db import db
+from . import _token_crypto as _crypto
 
 _TABLE = "platform_tokens"
 _KEY_FILE_NAME = ".token_key"
@@ -47,88 +48,43 @@ def _b64d(s: str) -> bytes | None:
         return None
 
 
+# 加密实现已抽到 _token_crypto 模块（发行版以编译后的二进制提供，源码不进发行包）。
+# 这里只做薄转发，行为与旧实现完全一致。
+def _key() -> bytes | None:
+    return _crypto._key()
+
+
 def _key_from_env() -> bytes | None:
-    env = os.getenv("TOKEN_KEY") or os.getenv("WB_TOKEN_KEY") or _settings_key()
-    if not env:
-        return None
-    return _b64d(env)
-
-
-def _key_file_candidates() -> list[str]:
-    base = str(getattr(settings, "data_dir", "") or "/app/data")
-    return [os.path.join(base, _KEY_FILE_NAME), os.path.join(base, _LEGACY_KEY_FILE_NAME)]
-
-
-def _key_file_path() -> str:
-    """优先沿用已存在的通用密钥文件，其次旧的 .wb_token_key，都没有时默认 .token_key。"""
-    for path in _key_file_candidates():
-        if os.path.exists(path):
-            return path
-    return _key_file_candidates()[0]
+    return _crypto._key_from_env()
 
 
 def _key_from_file(create: bool = True) -> bytes | None:
-    """读取密钥文件。
-
-    安全约束：任何候选密钥文件已存在但内容非法时，**绝不重新生成覆盖**（否则用旧密钥
-    加密的密文会永久不可解）；只在所有候选都不存在且 create=True 时新建 .token_key。
-    """
-    for path in _key_file_candidates():
-        if os.path.exists(path):
-            try:
-                with open(path, "rb") as f:
-                    raw = f.read().strip()
-            except Exception:
-                return None
-            return _b64d(raw.decode("ascii", "ignore"))
-    if not create:
-        return None
-    path = _key_file_candidates()[0]
-    try:
-        key = os.urandom(32)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(base64.b64encode(key))
-        return key
-    except Exception:
-        return None
+    return _crypto._key_from_file(create)
 
 
-def _key() -> bytes | None:
-    return _key_from_env() or _key_from_file()
+def _key_file_path() -> str:
+    return _crypto._key_file_path()
 
 
-def _aesgcm() -> AESGCM | None:
-    k = _key()
-    return AESGCM(k) if k else None
+def _key_file_candidates() -> list[str]:
+    return _crypto._key_file_candidates()
+
+def _aesgcm():
+    return _crypto._aesgcm()
 
 
 def _enc(platform: str, account_id: str, plain: str) -> str:
-    g = _aesgcm()
-    if g is None or not plain:
-        return ""
-    aad = f"{platform}:{account_id}".encode("utf-8")
-    nonce = os.urandom(12)
-    ct = g.encrypt(nonce, plain.encode("utf-8"), aad)
-    return base64.b64encode(nonce + ct).decode("ascii")
+    return _crypto.encrypt(platform, account_id, plain)
 
 
 def _dec(platform: str, account_id: str, blob: str) -> str:
     """解密；兼容旧 wb_tokens 用的 AAD=account_id 密文。"""
-    g = _aesgcm()
-    if g is None or not blob:
-        return ""
-    raw = base64.b64decode(blob.encode("ascii"))
-    if len(raw) < 13:
-        return ""
-    nonce, ct = raw[:12], raw[12:]
-    try:
-        return g.decrypt(nonce, ct, f"{platform}:{account_id}".encode("utf-8")).decode("utf-8")
-    except InvalidTag:
-        if platform == "WorkBuddy":
-            return g.decrypt(nonce, ct, str(account_id).encode("utf-8")).decode("utf-8")
-        raise
+    return _crypto.decrypt(platform, account_id, blob)
+
+
+def key_fingerprint() -> str:
+    """密钥指纹（只读）：核对是不是同一把密钥。"""
+    return _crypto.key_fingerprint()
 
 
 def ensure_schema() -> bool:
@@ -426,3 +382,55 @@ def delete(platform: str, account_id: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def cleanup_expired(platform: str | None = None) -> dict:
+    """清理平台令牌库中已失效的行。
+
+    严格原则：**先写后删** —— 只有确认该账号的 refreshToken 已被上游吊销
+    (refresh_revoked=1) 且 refresh_revoked_at 早于 30 天，或
+    refresh_expires_at_ms 已过期超过 90 天，才删除；
+    仍在有效期内的行、以及没有确认已失效的行，一律不动。
+    """
+    now = int(time.time() * 1000)
+    out = {"deleted": 0, "kept": 0, "rows": []}
+    try:
+        q = ("SELECT platform, account_id, expires_at_ms, refresh_expires_at_ms, refresh_revoked, "
+             "refresh_revoked_at, updated_at_ms FROM platform_tokens")
+        args = []
+        if platform:
+            q += " WHERE platform=%s"
+            args.append(platform)
+        rows = db.query(q, tuple(args) if args else None) or []
+    except Exception:
+        return out
+
+    stale = []
+    for r in rows:
+        d = dict(r)
+        plat, uid = d.get("platform"), d.get("account_id")
+        revoked = int(d.get("refresh_revoked") or 0) == 1
+        rev_at = d.get("refresh_revoked_at") or ""
+        ref_exp = int(d.get("refresh_expires_at_ms") or 0)
+        # 情况一：已被上游吊销，且吊销已超过 30 天
+        if revoked and rev_at:
+            try:
+                import datetime
+                ts = datetime.datetime.strptime(str(rev_at)[:19], "%Y-%m-%dT%H:%M:%S")
+                rev_ms = int(ts.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
+                if now - rev_ms > 30 * 86400 * 1000:
+                    stale.append((plat, uid, "revoked>30d"))
+            except Exception:
+                pass
+        # 情况二：refreshToken 自身已过期超过 90 天
+        if ref_exp and now - ref_exp > 90 * 86400 * 1000:
+            stale.append((plat, uid, "refresh_expired>90d"))
+    for plat, uid, why in stale:
+        try:
+            db.execute("DELETE FROM platform_tokens WHERE platform=%s AND account_id=%s", (plat, uid))
+            out["deleted"] += 1
+            out["rows"].append({"platform": plat, "account_id": uid, "why": why})
+        except Exception:
+            pass
+    out["kept"] = len(rows) - out["deleted"]
+    return out
