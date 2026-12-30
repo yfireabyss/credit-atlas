@@ -69,7 +69,17 @@ def _choose_docs(directory: str, names: list[str], account_ids: set | None) -> s
         except Exception:
             continue
         au = doc.get("auth") if isinstance(doc, dict) else None
-        if not isinstance(au, dict) or not au.get("refreshToken"):
+        if not isinstance(au, dict):
+            continue
+        # 令牌在加密库时，文件里 refreshToken 为空；先水合再判断
+        try:
+            from . import token_store as _ts
+            uid_c = str((doc.get("account") or {}).get("uid") or doc.get("accountId") or "")
+            if _ts.enabled() and uid_c:
+                _ts.hydrate(uid_c, au)
+        except Exception as exc:
+            _log_error("workbuddy_refresh_choose_hydrate_failed", exc, file=fname)
+        if not au.get("refreshToken"):
             continue
         nickname = str((doc.get("account") or {}).get("nickname") or doc.get("accountId") or fname)
         if keys_filter is not None:
