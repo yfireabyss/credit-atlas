@@ -1,6 +1,6 @@
 # 变更记录
 
-## [0.2.6.新提交] - 2026-12-30 · 未发布
+## [0.2.6.ed0dc82] - 2026-12-30 · 未发布
 
 ### 分支规约：main 开发、release 发版
 - `AGENTS.md` 新增「分支规约（强制）」：`main` 只做日常集成交付（不改 `VERSION`、不打 tag、不建 Release），`release` 只在发版时从 `main` 推进并承载版本号与 CHANGELOG 正式小节；发版步骤、tag 只能打在 `release` 提交上、两分支均禁止 force-push，一并写明。
