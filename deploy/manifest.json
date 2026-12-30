@@ -54,7 +54,7 @@
   "backend_py/app/store.py": "3bc94ed06e3ad77934efa1ef6ae9b49ba6f3579b2fdc6d6de11e42a4eccdc038",
   "backend_py/app/update_check.py": "516ef388779e9ce3bff054e84f505dd69372c974310299bebbee061a2676a5e7",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
-  "backend_py/app/wb_token_store.py": "9959f32597f65d0cf76721f26718f1f49c65a49e23ba1139d07ebf5f2abe9904",
+  "backend_py/app/wb_token_store.py": "bdbca2907cfa68a5306ad8b81b205c8e4e930ffef08481952aefc360507b5500",
   "frontend/Dockerfile": "9930f32f044fd057f721bc18668371dc6dc23c573228e41f222bd27557c36140",
   "frontend/console.html": "5e942c6d6862f2d5d824a563c48111617d62fc3633a4f61ca55b87e446bdd833",
   "frontend/server.py": "d6763e1eeebcd1cfd5f8da30074268c0fed879be192affd7ff2987a8c2f879f8",
@@ -128,6 +128,6 @@
   "scripts/migrate_wb_tokens.py": "8a164703d9b3036d99703e73188d337531b66ffd97445af35bc7117394ad1776",
   "scripts/update.sh": "8f43382d9d3c30b6301376323a61c41e76b6e28e764eec2163cb5e476a7a6760"
  },
- "generatedAt": "2026-12-30T04:14:17Z",
+ "generatedAt": "2026-12-30T04:15:57Z",
  "version": "2.1.0"
 }
