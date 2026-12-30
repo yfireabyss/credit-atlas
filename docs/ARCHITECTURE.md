@@ -114,6 +114,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | `plugin_manager.py` | 插件加载、校验、隔离、路由注册 | — |
 | `provider_hub.py` | 插件钩子注册表 | — |
 | `error_log.py` | 统一错误日志读写（`DATA_DIR/logs/`） | — |
+| `cache_store.py` | 统一缓存目录：`core_cache()` / `plugin_cache(id)` / `CacheStore`（read/write/delete） | 插件只写自己 `plugins/<id>/` |
 | `store.py` | MySQL 统计查询（dashboard / credits / usage） | — |
 | `db.py` | MySQL 连接与 `query/one/execute` | — |
 | `config.py` | 环境变量设置 | — |
@@ -129,7 +130,10 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 | 错误日志 | `DATA_DIR/logs/core/errors.log`、`DATA_DIR/logs/plugins/<id>/{errors,load-errors}.log` | 见 `PLUGIN_SPEC.md` 第 10 节 |
 | 请求日志 / 用量 / 积分 | MySQL `credit_mcp`（`requests`、`credits_detail`、`balances`、`expire_lots`、`granted_lots`） | 核心 `store.py` / `collectors.py` 写 |
 | 冷却 | `DATA_DIR/account-cooldown.json` | `gateway._save_cool()` |
-| 热点统计 | `DATA_DIR/efficiency.json`、`lot-baseline.json`、`lot-snapshot.json`、`phone-map.json` | 采集/展示缓存 |
+| **统一缓存目录** | `DATA_DIR/cache/core/`（核心）、`DATA_DIR/cache/plugins/<plugin_id>/`（插件专属，`ctx.cache`） | 新落盘缓存只放这里；见 `PLUGIN_SPEC.md` 10b；`cache_store.py` |
+| 历史静态数据 | `DATA_DIR/phone-map.json`（账号→手机号） | 离线脚本 `build_phone_map.py` 生成，`accounts._load_phone_map` 读 |
+| 离线分析产物 | `DATA_DIR/efficiency.json`、`lot-baseline.json`、`lot-snapshot.json`、`session-map.json` | 离线脚本产物，不参与运行时主链路 |
+| 主机快照（外部脚本） | `DATA_DIR/tokens/`、`DATA_DIR/sessions/` | `fetch_hosts.sh` 每小时 SSH 抓取 |
 | 去重基准 | `accounts.find_duplicate_accounts` 动态计算，不落盘 | 不存副本 |
 
 ### 三、路由模块化（APIRouter 分域，参考 FastAPI 官方 Bigger Applications 与社区实践）

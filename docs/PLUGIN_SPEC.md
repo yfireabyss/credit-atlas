@@ -62,7 +62,7 @@ def on_load(ctx):
 | `ctx.db` | `app.db.db`（PyMySQL 连接池，提供 `query/one/execute`）。 |
 | `ctx.auth` / `ctx.security` | 认证/用户/API Key 模块（`app.security`）。 |
 | `ctx.store` | 用量统计 Store（`app.store`）。 |
-| `ctx.cache` | 缓存预留接口。 |
+| `ctx.cache` | **插件专属 CacheStore**（`DATA_DIR/cache/plugins/<plugin_id>/`）：`read(name, default)` / `write(name, value)` / `delete(name)` / `path(name)` / `dir()`；写不到别的插件目录。详见第 10b 节。 |
 | `ctx.rbac` | RBAC 策略（`app.security.rbac`）。 |
 | `ctx.platform` | 核心平台数据（`app.platform_state`）。 |
 | `ctx.config` | 通过 Config Schema 校验后的插件配置字典。 |
@@ -421,3 +421,25 @@ async def keepalive(acc: dict) -> dict:
 - `POST /api/platform/accounts/keepalive/run`：立即跑一轮；`{"force": true}` 忽略空闲判定，全量跑一次
 
 **与 `refresh` 钩子的关系**：`refresh`（3 天软有效期，到期前 12h 触发）负责把本地 `expiresAtMs` 顺延并写回凭据池；`keepalive` 只负责「长期没被调用时，用一次只读请求把平台侧登录态续上」。两者都调 `verify`，但语义不同：refresh 是到期窗口的账期续期，keepalive 是活动心跳。插件可以只实现 keepalive（无 refresh 能力时），也可以两者都实现（DeepSeek web 当前两者都有）。
+
+
+## 10b. 统一缓存目录（DATA_DIR/cache/）
+
+**根目录统一、按归属分目录**（与日志同一套思路）：
+
+```
+DATA_DIR/cache/                  # 容器 /app/data/cache，宿主 ./data/cache
+├── core/                        # 核心自己的落盘缓存（core_cache()）
+└── plugins/<plugin_id>/         # 插件专属缓存（ctx.cache = plugin_cache(plugin_id)）
+```
+
+- 实现：`backend_py/app/cache_store.py`（`CacheStore.read/write/delete/path/dir`，原子写 tmp+os.replace，读写异常返回默认值）。
+- **插件**：在 `on_load(ctx)` 里拿 `ctx.cache`，**只能写自己 `plugins/<id>/` 这一层**；不要自己拼 `DATA_DIR` 路径、不要在 `data/` 根目录建新文件。
+- **核心**：用 `cache_store.core_cache()`；不要散落写 `DATA_DIR/*.json` 作为缓存。
+- **「内存态」不进这个目录**：只活在本进程里的短期结构（如网关会话亲和 `_AFFINITY`、keepalive `_LAST_USED`、TOTP 待确认 `_TOTP_PENDING`）属于内存缓存，不落盘；需要跨重启保留的才落 `DATA_DIR/cache/`。
+- **既有散落文件的归属**（历史遗留，读方仍可读，新代码不新增）：
+  - `DATA_DIR/phone-map.json`（账号→手机号映射）→ 归属「采集/展示静态数据」，由脚本 `build_phone_map.py` 生成、`accounts._load_phone_map` 读；
+  - `DATA_DIR/efficiency.json` / `lot-baseline.json` / `lot-snapshot.json` / `session-map.json` → 离线分析脚本产物（`analyze_efficiency.py`、`build_session_map.py`），不参与运行时主链路；
+  - `DATA_DIR/tokens/`、`DATA_DIR/sessions/` → `fetch_hosts.sh` 每小时 SSH 抓取的各主机 token/会话统计快照（外部脚本写，核心只读/不读）。
+- 管理接口：`GET /api/cache/status`（看各层文件数/字节）、`POST /api/cache/clear`（`{"pluginId":"..."}` 只清某插件，省略清全部）。
+- 新增落盘缓存必须落本目录对应子目录，并在 `ARCHITECTURE.md`「数据归属」表登记一行。

@@ -348,3 +348,19 @@ def test_api_middleware_helpers_exported():
         assert callable(getattr(api_deps, name)), name
     assert callable(api._set_cors)
     assert isinstance(api_deps._allowed_origins(), list)
+
+
+def test_cache_store_core_and_plugin_dirs(monkeypatch, tmp_path):
+    """统一缓存目录：core/ 与 plugins/<id>/ 分层，插件写不到别人目录。"""
+    from app import cache_store, config
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    core = cache_store.core_cache()
+    assert core.write("demo", {"a": 1}) is True
+    assert core.read("demo") == {"a": 1}
+    p = cache_store.plugin_cache("workbuddy")
+    assert p.write("state", {"x": 2}) is True
+    assert p.read("state") == {"x": 2}
+    assert "plugins/workbuddy" in str(p.dir())
+    assert "plugins/workbuddy" in str(p.path("state"))
+    assert core.read("nope", "d") == "d"
+    assert p.delete("state") is True and p.read("state") is None

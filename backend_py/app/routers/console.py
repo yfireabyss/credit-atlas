@@ -110,3 +110,47 @@ async def api_web_search_test(request: Request):
             last = (r or {}).get("error") or last
     return {"ok": False, "error": last}
 
+
+
+# ---------- 统一缓存目录（DATA_DIR/cache/）管理接口 ----------
+@router.get("/api/cache/status")
+@router.get("/v1/api/cache/status")
+async def api_cache_status(request: Request):
+    """查看统一缓存目录：core/ 与 plugins/<id>/ 各自文件数与字节。"""
+    _, err = _require_admin(request)
+    if err: return err
+    from .. import cache_store
+    root = cache_store.cache_root()
+
+    def _stat(p):
+        try:
+            files = [f for f in p.rglob("*") if f.is_file()]
+            return {"dir": str(p), "files": len(files),
+                    "bytes": sum(f.stat().st_size for f in files)}
+        except Exception:
+            return {"dir": str(p), "files": 0, "bytes": 0}
+
+    plugins = []
+    try:
+        pdir = root / "plugins"
+        if pdir.is_dir():
+            plugins = [{"pluginId": d.name, **_stat(d)} for d in sorted(pdir.iterdir()) if d.is_dir()]
+    except Exception:
+        pass
+    return {"ok": True, "root": str(root), "core": _stat(cache_store.core_cache_dir()), "plugins": plugins}
+
+
+@router.post("/api/cache/clear")
+@router.post("/v1/api/cache/clear")
+async def api_cache_clear(request: Request):
+    """清空统一缓存目录（管理员）。可传 {"pluginId": "..."} 只清某个插件。"""
+    _, err = _require_admin(request)
+    if err: return err
+    body = await _body(request)
+    from .. import cache_store
+    pid = str(body.get("pluginId") or "").strip()
+    if pid:
+        import shutil
+        shutil.rmtree(cache_store.plugin_cache_dir(pid), ignore_errors=True)
+        return {"ok": True, "cleared": "plugin", "pluginId": pid}
+    return {"ok": True, "cleared": "all", "files": cache_store.clear_all()}

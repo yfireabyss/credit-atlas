@@ -24,6 +24,16 @@ from typing import Any
 from .config import settings
 
 ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def _plugin_cache_store(plugin_id: str):
+    """插件专属缓存（DATA_DIR/cache/plugins/<plugin_id>/），插件写不到别人目录。"""
+    try:
+        from .cache_store import plugin_cache
+        return plugin_cache(plugin_id)
+    except Exception:
+        return None
+
 DEFAULT_SLOTS = (
     {"name": "overview.top", "description": "运行总览页顶部扩展区"},
     {"name": "topbar.actions", "description": "顶部操作栏扩展区"},
@@ -679,7 +689,7 @@ class PluginManager:
                     "db": services.get("db"),
                     "auth": services.get("auth"),
                     "store": services.get("store"),
-                    "cache": services.get("cache"),
+                    "cache": _plugin_cache_store(plugin_id),
                     "rbac": services.get("rbac"),
                     "platform": services.get("platform"),
                     "effect": lambda fn: fn,
