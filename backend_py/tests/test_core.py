@@ -343,3 +343,6 @@ def test_api_middleware_helpers_exported():
     from app import api
     for name in ("_cors_origin", "_allowed_origins", "_set_cors", "_json", "_err", "_require_admin", "_body"):
         assert callable(getattr(api, name)), name
+    # 真正调用一次依赖 settings 的路径，防止拆分后漏 import
+    from app import api_deps
+    assert isinstance(api_deps._allowed_origins(), list)

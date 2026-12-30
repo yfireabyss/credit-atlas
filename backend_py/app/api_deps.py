@@ -10,6 +10,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from .config import settings
+
 try:
     from . import security as _security
 except ImportError:  # pragma: no cover
