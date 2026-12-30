@@ -1,4 +1,4 @@
-# Credit Atlas — 统一账号、积分与模型网关
+# Credit Atlas — 多平台 AI 账号池 · 积分采集 · OpenAI/Anthropic 兼容网关
 
 > **架构说明（2.0-py 起）**：后端全栈已变更为 **Python 3.12 + FastAPI + PyMySQL**，不再使用 Node.js；
 > 前端静态容器 `credit-pool-service-frontend`（18080）反代 `/api`、`/v1` 到后端容器 `credit-pool-service-mcp:3100`，MySQL 容器
@@ -14,8 +14,7 @@ MySQL 持久化，提供 REST API、MCP 协议与带鉴权的移动端自适应 
 - **运行总览**：账号健康度、运行链路、平台账号分布、最近网关请求；
 - **用量分析**：今日平台构成、今日 vs 昨日、获取与消耗、区间趋势、时段分布、维度查询；
 - **请求与审计**：网关请求记录、操作审计、轮询历史、凭据状态；
-- **账号管理**：添加账号、续期、删除、启停、优先级/权重、搜索筛选；
-- **账号管理**：添加账号、续期、删除、启停、路由权重与「自动管理」（自动签到 / 自动续期开关与间隔）；
+- **账号管理**：添加账号、续期、删除、启停、优先级/权重、「自动管理」（自动签到 / 自动续期开关与间隔）；
 - **签到**：全部/单账号签到与签到记录；
 - **自定义轮换策略**：「轮换策略」页可新增/编辑/删除自定义策略（名称 + 按序逐级比较条件），在全局策略下拉与方案弹窗中直接选用；启用后账号选号按该策略条件排序。
 - **轮换策略**：账号轮换规则（策略、冷却、失败阈值、启用）、重置冷却与轮换运行态；
@@ -25,13 +24,33 @@ MySQL 持久化，提供 REST API、MCP 协议与带鉴权的移动端自适应 
 - **访问密钥**：虚拟 Key（`cp_...`）与 MCP API Key（`ak_...`）的创建、冻结、恢复、删除；
 - **系统设置**：网关开关、直连范围、默认路由策略、服务地址、跨域来源；
 - **使用手册**：控制台内 `#/help`，与 [docs/ADMIN.md](docs/ADMIN.md) 同步；
-- **原看板**：`http://192.168.188.11:3100/?legacy=1`。
+- **原看板**：`http://192.0.2.10:3100/?legacy=1`。
 
 更多文档：[API 参考](docs/API.md) · [测试说明](docs/TESTING.md) · [运维手册](docs/OPERATIONS.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)。
 
 管理与转发使用两套凭据：控制台使用账号密码登录；模型网关使用独立虚拟 Key。
 当前仅监听内网与虚拟局域网，**未部署公网访问**。架构与单写入者约束见
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+
+## 开源来源与许可说明
+
+本仓库是独立实现的 Python 版本（FastAPI + PyMySQL），**不是任何上游仓库的 fork**。设计阶段参考了以下开源项目的
+公开思路与协议行为，未从 GPL/AGPL 项目复制代码：
+
+| 项目 | 许可 | 参考内容 | 是否复制代码 |
+|---|---|---|---|
+| [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | AGPL-3.0 | OpenAI 兼容接口规范、错误码约定 | 仅对照接口规范，**无代码引入** |
+| [songquanpeng/one-api](https://github.com/songquanpeng/one-api) | MIT | 优先级分层 + 同层轮换思路 | 无代码引入 |
+| [North-web-dev/poolctl](https://github.com/North-web-dev/poolctl) | MIT | 账号池轮换策略命名（lru / round_robin / random / weighted） | 无代码引入 |
+| [tggo/cerber](https://github.com/tggo/cerber) | MIT | 轮换策略命名（round-robin / fill-first） | 无代码引入 |
+| [BorisSun0424-boop/zaoba](https://github.com/BorisSun0424-boop/zaoba) | MIT | WorkBuddy / Trae 客户端接口行为参考 | Python 独立实现 |
+| [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) | MIT | WorkBuddy 签到接口行为参考 | Python 独立实现 |
+| [piyush-tyagi-13/llm-keypool](https://github.com/piyush-tyagi-13/llm-keypool) | MIT | 免费额度 key 池轮换 / 冷却思路 | 无代码引入 |
+| [kmmuntasir/nano-llm-proxy](https://github.com/kmmuntasir/nano-llm-proxy) | GPL-3.0 | 上下文长度模型后缀思路 | 仅思路参考，**无代码引入** |
+
+协议适配（WorkBuddy / Trae / MiniMax / DeepSeek web）是对各平台公开客户端接口的独立逆向与实现，不包含上述项目的源码。
+如需进一步核实，`docs/open-source-pools.md` 保留了调研时的仓库元数据（星数、许可证、最近提交）。
 
 ## 文档导航
 
@@ -61,8 +80,8 @@ docker build -f backend_py/Dockerfile -t credit-pool-service-mcp:2.0-py .
 
 | 项 | 值 |
 |---|---|
-| 主机 | `server-T430` = 192.168.188.11（Ubuntu 24.04，容器镜像为 Debian bookworm） |
-| 访问地址 | http://192.168.188.11:3100/ （**仅 192.168 内网**，Tailscale/外网不可达） |
+| 主机 | `server-T430` = 192.0.2.10（Ubuntu 24.04，容器镜像为 Debian bookworm） |
+| 访问地址 | http://192.0.2.10:3100/ （**仅 192.168 内网**，Tailscale/外网不可达） |
 | 登录 | 用户名密码 `fireabyss` / 见 `.env` 的 `ADMIN_PASS` |
 | 凭据目录 | `~/.dsh/credentials/`（容器内 `/app/credentials`，可写） |
 | 数据目录 | `~/credit-mcp/data/`（platform.json / users.json / apikeys.json / plugin-manager.json 等运行时 JSON；用量与请求记录在 MySQL） |
@@ -72,10 +91,10 @@ docker build -f backend_py/Dockerfile -t credit-pool-service-mcp:2.0-py .
 在控制台「访问密钥」创建转发 Key，再在「模型与路由」添加并测试上游：
 
 ```bash
-curl http://192.168.188.11:3100/v1/models \
+curl http://192.0.2.10:3100/v1/models \
   -H 'Authorization: Bearer cp_你的虚拟Key'
 
-curl http://192.168.188.11:3100/v1/chat/completions \
+curl http://192.0.2.10:3100/v1/chat/completions \
   -H 'Authorization: Bearer cp_你的虚拟Key' \
   -H 'Content-Type: application/json' \
   -d '{"model":"上游模型ID","messages":[{"role":"user","content":"你好"}],"stream":true}'
@@ -98,7 +117,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 - 凭据续期由本服务直接调用平台刷新接口并原子写回凭据目录，不依赖任何外部同步。
 - 账号在「账号管理」页手动「添加账号」「续期」「删除」；凭据只在服务端保存，界面不回显明文。
 
-端口绑定只监听 `192.168.1.5:3100` 与 `192.168.188.11:3100`，不监听 `0.0.0.0`，
+端口绑定只监听 `192.0.2.11:3100` 与 `192.0.2.10:3100`，不监听 `0.0.0.0`，
 因此 `127.0.0.1:3100`、Tailscale `100.91.x:3100` 均拒绝连接。
 
 ## 实测性能
@@ -147,16 +166,16 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 
 ### REST API
 ```bash
-TOKEN=$(curl -s -X POST http://192.168.188.11:3100/api/login \
+TOKEN=$(curl -s -X POST http://192.0.2.10:3100/api/login \
   -H 'Content-Type: application/json' \
   -d '{"user":"fireabyss","pass":"..."}' | jq -r .token)
 
-curl -H "Authorization: Bearer $TOKEN" 'http://192.168.188.11:3100/api/query?group=day'
-curl -H "Authorization: Bearer $TOKEN" http://192.168.188.11:3100/api/balances
-curl -H "Authorization: Bearer $TOKEN" 'http://192.168.188.11:3100/api/expiring?days=30'
-curl -H "Authorization: Bearer $TOKEN" http://192.168.188.11:3100/api/credentials
-curl -H "Authorization: Bearer $TOKEN" http://192.168.188.11:3100/api/audit
-curl -X POST -H "Authorization: Bearer $TOKEN" http://192.168.188.11:3100/api/poll/now
+curl -H "Authorization: Bearer $TOKEN" 'http://192.0.2.10:3100/api/query?group=day'
+curl -H "Authorization: Bearer $TOKEN" http://192.0.2.10:3100/api/balances
+curl -H "Authorization: Bearer $TOKEN" 'http://192.0.2.10:3100/api/expiring?days=30'
+curl -H "Authorization: Bearer $TOKEN" http://192.0.2.10:3100/api/credentials
+curl -H "Authorization: Bearer $TOKEN" http://192.0.2.10:3100/api/audit
+curl -X POST -H "Authorization: Bearer $TOKEN" http://192.0.2.10:3100/api/poll/now
 ```
 
 `group` 取值：`day` / `hour` / `week` / `month` / `session` / `model` / `account`。
@@ -186,12 +205,12 @@ MCP 端点**必须**鉴权（`Authorization: Bearer <API Key>`，SSE 也支持 `
 ```bash
 # 先校验新 token 是否可用
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  http://192.168.188.11:3100/api/credentials/verify \
+  http://192.0.2.10:3100/api/credentials/verify \
   -d '{"platform":"Trae","accessToken":"<新 token>"}'
 
 # 确认可用后写回
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  http://192.168.188.11:3100/api/credentials/update \
+  http://192.0.2.10:3100/api/credentials/update \
   -d '{"platform":"WorkBuddy","account":"152****3762","accessToken":"<新 token>"}'
 ```
 
@@ -231,26 +250,26 @@ PUID=$(id -u) PGID=$(id -g) docker compose up -d --force-recreate
 
 ### 一、接入自己的使用端（OpenAI / Anthropic 双格式）
 
-1. 浏览器打开 `http://192.168.188.11:3100/`，用管理员账号登录。
+1. 浏览器打开 `http://192.0.2.10:3100/`，用管理员账号登录。
 2. 「访问密钥」→「创建密钥」，得到只显示一次的 `cp_...` 虚拟 Key。
 3. 客户端（DSH、ChatBox、Cherry Studio、任意 OpenAI SDK）填：
 
 | 项 | 值 |
 |---|---|
 | 供应商名称 | **Credit Atlas**（固定，模型列表 owned_by 一致） |
-| Base URL（OpenAI） | `http://192.168.188.11:3100/v1` |
-| Base URL（Anthropic） | `http://192.168.188.11:3100`（接口 `/v1/messages`） |
+| Base URL（OpenAI） | `http://192.0.2.10:3100/v1` |
+| Base URL（Anthropic） | `http://192.0.2.10:3100`（接口 `/v1/messages`） |
 | API Key | `cp_...` 虚拟 Key（OpenAI 用 `Authorization: Bearer`；Anthropic 可用 `x-api-key` 或 Bearer） |
 | Model | 模型名，例如 `deepseek-v4.1-flash`，或自动模式 `auto-free` |
 
 ```bash
-curl http://192.168.188.11:3100/v1/chat/completions \
+curl http://192.0.2.10:3100/v1/chat/completions \
   -H 'Authorization: Bearer cp_你的虚拟Key' \
   -H 'Content-Type: application/json' \
   -d '{"model":"上游模型ID","messages":[{"role":"user","content":"适合"}],"stream":true}'
 
 # Anthropic 格式
-curl http://192.168.188.11:3100/v1/messages \
+curl http://192.0.2.10:3100/v1/messages \
   -H 'x-api-key: cp_你的虚拟Key' \
   -H 'anthropic-version: 2023-06-01' \
   -H 'Content-Type: application/json' \
@@ -316,7 +335,7 @@ curl http://192.168.188.11:3100/v1/messages \
 - Anthropic Messages 兼容：`POST /v1/messages`、`POST /v1/messages/count_tokens`；Base URL 填服务根地址，支持 `x-api-key: cp_...` 或 `Authorization: Bearer cp_...`，模型与自动模式复用同一套目录。
 
 - MCP API Key 在「访问密钥 → MCP 客户端 API Key」创建（read / read,write），用于 `/mcp/*` 与 `/api/*`。
-- MCP SSE：`GET http://192.168.188.11:3100/mcp/sse?key=你的API_KEY`，消息 `POST /mcp/message`。
+- MCP SSE：`GET http://192.0.2.10:3100/mcp/sse?key=你的API_KEY`，消息 `POST /mcp/message`。
 - 网关虚拟 Key（`cp_...`）只用于 `/v1/*` 模型转发，二者互不通用。
 
 ### 六、常见问题

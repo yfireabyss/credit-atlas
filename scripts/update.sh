@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Credit Atlas 手动更新（已部署环境的版本升级）
+#
+# 做的事：比对目标版本 → 下载并校验发布包（SHA256 + 源码指纹）→ 备份当前代码 →
+#         原子替换源码（不动 data/、credentials/、.env、MySQL 卷）→ 重建启动 →
+#         健康闸门核对版本，失败自动回滚到上一版。
+# 安全边界：只改代码目录与镜像，**永不触碰运行数据**；任何一步失败都会回滚。
+#
+# 用法：
+#   ./scripts/update.sh                 # 更新到 GitHub 最新 Release
+#   ./scripts/update.sh --check         # 只检查是否有新版本（不安装）
+#   ./scripts/update.sh --version 2.1.1 # 更新到指定版本
+#   ./scripts/update.sh --source DIR    # 用本地已解压的发布包目录（离线更新）
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+say() { printf '\033[1;36m[update]\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m[update] %s\033[0m\n' "$*" >&2; exit 1; }
+
+REPO="${UPDATE_REPO:-yfireabyss/credit-atlas}"
+API="https://api.github.com/repos/$REPO"
+CURRENT="$(head -1 VERSION 2>/dev/null | tr -d '[:space:]' || echo 0.0.0)"
+TARGET=""
+MODE="update"
+SOURCE_DIR=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) MODE="check"; shift ;;
+    --version) TARGET="${2:-}"; shift 2 ;;
+    --source) SOURCE_DIR="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) die "未知参数：$1" ;;
+  esac
+done
+
+# 1) 解析目标版本
+if [ -z "$TARGET" ] && [ -z "$SOURCE_DIR" ]; then
+  say "查询最新 Release：$REPO"
+  json="$(curl -fsSL -m 15 "$API/releases/latest" 2>/dev/null || true)"
+  [ -n "$json" ] || die "无法访问 $API（检查网络或 UPDATE_REPO）"
+  TARGET="$(printf '%s' "$json" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("tag_name","").lstrip("v"))' 2>/dev/null || true)"
+  [ -n "$TARGET" ] || die "未能解析最新版本号"
+  NOTES="$(printf '%s' "$json" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("body",""))' 2>/dev/null || true)"
+else
+  NOTES=""
+fi
+
+if [ -n "$SOURCE_DIR" ]; then
+  [ -f "$SOURCE_DIR/VERSION" ] || die "本地发布包缺少 VERSION：$SOURCE_DIR"
+  TARGET="$(head -1 "$SOURCE_DIR/VERSION" | tr -d '[:space:]')"
+fi
+
+python3 - "$CURRENT" "$TARGET" <<'PY' || true
+import sys, re
+def v(s):
+    nums = re.findall(r"\d+", s or "")
+    return tuple(int(x) for x in nums[:3]) or (0,)
+cur, tgt = v(sys.argv[1]), v(sys.argv[2])
+print(f"[update] 当前 {sys.argv[1]} → 目标 {sys.argv[2]}")
+sys.exit(0 if tgt > cur else 3)
+PY
+NEWER=$?
+if [ "$MODE" = "check" ]; then
+  if [ "$NEWER" = "3" ]; then say "已是最新版本（$CURRENT）"; else say "有可用更新：$CURRENT → $TARGET"; fi
+  [ -n "${NOTES:-}" ] && printf '%s\n' "$NOTES"
+  exit 0
+fi
+if [ -n "$TARGET" ] && [ "$TARGET" = "$CURRENT" ]; then
+  say "当前已是 $CURRENT，无需更新"
+  exit 0
+fi
+
+# 2) 取发布包（Release 资产优先，其次 git archive 的 tag 源码包）
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+if [ -n "$SOURCE_DIR" ]; then
+  SRC="$SOURCE_DIR"
+else
+  PKG="credit-atlas-$TARGET.tar.gz"
+  URL="$API/releases/tags/v$TARGET"
+  rel="$(curl -fsSL -m 20 "$URL" 2>/dev/null || true)"
+  asset="$(printf '%s' "$rel" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    for a in d.get("assets") or []:
+        if a.get("name")=="credit-atlas-'"$TARGET"'.tar.gz":
+            print(a.get("browser_download_url","")); break
+except Exception: pass' 2>/dev/null || true)"
+  if [ -n "$asset" ]; then
+    say "下载发布资产：$PKG"
+    curl -fsSL -m 120 -o "$WORK/$PKG" "$asset"
+    sums="$(printf '%s' "$rel" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    for a in d.get("assets") or []:
+        if a.get("name")=="SHA256SUMS":
+            print(a.get("browser_download_url","")); break
+except Exception: pass' 2>/dev/null || true)"
+    if [ -n "$sums" ]; then
+      curl -fsSL -m 30 -o "$WORK/SHA256SUMS" "$sums"
+      want="$(grep -E "  $PKG\$" "$WORK/SHA256SUMS" | awk '{print $1}' | head -1)"
+      got="$(sha256sum "$WORK/$PKG" | awk '{print $1}')"
+      [ -n "$want" ] && [ "$want" = "$got" ] || die "SHA256 校验失败（发布包坏了或被改过）"
+      say "SHA256 校验通过"
+    fi
+  else
+    say "Release 未附资产，改用源码包 v$TARGET"
+    curl -fsSL -m 120 -o "$WORK/src.tar.gz" "$API/tarball/v$TARGET"
+    mkdir -p "$WORK/src" && tar xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1
+    SRC="$WORK/src"
+  fi
+  if [ -z "$SRC" ]; then
+    mkdir -p "$WORK/src" && tar xzf "$WORK/$PKG" -C "$WORK/src" --strip-components=1
+    SRC="$WORK/src"
+  fi
+fi
+
+# 3) 指纹校验：新包内所有文件必须与 manifest 逐一匹配，且版本号一致
+say "校验发布包指纹…"
+[ "$(head -1 "$SRC/VERSION" | tr -d '[:space:]')" = "$TARGET" ] || die "发布包版本与目标不符"
+python3 scripts/gen_manifest.py --verify --root "$SRC" >/dev/null || {
+  python3 scripts/gen_manifest.py --verify --root "$SRC" || true
+  die "发布包源码指纹校验失败，拒绝更新"
+}
+
+# 4) 备份当前代码（只备份代码，不动 data/）
+BACKUP="$ROOT/.update-backups/$(date +%Y%m%d-%H%M%S)-$CURRENT"
+mkdir -p "$BACKUP"
+for d in backend_py frontend plugins scripts deploy; do
+  [ -d "$d" ] && cp -a "$d" "$BACKUP/"
+done
+for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do
+  [ -f "$f" ] && cp -a "$f" "$BACKUP/"
+done
+say "已备份当前代码到 $BACKUP（不含 data/）"
+
+# 5) 替换源码（逐项原子替换；data/credentials/.env/MySQL 卷不在范围内）
+replace_dir() {  # $1=相对路径
+  local rel="$1"
+  [ -d "$SRC/$rel" ] || return 0
+  local tmp="$ROOT/.update-new-$rel"
+  rm -rf "$tmp"
+  cp -a "$SRC/$rel" "$tmp"
+  rm -rf "$ROOT/$rel"
+  mv "$tmp" "$ROOT/$rel"
+}
+replace_file() {
+  local rel="$1"
+  [ -f "$SRC/$rel" ] || return 0
+  cp -a "$SRC/$rel" "$ROOT/$rel.new"
+  mv "$ROOT/$rel.new" "$ROOT/$rel"
+}
+for d in backend_py frontend plugins scripts deploy; do replace_dir "$d"; done
+for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do replace_file "$f"; done
+say "源码已替换为 $TARGET"
+
+# 6) 重建启动 + 健康闸门；失败自动回滚
+DC="docker compose"
+docker compose version >/dev/null 2>&1 || DC="docker-compose"
+COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  $DC up -d --build || {
+    say "构建失败，回滚到 $CURRENT"
+    for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; [ -d "$BACKUP/$d" ] && cp -a "$BACKUP/$d" "$ROOT/$d"; done
+    for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do [ -f "$BACKUP/$f" ] && cp -a "$BACKUP/$f" "$ROOT/$f"; done
+    $DC up -d --build || true
+    die "更新失败，已回滚到 $CURRENT"
+  }
+
+say "等待新版本就绪…"
+OK=0
+for i in $(seq 1 60); do
+  body="$(curl -fsS -m 3 http://127.0.0.1:3100/health 2>/dev/null || true)"
+  if [ -n "$body" ]; then
+    ver="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
+    if [ "$ver" = "$TARGET" ]; then OK=1; break; fi
+  fi
+  sleep 2
+done
+if [ "$OK" != "1" ]; then
+  say "新版本未就绪，回滚到 $CURRENT"
+  for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; [ -d "$BACKUP/$d" ] && cp -a "$BACKUP/$d" "$ROOT/$d"; done
+  for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do [ -f "$BACKUP/$f" ] && cp -a "$BACKUP/$f" "$ROOT/$f"; done
+  APP_VERSION="$CURRENT" $DC up -d --build || true
+  die "健康检查未通过，已回滚到 $CURRENT"
+fi
+
+say "更新完成：$CURRENT → $TARGET ✔"
+if [ -n "${NOTES:-}" ]; then printf '\n===== 本次更新内容 =====\n%s\n' "$NOTES"; fi

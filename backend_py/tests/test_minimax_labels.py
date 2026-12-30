@@ -39,7 +39,7 @@ def _platform():
 
 # ---------------- profile 模块 ----------------
 def test_display_name_priority():
-    assert mm_profile.display_name("18205478791", "MiniMax318390", "GqLZQqAv5xmK") == "18205478791"
+    assert mm_profile.display_name("13800138003", "MiniMax318390", "GqLZQqAv5xmK") == "13800138003"
     assert mm_profile.display_name("", "MiniMax318390", "GqLZQqAv5xmK") == "MiniMax318390"
     assert mm_profile.display_name("", "", "GqLZQqAv5xmK") == "GqLZQqAv5xmK"
     assert mm_profile.display_name("", "", "") == "MiniMax"
@@ -54,25 +54,25 @@ def test_userinfo_path_carries_required_query():
 # ---------------- 授权落库 ----------------
 def test_persist_account_uses_phone_as_account_name(sandbox):
     res = mm_login.persist_account({
-        "account": "18205478791", "phone": "18205478791",
+        "account": "13800138003", "phone": "13800138003",
         "accountId": "GqLZQqAv5xmK",
         "accessToken": "mmoat_a", "refreshToken": "mmort_a", "expiresAtMs": 1798429054320,
     })
-    assert res["account"] == "18205478791"
+    assert res["account"] == "13800138003"
     rows = [a for a in _platform()["accounts"] if a["platform"] == "MiniMax"]
     assert len(rows) == 1
-    assert rows[0]["account"] == "18205478791"
+    assert rows[0]["account"] == "13800138003"
     assert rows[0]["healthy"] is True and rows[0]["present"] is True
 
 
 def test_reauth_same_phone_does_not_duplicate_account(sandbox):
     """同一手机号重新授权：复用原记录，不新增行，id 保持不变。"""
     first = mm_login.persist_account({
-        "account": "18653762913", "accountId": "acc_f6542151",
+        "account": "13800138001", "accountId": "acc_f6542151",
         "accessToken": "mmoat_old", "refreshToken": "mmort_old", "expiresAtMs": 1,
     })
     second = mm_login.persist_account({
-        "account": "18653762913", "accountId": "GqLZQqAv5xmK",
+        "account": "13800138001", "accountId": "GqLZQqAv5xmK",
         "accessToken": "mmoat_new", "refreshToken": "mmort_new", "expiresAtMs": 2,
     })
     rows = [a for a in _platform()["accounts"] if a["platform"] == "MiniMax"]
@@ -85,8 +85,8 @@ def test_reauth_same_phone_does_not_duplicate_account(sandbox):
 
 
 def test_pool_upsert_keeps_existing_id_when_matched_by_label(sandbox):
-    mm_pool.upsert({"id": "acc_x", "label": "15263730795"}, {"accessToken": "mmoat_1"})
-    entry = mm_pool.upsert({"id": "mm_other", "label": "15263730795"}, {"accessToken": "mmoat_2"})
+    mm_pool.upsert({"id": "acc_x", "label": "13800138002"}, {"accessToken": "mmoat_1"})
+    entry = mm_pool.upsert({"id": "mm_other", "label": "13800138002"}, {"accessToken": "mmoat_2"})
     assert entry["id"] == "acc_x"
     assert len(mm_pool.accounts()) == 1
 
@@ -100,7 +100,7 @@ def test_backfill_labels_renames_placeholder_to_phone(sandbox, monkeypatch):
 
     async def fake_fetch(token, site="cn"):
         assert token == "mmoat_p"
-        return {"ok": True, "phone": "18205478791", "name": "MiniMax318390",
+        return {"ok": True, "phone": "13800138003", "name": "MiniMax318390",
                 "userId": "GqLZQqAv5xmK", "error": ""}
 
     monkeypatch.setattr(mm_login, "fetch_profile", fake_fetch)
@@ -111,19 +111,19 @@ def test_backfill_labels_renames_placeholder_to_phone(sandbox, monkeypatch):
     assert res["failed"] == 0
     rows = [a for a in _platform()["accounts"] if a["platform"] == "MiniMax"]
     assert len(rows) == 1
-    assert rows[0]["account"] == "18205478791"
+    assert rows[0]["account"] == "13800138003"
     # 凭据池标签也同步了
-    assert mm_pool.accounts()[0]["label"] == "18205478791"
+    assert mm_pool.accounts()[0]["label"] == "13800138003"
 
 
 def test_backfill_labels_skips_phone_labeled_and_records_failure(sandbox, monkeypatch):
-    mm_pool.upsert({"id": "acc_ok", "label": "18653762913"}, {"accessToken": "mmoat_ok"})
+    mm_pool.upsert({"id": "acc_ok", "label": "13800138001"}, {"accessToken": "mmoat_ok"})
     mm_pool.upsert({"id": "acc_bad", "label": "MiniMax-"}, {"accessToken": "mmoat_bad"})
 
     async def fake_fetch(token, site="cn"):
         if token == "mmoat_bad":
             return {"ok": False, "phone": "", "name": "", "userId": "", "error": "鉴权失败 HTTP 401"}
-        return {"ok": True, "phone": "18653762913", "name": "n", "userId": "u", "error": ""}
+        return {"ok": True, "phone": "13800138001", "name": "n", "userId": "u", "error": ""}
 
     monkeypatch.setattr(mm_login, "fetch_profile", fake_fetch)
     res = _run(mm_login.backfill_labels("cn"))

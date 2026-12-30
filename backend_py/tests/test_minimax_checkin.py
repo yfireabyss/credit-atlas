@@ -70,7 +70,7 @@ def _today(status_value, points=400):
 def test_checkin_requires_timezone_query(monkeypatch):
     m = _load()
     calls = _install(monkeypatch, m, _status(_today(3)), {})
-    res = asyncio.run(m.checkin_minimax({"accountId": "acc_1", "account": "18653762913"}))
+    res = asyncio.run(m.checkin_minimax({"accountId": "acc_1", "account": "13800138001"}))
     assert res["ok"] is True and res["status"] == "already"
     get = [c for c in calls if c[0] == "GET"][0]
     # 不带 timezone_id 会得到 invalid timezone_id（且是 HTTP 200）
@@ -83,7 +83,7 @@ def test_checkin_claim_success_uses_points_not_sum(monkeypatch):
     m = _load()
     claim = {"data": {"claim_result": 1, "points": 800, "bonus_points": 400}}
     calls = _install(monkeypatch, m, _status(_today(2)), claim)
-    res = asyncio.run(m.checkin_minimax({"accountId": "acc_1", "account": "18653762913"}))
+    res = asyncio.run(m.checkin_minimax({"accountId": "acc_1", "account": "13800138001"}))
     assert res["ok"] is True
     assert res["status"] == "claimed"
     # points 已含 bonus_points，不得相加

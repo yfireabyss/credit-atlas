@@ -109,7 +109,7 @@ def _patch(monkeypatch, m, accounts):
 
 def test_collect_balances_counts_packs_and_granted(monkeypatch):
     m = _load()
-    accounts = [{"id": "acc_1", "label": "18653762913",
+    accounts = [{"id": "acc_1", "label": "13800138001",
                  "credential": {"accessToken": "mmoat_x"}}]
     log = _patch(monkeypatch, m, accounts)
     res = asyncio.run(m.collect_balances())
@@ -142,7 +142,7 @@ def test_collect_balances_token_plan_skips_free_credits(monkeypatch):
 
 def test_fetch_models_reads_limits_and_modalities(monkeypatch):
     m = _load()
-    accounts = [{"id": "acc_1", "label": "18653762913", "credential": {"accessToken": "t"}}]
+    accounts = [{"id": "acc_1", "label": "13800138001", "credential": {"accessToken": "t"}}]
     _patch(monkeypatch, m, accounts)
     res = asyncio.run(m.fetch_models())
     assert res["ok"] is True and res["count"] == 2
@@ -189,16 +189,16 @@ class _FakeDB:
 def test_derive_usage_rows_basic():
     m = _load()
     rows = [
-        {"account": "18653762913", "poll_at": "2026-12-29T10:00:00.000Z", "balance": 1000, "status": "free-credits"},
-        {"account": "18653762913", "poll_at": "2026-12-29T10:10:00.000Z", "balance": 950, "status": "free-credits"},
-        {"account": "18653762913", "poll_at": "2026-12-29T10:20:00.000Z", "balance": 945, "status": "free-credits"},
+        {"account": "13800138001", "poll_at": "2026-12-29T10:00:00.000Z", "balance": 1000, "status": "free-credits"},
+        {"account": "13800138001", "poll_at": "2026-12-29T10:10:00.000Z", "balance": 950, "status": "free-credits"},
+        {"account": "13800138001", "poll_at": "2026-12-29T10:20:00.000Z", "balance": 945, "status": "free-credits"},
     ]
     out = m.derive_usage_rows(_FakeDB(rows, []), "2026-12-29")
     assert len(out) == 2
     assert out[0]["credit"] == 50.0
     assert out[1]["credit"] == 5.0
-    assert out[0]["platform"] == "MiniMax" and out[0]["account"] == "18653762913"
-    assert out[0]["session"].startswith("mm-acct-18653762913@2026-12-29#")
+    assert out[0]["platform"] == "MiniMax" and out[0]["account"] == "13800138001"
+    assert out[0]["session"].startswith("mm-acct-13800138001@2026-12-29#")
 
 
 def test_derive_usage_rows_skips_status_change_and_gap():

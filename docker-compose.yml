@@ -5,6 +5,10 @@ services:
     build:
       context: .
       dockerfile: backend_py/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-2.1.0}
+        APP_COMMIT: ${APP_COMMIT:-}
+        APP_BUILD_TIME: ${APP_BUILD_TIME:-}
     image: credit-pool-service-mcp:2.0-py
     container_name: credit-pool-service-mcp
     restart: unless-stopped
@@ -16,10 +20,8 @@ services:
     # 以宿主用户身份运行：写入凭据后文件属主不变，宿主仍可读写
     user: "${PUID:-0}:${PGID:-0}"
     ports:
-      # 只绑定 192.168 内网地址：物理网卡 192.168.1.5 + VPN 192.168.188.11
-      # Tailscale(100.91.x) 与其它外网网卡不监听 3100
-      - "192.168.1.5:3100:3100"
-      - "192.168.188.11:3100:3100"
+      # 默认只监听本机；需要内网/公网访问时在 .env 设 MCP_BIND_ADDR（如 0.0.0.0）
+      - "${MCP_BIND_ADDR:-127.0.0.1}:${MCP_PORT:-3100}:3100"
     environment:
       PORT: "3100"
       DATA_DIR: /app/data
@@ -31,11 +33,11 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.188.11:3100}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
       HOT_RELOAD_SOURCE_DIR: ${HOT_RELOAD_SOURCE_DIR:-/app/release-src}
       HOT_RELOAD_INTERVAL_MS: ${HOT_RELOAD_INTERVAL_MS:-60000}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://192.168.188.11:18080}
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.188.11:18080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-}
       # 不再依赖本机 DSH —— 所有数据直连平台官方接口
       MYSQL_HOST: credit-pool-service-mysql
       MYSQL_PORT: "3306"
@@ -92,8 +94,7 @@ services:
       API_TARGET: http://credit-pool-service-mcp:3100
       # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
     ports:
-      - "192.168.1.5:18080:8080"
-      - "192.168.188.11:18080:8080"
+      - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-18080}:8080"
     volumes:
       # 整个 /app 来自宿主 frontend/ 目录（内含 server.py + console.html）：
       # 改宿主 frontend/console.html 即刻生效（server.py 每次请求都 read_bytes()），
@@ -112,8 +113,9 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-allowed-packet=512M
     volumes:
-      - /home/fireabyss/credit-mcp/mysql-data:/var/lib/mysql
+      - ${MYSQL_DATA_DIR:-./mysql-data}:/var/lib/mysql
 
 networks:
   credit-mcp_default:
     external: true
+    name: ${AUDIO_NETWORK:-credit-mcp_default}

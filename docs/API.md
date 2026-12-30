@@ -182,7 +182,7 @@
 调用示例：
 
 ```bash
-curl http://192.168.188.11:3100/v1/chat/completions \
+curl http://192.0.2.10:3100/v1/chat/completions \
   -H 'Authorization: Bearer cp_你的虚拟Key' \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto-free","messages":[{"role":"user","content":"你好"}],"stream":true}'
@@ -245,7 +245,7 @@ curl http://192.168.188.11:3100/v1/chat/completions \
 调用示例：
 
 ```bash
-curl http://192.168.188.11:3100/v1/messages \
+curl http://192.0.2.10:3100/v1/messages \
   -H 'x-api-key: cp_你的虚拟Key' \
   -H 'anthropic-version: 2023-06-01' \
   -H 'Content-Type: application/json' \

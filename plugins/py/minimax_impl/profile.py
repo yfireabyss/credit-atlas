@@ -8,7 +8,7 @@
 实测返回（2026-12-29）::
 
     {"data":{"userInfo":{"name":"MiniMax318390","userID":"GqLZQqAv5xmK",
-                         "phone":"18205478791","vipInfo":{...}}}}
+                         "phone":"13800138003","vipInfo":{...}}}}
 
 ⚠️ 必须带 ``?device_platform=web&biz_id=3``：不带这两个参数时上游返回
 ``statusInfo.code=1200019``（“服务端开小差了”），不是 401 —— 很容易被误判成

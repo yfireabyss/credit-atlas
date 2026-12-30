@@ -125,9 +125,9 @@ def test_prepare_account_matches_credential(monkeypatch):
     _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
     relay = importlib.import_module("deepseek_web_impl.relay")
     monkeypatch.setattr(relay.dsw, "read_credentials", lambda *a, **k: [
-        {"id": "deepseek-web-18653762913", "label": "DeepSeek web端 · 18653762913", "accessToken": "tok", "deviceId": "d"}])
-    handle = relay.prepare_account({"id": "a1", "accountId": "deepseek-web-18653762913", "account": "DeepSeek web端 · 18653762913"})
-    assert handle and handle["credential"]["id"] == "deepseek-web-18653762913"
+        {"id": "deepseek-web-13800138001", "label": "DeepSeek web端 · 13800138001", "accessToken": "tok", "deviceId": "d"}])
+    handle = relay.prepare_account({"id": "a1", "accountId": "deepseek-web-13800138001", "account": "DeepSeek web端 · 13800138001"})
+    assert handle and handle["credential"]["id"] == "deepseek-web-13800138001"
     assert relay.prepare_account({"id": "a2", "accountId": "missing", "account": "别的号"}) is None or True
 
 
@@ -371,9 +371,9 @@ def test_identity_keys_extract_phone():
     import importlib, sys as _sys
     _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
     relay = importlib.import_module("deepseek_web_impl.relay")
-    keys = relay.identity_keys({"accountId": "deepseek-web-18653762913",
-                                "account": "DeepSeek web端 · 18653762913"})
-    assert keys == ["18653762913"]
+    keys = relay.identity_keys({"accountId": "deepseek-web-13800138001",
+                                "account": "DeepSeek web端 · 13800138001"})
+    assert keys == ["13800138001"]
 
 
 def test_plugin_registers_keepalive_and_identity_keys_hooks():

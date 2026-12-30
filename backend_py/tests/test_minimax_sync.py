@@ -41,11 +41,11 @@ def _mm_rows():
 
 def test_same_phone_keeps_only_one_account(sandbox):
     # 旧记录：凭据已过期
-    mm_pool.upsert({"id": "acc_old", "label": "18205478791"},
+    mm_pool.upsert({"id": "acc_old", "label": "13800138003"},
                    {"accessToken": "mmoat_old", "refreshToken": "mmort_old",
                     "expiresAtMs": 1798429054320, "obtainedAtMs": 1798385854320})
     # 新记录：同一手机号，凭据有效且更新
-    mm_pool.upsert({"id": "acc_new", "label": "18205478791"},
+    mm_pool.upsert({"id": "acc_new", "label": "13800138003"},
                    {"accessToken": "mmoat_new", "refreshToken": "mmort_new",
                     "expiresAtMs": 1798586064765, "obtainedAtMs": 1798542864765})
     res = mm_login.sync_accounts()
@@ -57,12 +57,12 @@ def test_same_phone_keeps_only_one_account(sandbox):
     # 保留的是凭据更新的那条；池 id 复用旧记录的稳定 id（只换凭据，不换账号身份）
     assert mm_pool.accounts()[0]["credential"]["accessToken"] == "mmoat_new"
     assert mm_pool.accounts()[0]["id"] == "acc_old"
-    assert _mm_rows()[0]["account"] == "18205478791"
+    assert _mm_rows()[0]["account"] == "13800138003"
     assert _mm_rows()[0]["present"] is True
 
 
 def test_sync_keeps_user_edited_fields(sandbox):
-    mm_pool.upsert({"id": "acc_1", "label": "18653762913"}, {"accessToken": "mmoat_1"})
+    mm_pool.upsert({"id": "acc_1", "label": "13800138001"}, {"accessToken": "mmoat_1"})
     mm_login.sync_accounts()
     # 模拟用户在控制台改过优先级与自动签到
     data = _platform()
@@ -81,7 +81,7 @@ def test_sync_keeps_user_edited_fields(sandbox):
 
 
 def test_sync_removes_orphan_platform_rows(sandbox):
-    mm_pool.upsert({"id": "acc_1", "label": "18653762913"}, {"accessToken": "mmoat_1"})
+    mm_pool.upsert({"id": "acc_1", "label": "13800138001"}, {"accessToken": "mmoat_1"})
     mm_login.sync_accounts()
     # 手工塞一条凭据池里不存在的孤儿行
     data = _platform()
@@ -98,10 +98,10 @@ def test_sync_removes_orphan_platform_rows(sandbox):
 
 def test_sync_preserves_refresh_token_chain(sandbox):
     """赢的记录没有 refreshToken 时，从输的记录补上（续期链不能断）。"""
-    mm_pool.upsert({"id": "acc_old", "label": "18653762913"},
+    mm_pool.upsert({"id": "acc_old", "label": "13800138001"},
                    {"accessToken": "mmoat_old", "refreshToken": "mmort_old",
                     "expiresAtMs": 1, "obtainedAtMs": 1000})
-    mm_pool.upsert({"id": "acc_new", "label": "18653762913"},
+    mm_pool.upsert({"id": "acc_new", "label": "13800138001"},
                    {"accessToken": "mmoat_new", "refreshToken": "",
                     "expiresAtMs": 2, "obtainedAtMs": 2000})
     mm_login.sync_accounts()
@@ -115,7 +115,7 @@ def test_sync_keeps_other_platform_accounts(sandbox):
     data["accounts"].append({"id": "wb1", "platform": "WorkBuddy", "account": "152****0795",
                              "accountId": "wb-uid", "present": True, "healthy": True})
     open(os.environ["PLATFORM_FILE"], "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
-    mm_pool.upsert({"id": "acc_1", "label": "18653762913"}, {"accessToken": "mmoat_1"})
+    mm_pool.upsert({"id": "acc_1", "label": "13800138001"}, {"accessToken": "mmoat_1"})
     mm_login.sync_accounts()
     platforms = [a.get("platform") for a in _platform()["accounts"]]
     assert "WorkBuddy" in platforms
@@ -126,18 +126,18 @@ def test_sync_keeps_previous_healthy_and_status(sandbox):
     """重新授权后 sync_accounts 重建全部 MiniMax 行时，不能把别家的异常状态冲成健康。"""
     data = _platform()
     data["accounts"].extend([
-        {"id": "mm-bad", "platform": "MiniMax", "account": "18653762913",
+        {"id": "mm-bad", "platform": "MiniMax", "account": "13800138001",
          "accountId": "acc_bad", "present": True, "enabled": True,
          "healthy": False, "status": "invalid", "lastProbeAt": "2026-12-29T00:00:00.000Z",
          "lastProbeError": "鉴权失败 HTTP 401"},
-        {"id": "mm-other", "platform": "MiniMax", "account": "15263730795",
+        {"id": "mm-other", "platform": "MiniMax", "account": "13800138002",
          "accountId": "acc_other", "present": True, "enabled": True,
          "healthy": False, "status": "invalid", "lastProbeAt": "2026-12-29T00:00:00.000Z",
          "lastProbeError": "鉴权失败 HTTP 401"},
     ])
     open(os.environ["PLATFORM_FILE"], "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
-    mm_pool.upsert({"id": "acc_bad", "label": "18653762913"}, {"accessToken": "mmoat_1"})
-    mm_pool.upsert({"id": "acc_other", "label": "15263730795"}, {"accessToken": "mmoat_2"})
+    mm_pool.upsert({"id": "acc_bad", "label": "13800138001"}, {"accessToken": "mmoat_1"})
+    mm_pool.upsert({"id": "acc_other", "label": "13800138002"}, {"accessToken": "mmoat_2"})
     mm_login.sync_accounts()
 
     by_id = {r["accountId"]: r for r in _mm_rows()}

@@ -24,6 +24,7 @@ from . import refresh_scheduler as _refresh_scheduler
 from . import rate_refresh as _rate_refresh
 from . import account_probe as _account_probe
 from . import keepalive as _keepalive
+from . import version as _version
 
 try:
     from .plugin_manager import PluginManager, PluginConfigStore
@@ -111,7 +112,7 @@ async def lifespan(application: FastAPI):
         pass
 
 
-app = FastAPI(title="Credit Atlas API", version="2.0.0", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="Credit Atlas API", version=_version.version(), docs_url=None, redoc_url=None, lifespan=lifespan)
 plugin_runtime.APP = app
 
 # ---------- 路由模块（APIRouter 分域） ----------
@@ -131,13 +132,14 @@ from .routers import upstreams as _r_upstreams  # noqa: E402
 from .routers import console as _r_console  # noqa: E402
 from .routers import security_extra as _r_security_extra  # noqa: E402
 from .routers import wb_tokens as _r_wb_tokens  # noqa: E402
+from .routers import system as _r_system  # noqa: E402
 
 # ⚠️ health.router 里有 /v1/{rest:path} 通配别名，必须最后挂载，否则会抢走 /v1/models、
 # /v1/chat/completions 等具体网关路由（先匹配者胜）。
 for _mod in (_r_auth, _r_users, _r_monitoring, _r_plugins, _r_providers,
              _r_platform_settings, _r_accounts, _r_account_login, _r_gateway,
              _r_virtual_keys, _r_rotation, _r_upstreams, _r_console, _r_security_extra, _r_wb_tokens,
-             _r_health):
+             _r_system, _r_health):
     app.include_router(_mod.router)
 
 

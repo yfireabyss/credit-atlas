@@ -1,4 +1,22 @@
-# credit-mcp 变更记录
+# Credit Atlas 变更记录
+
+## [2.1.0] - 2026-12-30
+
+### 版本化部署与更新
+- 新增 `VERSION`（唯一版本来源），`/health` 与 `/api/system/version` 回报版本号、提交、构建时间与源码指纹文件数。
+- 新增 `deploy/manifest.json` 源码指纹清单与 `scripts/gen_manifest.py`（生成 / `--verify` 校验），校验失败拒绝部署，杜绝「部分文件更新导致 ImportError」。
+- 新增 `scripts/install.sh` 一键部署（幂等，缺失时生成随机 `.env` 密钥，健康闸门核对版本）。
+- 新增 `scripts/update.sh` 手动更新：校验 SHA256 与源码指纹 → 备份当前代码 → 原子替换 → 重建启动 → 健康检查，失败自动回滚；**不触碰 `data/`、`credentials/`、`.env` 与 MySQL 卷**。
+- 新增 `.github/workflows/release.yml`：打 `v*` tag 自动跑守卫、校验指纹、打包发布资产、创建带更新说明的 GitHub Release。
+- 新增 `docs/UPDATE.md` 部署与更新手册。
+
+### 更新检测
+- 新增 `backend_py/app/update_check.py` 与 `/api/system/version`、`/api/system/update/check`、`/api/system/changelog`；控制台设置页展示当前版本、检测更新并展示更新说明。
+- 新增环境变量 `UPDATE_REPO`（默认 `yfireabyss/credit-atlas`）。
+
+### 开源准备
+- 仓库更名 `credit-atlas`，README 补充来源声明与上游许可核查。
+- 清理根目录历史一次性脚本与截图，`.gitignore` 补充更新备份目录。
 
 ## 2026-12-28 — 移除 MiniMax 平台支持
 

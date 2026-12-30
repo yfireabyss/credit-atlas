@@ -286,7 +286,7 @@ def test_duplicate_account_detection_and_merge(monkeypatch):
     from app import api
     data = {"accounts": [
         {"id": "a1", "platform": "WorkBuddy", "account": "152****0795", "accountId": "04d37153-c6ac-44a0",
-         "credentialPhone": "15263730795", "present": True, "enabled": True, "healthy": True, "status": "active",
+         "credentialPhone": "13800138002", "present": True, "enabled": True, "healthy": True, "status": "active",
          "createdAt": "2026-12-28T02:06:45.269Z"},
         {"id": "a2", "platform": "WorkBuddy", "account": "152****0795", "accountId": "04d37153-c6ac-44a0",
          "present": True, "enabled": True, "healthy": False, "status": "invalid",

@@ -5,7 +5,7 @@
 - 服务进程：`python -m uvicorn app.main:app --host 0.0.0.0 --port 3100`（容器内由 `backend_py/Dockerfile` 启动，镜像 `credit-pool-service-mcp:2.0-py`）。
 - 默认端口：`3100`（环境变量 `PORT`）。
 - 健康检查：`GET /health` 返回 `{ok:true, lastPoll, errors, platform}`；Dockerfile 内置 `HEALTHCHECK` 每 30 秒访问一次。
-- 生产 Compose 只绑定 `192.168.188.11:3100` 与 `192.168.1.5:3100`，不监听 `0.0.0.0`。
+- 生产 Compose 只绑定 `192.0.2.10:3100` 与 `192.0.2.11:3100`，不监听 `0.0.0.0`。
 
 ## 目录与数据
 
@@ -34,7 +34,7 @@ docker compose ps
 docker compose logs -f --tail=200
 docker compose restart
 docker compose up -d --build
-curl -s http://192.168.188.11:3100/health
+curl -s http://192.0.2.10:3100/health
 ```
 
 - 立即采集：控制台「用量分析」或「系统设置」的「立即采集」，或 `POST /api/poll/now`（写权限）。

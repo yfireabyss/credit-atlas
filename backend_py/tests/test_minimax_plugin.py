@@ -34,10 +34,10 @@ def sandbox(tmp_path, monkeypatch):
 
 
 def test_pool_upsert_merges_by_label_and_keeps_id(sandbox):
-    first = mm_pool.upsert({"id": "acc_1", "label": "18653762913"},
+    first = mm_pool.upsert({"id": "acc_1", "label": "13800138001"},
                            {"accessToken": "mmoat_a", "expiresAtMs": 1000})
     assert first["id"] == "acc_1"
-    second = mm_pool.upsert({"id": "acc_1", "label": "18653762913"},
+    second = mm_pool.upsert({"id": "acc_1", "label": "13800138001"},
                             {"accessToken": "mmoat_b", "refreshToken": "mmort_b"})
     assert second["id"] == "acc_1"
     assert len(mm_pool.accounts()) == 1
@@ -59,7 +59,7 @@ def test_pool_file_is_json_and_mode_600(sandbox):
 
 
 def test_save_credential_writes_pool_and_platform_record(sandbox):
-    res = mm_login.save_credential("18653762913", "acc_f6542151", "mmoat_secret",
+    res = mm_login.save_credential("13800138001", "acc_f6542151", "mmoat_secret",
                                    {"refreshToken": "mmort_secret", "expiresAtMs": 1798233402215})
     assert res.get("ok") is True
     # 凭据池里有明文 token（凭据文件本身就是密钥文件）
@@ -68,7 +68,7 @@ def test_save_credential_writes_pool_and_platform_record(sandbox):
     # platform.json 里有账号行，但没有明文 token
     platform = json.loads(open(os.environ["PLATFORM_FILE"], encoding="utf-8").read())
     row = next(a for a in platform["accounts"] if a["platform"] == "MiniMax")
-    assert row["account"] == "18653762913"
+    assert row["account"] == "13800138001"
     assert row["accountId"] == "acc_f6542151"
     assert row["present"] is True and row["healthy"] is True
     assert row["file"] == ".minimax-code-pool.json"
@@ -78,10 +78,10 @@ def test_save_credential_writes_pool_and_platform_record(sandbox):
 
 
 def test_persist_account_is_idempotent_and_keeps_account_id(sandbox):
-    mm_login.persist_account({"account": "18205478791", "accountId": "acc_d80d1731",
+    mm_login.persist_account({"account": "13800138003", "accountId": "acc_d80d1731",
                               "accessToken": "mmoat_1", "refreshToken": "mmort_1",
                               "expiresAtMs": 1798429054320})
-    again = mm_login.persist_account({"account": "18205478791", "accountId": "acc_d80d1731",
+    again = mm_login.persist_account({"account": "13800138003", "accountId": "acc_d80d1731",
                                       "accessToken": "mmoat_2", "refreshToken": "mmort_2",
                                       "expiresAtMs": 1798439054320})
     platform = json.loads(open(os.environ["PLATFORM_FILE"], encoding="utf-8").read())
@@ -95,16 +95,16 @@ def test_persist_account_is_idempotent_and_keeps_account_id(sandbox):
 def test_platform_id_matches_legacy_hash_scheme(sandbox):
     """与既有 Node 版写入的账号行 id 口径一致（sha256(platform:accountId/account/file)）。"""
     import hashlib
-    res = mm_login.persist_account({"account": "18653762913", "accountId": "acc_f6542151",
+    res = mm_login.persist_account({"account": "13800138001", "accountId": "acc_f6542151",
                                     "accessToken": "mmoat_1", "refreshToken": "mmort_1",
                                     "expiresAtMs": 1798233402215})
     expected = hashlib.sha256(
-        "MiniMax:acc_f6542151/18653762913/.minimax-code-pool.json".encode()).hexdigest()
+        "MiniMax:acc_f6542151/13800138001/.minimax-code-pool.json".encode()).hexdigest()
     assert res["id"] == expected
 
 
 def test_read_pool_accounts_is_masked(sandbox):
-    mm_pool.upsert({"id": "acc_1", "label": "18653762913"}, {"accessToken": "mmoat_abcdefghijklmnop"})
+    mm_pool.upsert({"id": "acc_1", "label": "13800138001"}, {"accessToken": "mmoat_abcdefghijklmnop"})
     rows = mm_login.read_pool_accounts()
     assert rows[0]["masked"].startswith("mmoat_")
     assert "abcdefghijklmnop" not in rows[0]["masked"]

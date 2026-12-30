@@ -252,7 +252,7 @@ def _ensure_expiry(acc: dict) -> int:
 def identity_keys(acc: dict) -> list[str]:
     """插件专有身份键（PLUGIN_SPEC 第 11 节）：DeepSeek web 端同一号是手机号。
 
-    账号行 accountId 形如 deepseek-web-18653762913、account 形如「DeepSeek web端 · 18653762913」，
+    账号行 accountId 形如 deepseek-web-13800138001、account 形如「DeepSeek web端 · 13800138001」，
     把其中的 11 位手机号提出来作为稳定身份键，重复账号检测/导入防重才能命中。
     """
     import re as _re

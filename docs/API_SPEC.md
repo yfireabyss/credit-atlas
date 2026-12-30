@@ -145,7 +145,7 @@
 连接示例：
 
 ```bash
-BASE=http://192.168.188.11:18080
+BASE=http://192.0.2.10:18080
 TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
   -d '{"user":"admin","pass":"<管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
 curl -s $BASE/api/plugins -H "Authorization: Bearer $TOKEN"

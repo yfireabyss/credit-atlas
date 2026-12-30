@@ -20,7 +20,7 @@ ROW_ID = "a" * 64
 def _store():
     return {
         "accounts": [
-            {"id": ROW_ID, "platform": "MiniMax", "account": "18653762913",
+            {"id": ROW_ID, "platform": "MiniMax", "account": "13800138001",
              "accountId": "acc_minimax_1", "present": True, "enabled": True,
              "healthy": True, "status": "active"},
             {"id": "other-row", "platform": "Trae", "account": "13800000000",
@@ -44,7 +44,7 @@ def test_probe_finds_rebuilt_row_by_identity_keys(monkeypatch):
 
     # 授权返回体里是插件重建前的旧 id，但带着真实 accountId / 手机号
     acc = {"id": "stale-id", "platform": "MiniMax",
-           "account": "18653762913", "accountId": "acc_minimax_1", "phone": "18653762913"}
+           "account": "13800138001", "accountId": "acc_minimax_1", "phone": "13800138001"}
     out = asyncio.run(al._probe_saved_account("MiniMax", acc))
 
     assert out.get("lastProbeAt"), "立即探测必须写回 lastProbeAt，否则前端显示「待检测」"

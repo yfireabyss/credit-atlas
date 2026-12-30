@@ -10,6 +10,7 @@ from ..api_deps import _json, _err
 from ..config import settings
 from ..db import db
 from .. import plugin_runtime
+from .. import version as _version
 
 router = APIRouter()
 
@@ -29,7 +30,12 @@ async def health():
                 "errors": len(errs),
                 "pluginErrors": sorted(errs.keys()),
                 "pluginSummary": summary,
-                "platform": {"version": "2.0-py", "plugins": len(plugin_runtime.PLUGIN_RESULT.get("manifests") or [])}}
+                # 版本唯一来源：VERSION 文件 / 构建注入。部署脚本据此核对线上版本与文件指纹。
+                "version": _version.version(),
+                "commit": _version.commit(),
+                "buildTime": _version.build_time(),
+                "manifestFiles": _version.file_count(),
+                "platform": {"version": _version.version(), "plugins": len(plugin_runtime.PLUGIN_RESULT.get("manifests") or [])}}
     except Exception:
         return {"ok": True}
 
@@ -38,7 +44,7 @@ async def health():
 async def root():
     if settings.frontend_origin:
         return RedirectResponse(settings.frontend_origin, status_code=302)
-    return _json({"ok": True, "service": "credit-atlas", "version": "2.0-py"})
+    return _json({"ok": True, "service": "credit-atlas", **_version.info()})
 
 
 @router.get("/v1/health")
@@ -82,4 +88,3 @@ async def v1_alias(rest: str, request: Request):
                     res = await res
                 return res
     return _err("not found", 404)
-

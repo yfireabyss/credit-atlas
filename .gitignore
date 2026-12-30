@@ -27,3 +27,8 @@ shot*.png
 __pycache__/
 *.pyc
 node_modules/
+
+# 更新备份与临时替换目录
+.update-backups/
+.update-new-*/
+*.new
