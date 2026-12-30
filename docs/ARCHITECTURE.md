@@ -169,6 +169,11 @@ backend_py/app/
 - 守卫 `scripts/check_console_api.py` 同时扫描 `api.py` 的 `@app.` 与 `routers/*.py` 的 `@router.`。
 - 业务实现继续留在各自领域模块（`gateway.py`/`accounts.py`/`checkins.py`/`store.py`…），router 文件只做参数校验与调用。
 
+### 三·补、include_router 挂载顺序（先匹配者胜）
+
+- 具体路径路由必须先挂；**通配路由（`/v1/{rest:path}` 兼容别名）必须最后 include**，否则会抢走 `/v1/models`、`/v1/chat/completions` 等具体网关路由（曾因 health 路由先 include 导致网关 404）。
+- 新增路由模块时，若含 catch-all / 前缀通配，必须放在 `api.py` 的 include 列表末尾。
+
 ### 四、扩展新功能时的自检
 
 1. 这个任务归类到哪个现有模块？已有就放进去，不再新建平行实现。
