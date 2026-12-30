@@ -75,3 +75,52 @@ async def probe_trae(acc: dict) -> dict:
     if not isinstance(j, dict) or not isinstance(j.get("config_info_list"), list):
         return {"ok": False, "status": "error", "error": "状态查询缺少模型目录，无法确认账号可用"}
     return {"ok": True, "status": "active", "error": ""}
+
+
+async def probe_trae_model(acc: dict, model_id: str) -> dict:
+    """模型级只读探测（不消耗积分）：看该账号的模型目录里是否还有这个模型。
+
+    Trae 的 403 access_rejected 已按端点级拒绝处理（不再冻结账号），
+    模型级不可用记录多是「模型不在该账号目录里」。用 get_detail_param 只读查询确认：
+    - 目录里有该 config_name → 已恢复
+    - 目录里没有 → 仍不可用（模型级 auth：套餐/权限不含该模型）
+    """
+    path = os.path.join(core("config").settings.cred_dir, ".trae-auth.cn.json")
+    try:
+        pool = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "reason": "auth", "error": "缺少 Trae 凭据文件"}
+    cred = next((c for c in (pool.get("credentials") or [])
+                 if str(c.get("userId")) == str(acc.get("accountId"))), None)
+    token = str((cred or {}).get("accessToken") or "")
+    if not token:
+        return {"ok": False, "reason": "auth", "error": "缺少 Trae accessToken"}
+    host = str((cred or {}).get("host") or "").replace("https://", "").replace("http://", "")
+    base = TRAE_SG_CHAT_BASE if host.endswith("trae.ai") else TRAE_CN_CHAT_BASE
+    payload = {"function": "solo_agent", "config_names": None, "need_prompt": False,
+               "current_config_info": None, "poly_prompt": True, "mode_type": None, "agent_type": None}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(base + "/api/ide/v1/get_detail_param",
+                                  headers=_probe_headers(cred), json=payload)
+    except Exception as exc:
+        return {"ok": False, "reason": "transient", "error": f"探测失败：{str(exc)[:120]}"}
+    if r.status_code in (401, 403):
+        return {"ok": False, "reason": "auth", "error": f"鉴权失败 HTTP {r.status_code}"}
+    if r.status_code >= 400:
+        return {"ok": False, "reason": "transient", "error": f"状态查询失败 HTTP {r.status_code}"}
+    try:
+        j = r.json()
+    except Exception:
+        return {"ok": False, "reason": "transient", "error": "状态查询返回非 JSON"}
+    if isinstance(j, dict) and j.get("code") not in (None, 0):
+        return {"ok": False, "reason": "transient",
+                "error": f"状态查询失败 code={j.get('code')} {str(j.get('message') or '')[:60]}"}
+    names = set()
+    for row in (j.get("config_info_list") or []):
+        if isinstance(row, dict) and row.get("config_name"):
+            names.add(str(row["config_name"]).lower())
+    want = str(model_id or "").strip().lower()
+    if want in names:
+        return {"ok": True, "reason": "", "error": ""}
+    return {"ok": False, "reason": "auth", "error": f"该账号模型目录不含 {model_id}"}

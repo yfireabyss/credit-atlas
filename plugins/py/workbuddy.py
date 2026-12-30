@@ -338,6 +338,7 @@ def on_load(ctx):
         "identity_keys": lambda acc: [str((acc.get("device") or {}).get("sourceMachineId") or ""), str((acc.get("device") or {}).get("machineId") or "")],
         "checkin": checkin_mod.checkin_workbuddy,
         "probe": probe_mod.probe_workbuddy,
+        "probe_model": probe_mod.probe_workbuddy_model,
         "refresh": refresh_mod.refresh_workbuddy,
         "fetch_rates": rates_mod.fetch_workbuddy_rates,
         "collect_usage": collect_mod.collect_usage,
