@@ -32,12 +32,13 @@ SCOPES = ["agent.default"]
 AUDIENCE = "agent-backend"
 
 # 官方 /oauth2/token 响应只回 expires_in=43200（access_token 12h），不回 refresh_token 到期字段；
-# 按线上口径 refresh_token 有效期为 1 天（一次性轮换，每次 refresh 会发新的 1 天令牌）。
-# 落库为 refreshExpiresAtMs = 签发/刷新时刻 + TTL，供核心在到期前提前刷新，避免链断。
+# refresh_token 一次性轮换（每次 refresh 会发新的令牌），有效期按 **12 小时口径**（与 access 一致）：
+# 保守估计使续期落在它失效之前，而不是等它真过期才动。落库为
+# refreshExpiresAtMs = 签发/刷新时刻 + 12h，供核心在「到期前 12h 口径」内提前刷新，避免链断。
 try:
-    _REFRESH_TTL_H = max(1, min(72, int(os.getenv("MINIMAX_REFRESH_TTL_HOURS", "24"))))
+    _REFRESH_TTL_H = max(1, min(72, int(os.getenv("MINIMAX_REFRESH_TTL_HOURS", "12"))))
 except Exception:
-    _REFRESH_TTL_H = 24
+    _REFRESH_TTL_H = 12
 REFRESH_TOKEN_TTL_MS = _REFRESH_TTL_H * 3600 * 1000
 
 

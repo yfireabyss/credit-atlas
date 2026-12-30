@@ -1,5 +1,12 @@
 # 变更记录
 
+## [0.2.6.5ed8b44] - 2026-12-30 · 未发布
+
+### MiniMax 续期口径按 12 小时处理
+- `_refresh_window_ms`：短寿命令牌（总有效期 ≤ 12h）的续期窗口不再压到「到期前 1 小时」，改为按令牌寿命的 25%（下限 30 分钟）。MiniMax accessToken 12h 寿命 → 窗口 3h，剩余 3h 时即续期，不再卡最后一小时。
+- MiniMax refreshToken 有效期口径由 24h 改为 12h（`MINIMAX_REFRESH_TTL_HOURS` 默认 12，与 access 一致）；refreshToken 自身到期窗口同样按寿命 25% 计算，避免一次性轮换令牌过期作废导致只能重新授权。
+- 相应更新 `test_core.py`、`test_refresh_ttl_and_delete_password.py` 的窗口期望值。
+
 ## [0.2.6.55ffdcc] - 2026-12-30 · 未发布
 
 ### 修正 WB 可用性判定与鉴权失效提示
