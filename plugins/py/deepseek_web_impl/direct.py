@@ -17,7 +17,17 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from .config import settings
+from ._core import core
+
+_settings = None
+
+
+def _cfg():
+    """延迟取核心 config.settings（插件规范允许的 core("config") 接口）。"""
+    global _settings
+    if _settings is None:
+        _settings = core("config").settings
+    return _settings
 
 API = "https://chat.deepseek.com"
 WASM_NAME = "sha3_wasm_bg.7b9ca65ddd.wasm"
@@ -58,7 +68,7 @@ TOKEN_TTL_MS = 3 * 86400 * 1000
 
 
 def cred_file(cred_dir: str | None = None) -> str:
-    return os.path.join(cred_dir or settings.cred_dir, "deepseek-web.json")
+    return os.path.join(cred_dir or _cfg().cred_dir, "deepseek-web.json")
 
 
 def read_credentials(cred_dir: str | None = None) -> list[dict]:
@@ -147,11 +157,13 @@ _wasm_exports: dict | None = None
 
 
 def _asset_path(name: str = WASM_NAME) -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    pdir = getattr(_cfg(), "plugin_dir", "/app/plugins/py")
     candidates = [
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                     "plugins", "py", "deepseek_web_assets", name),
-        os.path.join(getattr(settings, "plugin_dir", "/app/plugins/py"), "deepseek_web_assets", name),
-        os.path.join(getattr(settings, "plugin_dir", "/app/plugins/py"), "..", "deepseek_web_assets", name),
+        os.path.join(here, name),
+        os.path.join(os.path.dirname(here), "deepseek_web_assets", name),
+        os.path.join(pdir, "deepseek_web_assets", name),
+        os.path.join(pdir, "..", "deepseek_web_assets", name),
     ]
     for p in candidates:
         if os.path.isfile(p):
