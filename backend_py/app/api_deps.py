@@ -106,3 +106,35 @@ def _require_admin(request: Request) -> tuple[dict | None, JSONResponse | None]:
     return ident, None
 
 
+
+
+def _public_key(key: dict) -> dict:
+    return {k: v for k, v in key.items() if k not in ("hash", "secret")}
+
+
+def _issue_login(request: Request, user: str, password: str, totp: str | None = None,
+                 remember: Any = False) -> JSONResponse:
+    fn = _service("login_user")
+    if fn is None:
+        return _not_implemented("login_user")
+    try:
+        result = fn(user, password, ip=_client_ip(request),
+                    user_agent=str(request.headers.get("user-agent") or "")[:300], totp=totp)
+    except PermissionError as exc:
+        return _err(str(exc), 401)
+    except Exception as exc:
+        return _err(str(exc), 400)
+    cookie_fn = _service("refresh_cookie_header")
+    clear_fn = _service("clear_refresh_cookie_header")
+    headers: dict[str, str] = {}
+    if cookie_fn:
+        ttl = 30 * 86400 if remember else 7 * 86400
+        headers["Set-Cookie"] = cookie_fn(result.get("refresh_token") or "", settings, max_age=ttl)
+    out = {k: v for k, v in result.items() if k not in ("refresh_token", "session")}
+    sess = dict(result.get("session") or {})
+    sess.pop("refresh_token", None)
+    sess.pop("cookie", None)
+    out["session"] = sess
+    return _json(out, 200, headers)
+
+

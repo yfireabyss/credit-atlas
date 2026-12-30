@@ -85,34 +85,8 @@ from .api_deps import (  # noqa: E402
     _json, _err, _not_implemented, _client_ip, _body,
     _allowed_origins, _cors_origin,
     _service, _auth_svc, _identify, _role_of, _is_admin,
-    _require_auth, _require_admin,
+    _require_auth, _require_admin, _issue_login, _public_key,
 )
-
-
-def _issue_login(request: Request, user: str, password: str, totp: str | None = None,
-                 remember: Any = False) -> JSONResponse:
-    fn = _service("login_user")
-    if fn is None:
-        return _not_implemented("login_user")
-    try:
-        result = fn(user, password, ip=_client_ip(request),
-                    user_agent=str(request.headers.get("user-agent") or "")[:300], totp=totp)
-    except PermissionError as exc:
-        return _err(str(exc), 401)
-    except Exception as exc:
-        return _err(str(exc), 400)
-    cookie_fn = _service("refresh_cookie_header")
-    clear_fn = _service("clear_refresh_cookie_header")
-    headers: dict[str, str] = {}
-    if cookie_fn:
-        ttl = 30 * 86400 if remember else 7 * 86400
-        headers["Set-Cookie"] = cookie_fn(result.get("refresh_token") or "", settings, max_age=ttl)
-    out = {k: v for k, v in result.items() if k not in ("refresh_token", "session")}
-    sess = dict(result.get("session") or {})
-    sess.pop("refresh_token", None)
-    sess.pop("cookie", None)
-    out["session"] = sess
-    return _json(out, 200, headers)
 
 
 def _set_cors(response: Response, request: Request) -> Response:
@@ -159,10 +133,6 @@ def _find_ui_module(plugin_id: str) -> str | None:
             except Exception:
                 continue
     return None
-
-
-def _public_key(key: dict) -> dict:
-    return {k: v for k, v in key.items() if k not in ("hash", "secret")}
 
 
 def _platform_models() -> list[dict]:
@@ -322,9 +292,19 @@ app = FastAPI(title="Credit Atlas API", version="2.0.0", docs_url=None, redoc_ur
 # ---------- 路由模块（APIRouter 分域，见 docs/ARCHITECTURE.md） ----------
 from .routers import monitoring as _routers_monitoring  # noqa: E402
 from .routers import security_extra as _routers_security_extra  # noqa: E402
+from .routers import auth as _routers_auth  # noqa: E402
 
 app.include_router(_routers_monitoring.router)
 app.include_router(_routers_security_extra.router)
+app.include_router(_routers_auth.router)
+
+# 旧函数名重导出（测试与控制台兼容）
+api_login = _routers_auth.api_login
+api_auth_refresh = _routers_auth.api_auth_refresh
+api_auth_logout = _routers_auth.api_auth_logout
+api_auth_settings_get = _routers_auth.api_auth_settings_get
+api_auth_settings_patch = _routers_auth.api_auth_settings_patch
+api_me = _routers_auth.api_me
 
 # 旧函数名重导出（测试与控制台兼容）
 api_dashboard = _routers_monitoring.api_dashboard
@@ -387,109 +367,6 @@ async def root():
     if settings.frontend_origin:
         return RedirectResponse(settings.frontend_origin, status_code=302)
     return _json({"ok": True, "service": "credit-atlas", "version": "2.0-py"})
-
-
-# ---------- 认证 ----------
-@app.post("/api/login")
-@app.post("/v1/api/login")
-async def api_login(request: Request):
-    body = await _body(request)
-    user = str(body.get("user") or body.get("u") or body.get("username") or "").strip()
-    password = str(body.get("pass") or body.get("p") or body.get("password") or "")
-    if not user or not password:
-        return _err("用户名或密码错误", 401)
-    return _issue_login(request, user, password, totp=body.get("totp"), remember=body.get("remember"))
-
-
-@app.post("/api/auth/refresh")
-@app.post("/v1/api/auth/refresh")
-async def api_auth_refresh(request: Request):
-    fn = _service("refresh_session")
-    if fn is None:
-        return _not_implemented("refresh_session")
-    raw = request.cookies.get("ct_refresh") or _service("extract_cookie_token")(request.headers.get("cookie"))
-    try:
-        result = fn(raw)
-    except PermissionError as exc:
-        return _err(str(exc), 401)
-    except Exception as exc:
-        return _err(str(exc), 400)
-    cookie_fn = _service("refresh_cookie_header")
-    headers = {"Set-Cookie": cookie_fn(result.get("refresh_token") or "", settings)} if cookie_fn else {}
-    out = {k: v for k, v in result.items() if k not in ("refresh_token", "access_token")}
-    out["token"] = result.get("token") or result.get("access_token")
-    out["access_token"] = out["token"]
-    out["session"] = {k: v for k, v in (result.get("session") or {}).items()
-                      if k not in ("refresh_token", "cookie")}
-    return _json(out, 200, headers)
-
-
-@app.post("/api/auth/logout")
-@app.post("/v1/api/auth/logout")
-async def api_auth_logout(request: Request):
-    ident = _identify(request)
-    fn = _service("logout")
-    if fn is None:
-        return _not_implemented("logout")
-    result = fn(ident.get("sid") if ident else None)
-    clear_fn = _service("clear_refresh_cookie_header")
-    headers = {"Set-Cookie": clear_fn()} if clear_fn else {}
-    return _json(result, 200, headers)
-
-
-@app.get("/api/auth/settings")
-@app.get("/v1/api/auth/settings")
-async def api_auth_settings_get():
-    return get_auth_settings()
-
-
-@app.patch("/api/auth/settings")
-@app.patch("/v1/api/auth/settings")
-async def api_auth_settings_patch(request: Request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body = await _body(request)
-    current = get_auth_settings()
-    current.update({k: v for k, v in body.items() if k in ("registrationEnabled", "welcomeCredits", "allowRegistration")})
-    save_auth_settings(current)
-    return {"ok": True, "authSettings": current}
-
-
-@app.get("/api/me")
-@app.get("/v1/api/me")
-async def api_me(request: Request):
-    ident, err = _require_auth(request)
-    if err:
-        return err
-    owner = ident.get("username") or _role_of(ident)
-    admin = _is_admin(ident)
-    try:
-        where = "" if admin else " WHERE owner = %s"
-        args = () if admin else (owner,)
-        usage = db.one("SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, "
-                       "COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit "
-                       "FROM requests" + where, args) or {}
-    except Exception:
-        usage = {}
-    try:
-        recent = db.query("SELECT id, provider, model, status, latency_ms AS latencyMs, "
-                          "input_tokens AS inputTokens, output_tokens AS outputTokens, created_at AS createdAt "
-                          "FROM requests" + where + " ORDER BY id DESC LIMIT 20", args)
-    except Exception:
-        recent = []
-    keys = [_public_key(k) for k in get_platform().get("virtualKeys", [])
-            if admin or k.get("owner") == owner]
-    me = dict(ident.get("user") or {"name": owner, "role": _role_of(ident)})
-    me.setdefault("name", owner)
-    if admin:
-        users = get_users()
-        vals = list(users.values()) if isinstance(users, dict) else users
-        me["credits"] = sum(float(u.get("credits") or 0) for u in vals if isinstance(u, dict))
-        me["totalCredits"] = sum(float(u.get("totalCredits") or 0) for u in vals if isinstance(u, dict))
-        me["usedCredits"] = sum(float(u.get("usedCredits") or 0) for u in vals if isinstance(u, dict))
-    return {"user": me, "usage": usage, "keys": keys, "recent": recent,
-            "authSettings": get_auth_settings()}
 
 
 # ---------- 用户与插件 ----------

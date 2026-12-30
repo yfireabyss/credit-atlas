@@ -140,6 +140,7 @@ backend_py/app/
 ├── api_deps.py            # 公共依赖：_json/_err/_body/_require_admin/_identify ...
 ├── routers/
 │   ├── __init__.py
+│   ├── auth.py            # /api/login、/api/auth/*、/api/me
 │   ├── monitoring.py      # /api/dashboard、/api/query、/api/balances、/api/credits/detail、/api/expiring、/api/monitor/stream
 │   ├── security_extra.py  # TOTP、OAuth PKCE、Passkey 挑战
 │   └── <新域>.py          # 新增：一个业务域一个文件
@@ -156,3 +157,22 @@ backend_py/app/
 2. 这段数据属于上表哪一类？归到该位置，不新开散落文件。
 3. 如果确需新模块，在 `ARCHITECTURE.md` 的本节登记职责与边界，并在 `CONSISTENCY_AUDIT.md` 记一笔。
 4. 任何「遍历 `accounts` 找账号」「打开 `platform.json`」的重复写法，一律改为调用 `accounts.py` / `platform_state.py`。
+
+
+### 五、模块间调用接口（内部 API 约定）
+
+**依赖方向单向：`routers/*` → `api_deps` + 领域模块（`accounts`/`device`/`platform_state`/`gateway`/`store`/`checkins`/`keepalive`…）。任何领域模块不得反向 `import api`（除 `main.py` 只取 `app`）。**
+
+| 调用方 | 可调用的内部接口 | 不可做 |
+|---|---|---|
+| `routers/<域>.py` | `api_deps`（`_body`/`_err`/`_json`/`_require_admin`/`_require_auth`/`_identify`/`_issue_login`/`_public_key`/`_service`…）；领域模块（`platform_state.get_platform/save_platform/update_platform/get_settings`、`accounts.*`、`device.*`、`store.*`、`gateway.*`、`checkins.*`） | 不得自己写 `_require_admin`、不得直接 `open(platform.json)`、不得 import `api` |
+| 领域模块（`gateway`/`checkins`/`keepalive`/`accounts`/`device`/`rate_refresh`/`model_sync`/`collectors`） | `platform_state.*`、`provider_hub.*`、`error_log.error`、`accounts.*`（账号查找）、`db` | 不得 import `api` 或 `routers`；不得自己内联账号查找/平台筛选 |
+| 插件（`plugins/py/*`） | `provider_hub` 钩子契约 + 通过 `_core.core("模块名")` 取核心模块（`platform_state`/`accounts`/`gateway`/`account_login`/`config`/`error_log`…） | 不得 import `api` 路由模块；不得直接改 `platform.json` 的 `healthy/status`（探测由核心 `apply_probe`） |
+| `api.py` | `api_deps`、领域模块、`routers.*.router`（`include_router`）+ 重导出旧函数名 | 只保留应用装配、middleware、lifespan、尚未迁出的路由；新路由不进 `api.py` |
+
+约定：
+
+- 路由函数名保持全局唯一（重导出到 `api.py` 以便测试 `from app import api; api.xxx` 仍可用）。
+- 新增「公共依赖」一律加到 `api_deps.py`，不要在 router 文件里复制一份。
+- 新增领域服务 → 在 `api.py` 外的独立模块实现，router 只调用；如需新 router，同步更新本节与 `CONSISTENCY_AUDIT.md`。
+- 内部接口稳定性：`accounts.py`（账号身份/查找/去重/授权定位/按平台筛账号）、`platform_state.py`（存储读改写/设置）、`api_deps.py`（响应/鉴权）视为内部公开 API，改名需全局 grep 并同步本表。
