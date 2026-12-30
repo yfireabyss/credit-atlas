@@ -1,0 +1,91 @@
+# 部署与更新
+
+本服务采用「版本化发布 + 源码指纹校验 + 健康闸门」的部署方式，杜绝「只传了部分文件导致
+线上 ImportError / 重启循环」这类事故。
+
+## 版本号
+
+- 唯一来源：仓库根 `VERSION`（当前 `0.2.1`）。
+- 构建时注入 `APP_VERSION` / `APP_COMMIT` / `APP_BUILD_TIME`（见 `backend_py/Dockerfile` 与 `docker-compose.yml`）。
+- `GET /health` 返回 `version` / `commit` / `buildTime` / `manifestFiles`；`GET /api/system/version` 返回同一组信息。
+- 改代码后必须运行 `python3 scripts/gen_manifest.py` 重新生成 `deploy/manifest.json`，否则指纹校验会失败（这是刻意设计：防止「源码改了但清单是旧的」）。
+
+## 源码指纹
+
+`deploy/manifest.json` 记录 126 个源码文件的 sha256（`backend_py/app`、`plugins`、`frontend`、`scripts`、`VERSION`）。
+
+```bash
+python3 scripts/gen_manifest.py            # 生成
+python3 scripts/gen_manifest.py --verify   # 校验（0=通过）
+```
+
+校验失败会列出 `missing` / `mismatch` / `extra`，部署脚本据此拒绝继续。
+
+## 一键部署（首次）
+
+```bash
+git clone <repo> credit-atlas && cd credit-atlas
+./scripts/install.sh
+```
+
+做的事：校验指纹 → 生成缺失的 `.env`（随机 `ADMIN_PASS` / `JWT_SECRET` / MySQL 密码）→ 建 `data/` 目录 →
+`docker compose up -d --build` → 轮询 `/health` 核对版本号。
+
+幂等：已有 `.env` 与 `data/` 不会被覆盖，可重复执行。
+
+## 手动更新
+
+```bash
+./scripts/update.sh --check          # 只检查是否有新版本
+./scripts/update.sh                  # 更新到 GitHub 最新 Release
+./scripts/update.sh --version 0.2.2  # 更新到指定版本
+./scripts/update.sh --source ./dist  # 用本地发布包（离线）
+```
+
+流程：查最新 Release → 下载发布资产并校验 `SHA256SUMS` → 校验包内源码指纹 → 备份当前代码到
+`.update-backups/<时间戳>-<旧版本>/` → 原子替换源码 → 重建镜像启动 → 轮询 `/health` 核对版本号。
+
+**失败自动回滚**：构建失败或 120 秒内新版本未就绪，自动恢复备份并重建旧版本。
+
+**不会碰的数据**（更新路径不包含）：`data/`、`data/credentials/`、`.env`、MySQL 数据卷、`mysql-data/`。
+更新只改 `backend_py/`、`frontend/`、`plugins/`、`scripts/`、`deploy/` 与 `VERSION` 等源码文件。
+
+## 在控制台检测更新
+
+登录控制台 →「系统设置 → 版本与更新」：显示当前版本、提交与指纹文件数，点「检测更新」调用
+`GET /api/system/update/check`，有新版时展示 Release 说明。检测只读，不执行安装。
+
+后端接口（管理员）：
+
+- `GET /api/system/version` — 当前版本
+- `GET /api/system/update/check?force=1` — 对比发布仓库最新 Release
+- `GET /api/system/changelog` — `CHANGELOG.md` 摘要
+
+发布仓库默认 `yfireabyss/credit-atlas`，可用环境变量 `UPDATE_REPO=owner/name` 覆盖；
+GitHub 匿名接口有速率限制，可设 `UPDATE_GITHUB_TOKEN` 提高额度（只读）。
+
+## 发布新版本（维护者）
+
+1. 更新 `VERSION`（如 `0.2.2`）与 `CHANGELOG.md` 顶部条目；
+2. `python3 scripts/gen_manifest.py`；
+3. `bash scripts/guard.sh`；
+4. 提交推送后打 tag：
+
+```bash
+git tag v0.2.2 && git push origin v0.2.2
+```
+
+`.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →
+打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
+
+## 部署事故的根因与防治
+
+事故：部署目录只更新了部分文件（`platform_settings.py` 新版导入了 `platform_catalog`，但
+`model_catalog.py` 等仍是旧版）→ 容器启动 `ImportError` → 重启循环。
+
+| 根因 | 防治 |
+|---|---|
+| 无版本标识，无法判断线上是哪个版本 | `VERSION` + `/health` 回报版本与提交 |
+| 无文件完整性概念，部分更新无人发现 | `deploy/manifest.json` sha256 指纹，校验失败拒绝部署 |
+| 无健康闸门，坏部署静默留下 | `install.sh` / `update.sh` 轮询 `/health` 核对版本，失败回滚 |
+| 手工 scp 单文件绕过发布流程 | 统一走 `scripts/update.sh` 或 Release 资产 |
