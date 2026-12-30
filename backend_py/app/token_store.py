@@ -88,28 +88,8 @@ def key_fingerprint() -> str:
 
 
 def ensure_schema() -> bool:
-    """建表（幂等）。DB 不可用时返回 False，调用方回退 vault 文件。"""
-    try:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS platform_tokens (
-                platform VARCHAR(32) NOT NULL,
-                account_id VARCHAR(191) NOT NULL,
-                access_token_enc TEXT NOT NULL,
-                refresh_token_enc TEXT NOT NULL,
-                expires_at_ms BIGINT NOT NULL DEFAULT 0,
-                refresh_expires_at_ms BIGINT NOT NULL DEFAULT 0,
-                refreshed_at_ms BIGINT NOT NULL DEFAULT 0,
-                domain VARCHAR(191) NOT NULL DEFAULT '',
-                nickname VARCHAR(191) NOT NULL DEFAULT '',
-                refresh_revoked TINYINT NOT NULL DEFAULT 0,
-                refresh_revoked_at VARCHAR(64) NOT NULL DEFAULT '',
-                updated_at_ms BIGINT NOT NULL DEFAULT 0,
-                PRIMARY KEY (platform, account_id)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
-        )
-        return True
-    except Exception:
-        return False
+    """建表（幂等）：DDL 写入由 _token_crypto 二进制模块执行。"""
+    return _crypto.ensure_schema_write()
 
 
 def available() -> bool:
@@ -127,68 +107,12 @@ def put_tokens(
     domain: str = "",
     nickname: str = "",
 ) -> bool:
-    """写入/更新令牌（密文）。返回 False 表示 DB/密钥不可用，调用方可回退文件。"""
-    plat = str(platform or "").strip()
-    uid = str(account_id or "").strip()
-    if not plat or not uid or not ensure_schema():
-        return False
-    if _aesgcm() is None:
-        return False
-    now_ms = int(time.time() * 1000)
-    try:
-        rows = db.query(
-            "SELECT account_id FROM platform_tokens WHERE platform=%s AND account_id=%s",
-            (plat, uid),
-        )
-        if rows:
-            # 只覆盖非空令牌字段：手动导入 accessToken 时不能把已有 refreshToken 清掉
-            sets = ["updated_at_ms=%s"]
-            args: list[Any] = [now_ms]
-            sets.append("access_token_enc=%s")
-            args.append(_enc(plat, uid, access_token) or "")
-            if refresh_token:
-                sets.append("refresh_token_enc=%s")
-                args.append(_enc(plat, uid, refresh_token) or "")
-                sets.append("refresh_revoked=0")
-                sets.append("refresh_revoked_at=%s")
-                args.append("")
-            for col, val in (
-                ("expires_at_ms", int(expires_at_ms or 0)),
-                ("refresh_expires_at_ms", int(refresh_expires_at_ms or 0)),
-                ("refreshed_at_ms", int(refreshed_at_ms or 0)),
-                ("domain", str(domain or "")),
-                ("nickname", str(nickname or "")),
-            ):
-                if val:
-                    sets.append(f"{col}=%s")
-                    args.append(val)
-            args.extend((plat, uid))
-            db.execute(
-                f"UPDATE platform_tokens SET {', '.join(sets)} WHERE platform=%s AND account_id=%s",
-                tuple(args),
-            )
-        else:
-            db.execute(
-                "INSERT INTO platform_tokens (platform, account_id, access_token_enc, refresh_token_enc, "
-                "expires_at_ms, refresh_expires_at_ms, refreshed_at_ms, domain, nickname, "
-                "refresh_revoked, refresh_revoked_at, updated_at_ms) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'',%s)",
-                (
-                    plat,
-                    uid,
-                    _enc(plat, uid, access_token) or "",
-                    _enc(plat, uid, refresh_token) or "",
-                    int(expires_at_ms or 0),
-                    int(refresh_expires_at_ms or 0),
-                    int(refreshed_at_ms or 0),
-                    str(domain or ""),
-                    str(nickname or ""),
-                    now_ms,
-                ),
-            )
-        return True
-    except Exception:
-        return False
+    """写入/更新令牌（密文）：写 SQL 由 _token_crypto 二进制模块执行。"""
+    return _crypto.write_tokens(platform, account_id, access_token, refresh_token,
+                                expires_at_ms=expires_at_ms,
+                                refresh_expires_at_ms=refresh_expires_at_ms,
+                                refreshed_at_ms=refreshed_at_ms,
+                                domain=domain, nickname=nickname)
 
 
 def put_refresh(
@@ -199,50 +123,11 @@ def put_refresh(
     refresh_expires_at_ms: int = 0,
     refreshed_at_ms: int = 0,
 ) -> bool:
-    """只写 refreshToken（Trae / MiniMax 这类 accessToken 留文件、只加密 refreshToken 的平台用）。"""
-    plat = str(platform or "").strip()
-    uid = str(account_id or "").strip()
-    if not plat or not uid or not refresh_token or not ensure_schema():
-        return False
-    if _aesgcm() is None:
-        return False
-    now_ms = int(time.time() * 1000)
-    try:
-        blob = _enc(plat, uid, refresh_token)
-        rows = db.query(
-            "SELECT account_id FROM platform_tokens WHERE platform=%s AND account_id=%s",
-            (plat, uid),
-        )
-        if rows:
-            sets = ["refresh_token_enc=%s", "refresh_revoked=0", "refresh_revoked_at=%s",
-                    "updated_at_ms=%s"]
-            args: list[Any] = [blob, "", now_ms]
-            if expires_at_ms:
-                sets.append("expires_at_ms=%s")
-                args.append(int(expires_at_ms))
-            if refresh_expires_at_ms:
-                sets.append("refresh_expires_at_ms=%s")
-                args.append(int(refresh_expires_at_ms))
-            if refreshed_at_ms:
-                sets.append("refreshed_at_ms=%s")
-                args.append(int(refreshed_at_ms))
-            args.extend((plat, uid))
-            db.execute(
-                f"UPDATE platform_tokens SET {', '.join(sets)} WHERE platform=%s AND account_id=%s",
-                tuple(args),
-            )
-        else:
-            db.execute(
-                "INSERT INTO platform_tokens (platform, account_id, access_token_enc, refresh_token_enc, "
-                "expires_at_ms, refresh_expires_at_ms, refreshed_at_ms, domain, nickname, "
-                "refresh_revoked, refresh_revoked_at, updated_at_ms) "
-                "VALUES (%s,%s,'',%s,%s,%s,%s,'','',0,'',%s)",
-                (plat, uid, blob, int(expires_at_ms or 0), int(refresh_expires_at_ms or 0),
-                 int(refreshed_at_ms or 0), now_ms),
-            )
-        return True
-    except Exception:
-        return False
+    """只写 refreshToken（密文）：写 SQL 由 _token_crypto 二进制模块执行。"""
+    return _crypto.write_refresh(platform, account_id, refresh_token,
+                                 expires_at_ms=expires_at_ms,
+                                 refresh_expires_at_ms=refresh_expires_at_ms,
+                                 refreshed_at_ms=refreshed_at_ms)
 
 
 def update_expiry(
@@ -252,44 +137,15 @@ def update_expiry(
     refresh_expires_at_ms: int = 0,
     refreshed_at_ms: int = 0,
 ) -> bool:
-    """只更新到期时间（不碰令牌）。"""
-    plat = str(platform or "").strip()
-    uid = str(account_id or "").strip()
-    if not plat or not uid or not ensure_schema():
-        return False
-    try:
-        db.execute(
-            "UPDATE platform_tokens SET expires_at_ms=%s, refresh_expires_at_ms=%s, refreshed_at_ms=%s, "
-            "updated_at_ms=%s WHERE platform=%s AND account_id=%s",
-            (
-                int(expires_at_ms or 0),
-                int(refresh_expires_at_ms or 0),
-                int(refreshed_at_ms or 0),
-                int(time.time() * 1000),
-                plat,
-                uid,
-            ),
-        )
-        return True
-    except Exception:
-        return False
+    """只更新到期时间（不碰令牌）：写 SQL 由 _token_crypto 二进制模块执行。"""
+    return _crypto.write_expiry(platform, account_id, expires_at_ms=expires_at_ms,
+                                refresh_expires_at_ms=refresh_expires_at_ms,
+                                refreshed_at_ms=refreshed_at_ms)
 
 
 def mark_revoked(platform: str, account_id: str, revoked_at: str = "") -> bool:
-    plat = str(platform or "").strip()
-    uid = str(account_id or "").strip()
-    if not plat or not uid or not ensure_schema():
-        return False
-    try:
-        db.execute(
-            "UPDATE platform_tokens SET refresh_revoked=1, refresh_revoked_at=%s, updated_at_ms=%s "
-            "WHERE platform=%s AND account_id=%s",
-            (str(revoked_at or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())),
-             int(time.time() * 1000), plat, uid),
-        )
-        return True
-    except Exception:
-        return False
+    """标记吊销：写 SQL 由 _token_crypto 二进制模块执行。"""
+    return _crypto.write_revoked(platform, account_id, revoked_at=revoked_at)
 
 
 def _legacy_wb_row(uid: str) -> dict | None:
@@ -376,17 +232,8 @@ def meta(platform: str, account_id: str) -> dict | None:
 
 
 def delete(platform: str, account_id: str) -> bool:
-    plat = str(platform or "").strip()
-    uid = str(account_id or "").strip()
-    if not plat or not uid or not ensure_schema():
-        return False
-    try:
-        db.execute(
-            "DELETE FROM platform_tokens WHERE platform=%s AND account_id=%s", (plat, uid)
-        )
-        return True
-    except Exception:
-        return False
+    """删除一行：写 SQL 由 _token_crypto 二进制模块执行。"""
+    return _crypto.delete_token_row(platform, account_id)
 
 
 def cleanup_expired(platform: str | None = None) -> dict:
@@ -432,7 +279,7 @@ def cleanup_expired(platform: str | None = None) -> dict:
             stale.append((plat, uid, "refresh_expired>90d"))
     for plat, uid, why in stale:
         try:
-            db.execute("DELETE FROM platform_tokens WHERE platform=%s AND account_id=%s", (plat, uid))
+            _crypto.delete_token_row(plat, uid)
             out["deleted"] += 1
             out["rows"].append({"platform": plat, "account_id": uid, "why": why})
         except Exception:
