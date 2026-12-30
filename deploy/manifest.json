@@ -56,12 +56,13 @@
   "backend_py/app/token_store.py": "8a99fc48b00f7d6a8dd5d819efb62ba655cd30e3d9e6fe5f42d7d1003e005905",
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
-  "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
+  "frontend/Dockerfile": "9eb05891ca728a7a215632e230b5b775f692aae8b0ffcdc13ea7ac62bc45dd3b",
   "frontend/console.html": "b91af479a11cad65a1ec6a6d0da06b7633a360f762a257eb0d9016f0d970d1e1",
   "frontend/server.py": "4caa35a812c29fa004e0efc8af5cbe823a938b5b2d9d23c62f38caeac0ff38d2",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
   "plugins/py/analytics.py": "aafd2d4dbd22565b82316db48a71b93caf519f34f3c9bbd2926f828234b801ae",
+  "plugins/py/availability.py": "e0ba5463998d6bd9764d2b082b9f517dfaed918e82f37475751e288610d1f0a1",
   "plugins/py/deepseek_web.py": "913ea8c267e2b2dfd34946ba0fe02b8ca8a829ea91f33319011bbb0f0c0f78c1",
   "plugins/py/deepseek_web_assets/sha3_wasm_bg.7b9ca65ddd.wasm": "b3fca8cc072c1defbd60c02266a8e48bd307a1804aaff4314900aea720e72f7d",
   "plugins/py/deepseek_web_impl/__init__.py": "804eb37e524098471265a39fd28ba94ead30ff7502b10a5204bb6755e6f2eef4",
@@ -122,6 +123,7 @@
   "plugins/py/workbuddy_impl/search.py": "b71901491e7aeffe277370fb2fddb42fb244f1f10075c62a415a075cf6596f8a",
   "plugins/py/workbuddy_impl/token_store.py": "f580f235d0ed248e5a6d8143a7f53912c7d32c2ca6d18bb23ab536a65c1c955d",
   "plugins/py/workbuddy_impl/tokens.py": "26ae8890fa7358e20645b56131f53b7b0583f6403e33b3e883d7f2b65e295879",
+  "plugins/ui/availability.js": "a155cffaee7c0877d41c4a987290b81490b89af227dfd1f8285979f62cc1d61b",
   "plugins/ui/hello-ui.js": "e2621db31ce3de84e44c70ae51211f9a570012f7ec64f20a40ba3cff13223a2c",
   "scripts/check_console_api.py": "5b697ab8399183f5e18e9f62646fa8663be320bc4304c42964e3fae432ac714d",
   "scripts/check_imports.py": "ccab5985749cb8a47d23a9428d0688b094756908a4b9f1021814311a339bc682",
@@ -132,6 +134,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T09:28:31Z",
+ "generatedAt": "2026-12-30T09:44:40Z",
  "version": "0.2.6"
 }

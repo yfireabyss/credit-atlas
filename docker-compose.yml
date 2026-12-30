@@ -23,6 +23,7 @@ services:
       # 默认只监听本机；需要内网/公网访问时在 .env 设 MCP_BIND_ADDR（如 0.0.0.0）
       - "${MCP_BIND_ADDR:-127.0.0.1}:${MCP_PORT:-3100}:3100"
     environment:
+      TZ: Asia/Shanghai
       PORT: "3100"
       DATA_DIR: /app/data
       POLL_MS: "600000"          # 10 分钟（实测一轮 ~14 秒）
@@ -88,6 +89,7 @@ services:
     container_name: credit-atlas-frontend
     restart: unless-stopped
     environment:
+      TZ: Asia/Shanghai
       PORT: "8080"
       API_TARGET: http://credit-atlas-mcp:3100
       # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
@@ -105,6 +107,7 @@ services:
     container_name: credit-atlas-mysql
     restart: unless-stopped
     environment:
+      TZ: Asia/Shanghai
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
