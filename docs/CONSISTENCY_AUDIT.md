@@ -135,3 +135,24 @@
 - 已收口：`accounts.py`（身份键/查找/去重/授权定位/按平台筛账号）、`device.py`（设备身份）、`platform_state.py`（含 `update_platform` 原子读改写、`get_settings`）。
 - `api.py` 仍 3704 行（254 条路由），属「路由集中」而非「同类逻辑多份实现」，逐段拆路由留作后续可选优化。
 - 全量 226 passed，`guard.sh PASS`，t430 已重建通过 `/health`。
+
+## 八、路由模块化（APIRouter 分域，2026-12-30）
+
+**为什么不用「一个 api.py 堆全部路由」**：FastAPI 官方 Bigger Applications 文档与社区实践（fastapi-best-practices 的「每个 domain 一个 router.py」、各项目的 ADR）都采用「按业务域拆 `APIRouter` 模块 + 主应用 `include_router`」，共享依赖抽公共 deps，避免后续循环依赖与重复实现。
+
+**本轮落地**：
+
+| 文件 | 内容 |
+|---|---|
+| `backend_py/app/api_deps.py` | 公共依赖：`_json/_err/_body/_not_implemented/_client_ip/_allowed_origins/_cors_origin/_service/_auth_svc/_identify/_role_of/_is_admin/_require_auth/_require_admin` |
+| `backend_py/app/routers/__init__.py` | 路由包约定（一个域一个文件，`router = APIRouter()`） |
+| `backend_py/app/routers/monitoring.py` | `/api/dashboard`、`/api/query`、`/api/balances`、`/api/credits/detail`、`/api/expiring`、`/api/monitor/stream`（含 `/v1` 别名，12 条装饰器） |
+| `backend_py/app/routers/security_extra.py` | TOTP 3 条、OAuth PKCE、Passkey（9 条装饰器） |
+| `backend_py/app/api.py` | `app.include_router(...)` + 旧函数名重导出；3471 行（原 3704） |
+| `scripts/check_console_api.py` | 守卫同时扫描 `api.py` 的 `@app.` 与 `routers/*.py` 的 `@router.` |
+
+**拆分踩到的两个坑（已修）**：`_cors_origin` 与 `settings` 漏导入导致中间件把 `/health` 打成 500；已补导入并加回归测试 `test_api_middleware_helpers_exported` 真实调用 `api_deps._allowed_origins()`。
+
+**部署踩到的坑（已修，写入 OPERATIONS.md）**：`scp` 到 t430 的文件为 root:600，docker build 后镜像里变 0 字节 → 容器 `ImportError/AttributeError` 起不来（这就是「连不上模型」的原因）。以后 scp 后必须 `chmod 644`，必要时 `--no-cache` 重建。
+
+现状：api.py 233 条 `@app.` 装饰器仍在，后续新路由一律进 `routers/<域>.py`，老路由按域逐步迁出。
