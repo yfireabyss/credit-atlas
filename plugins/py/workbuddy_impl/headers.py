@@ -19,6 +19,10 @@
 （官方是连字符 uuid v4）、缺 `acp-connection-id`/`X-Agent-Intent`/trace 家族；
 而探活/签到又发 `WorkBuddy/<ver>` —— 同一个 token 在两条路径上自称两个客户端。
 
+**判据只有一条：官方客户端发什么我们就发什么，官方不发的一律不发。** 不是「能跑通
+就行」——「形式上跑通」恰恰是这些不一致的温床。设备头就是典型：官方 bundle 里
+`X-Machine-ID`/`X-Session-ID` 出现 0 次，我们发了就是自造了一个官方从不声明的维度。
+
 模块间共享的两条纪律：
 
 1. 一个出口只对应一种身份形状（chat 与 billing 不再互相矛盾）。
@@ -68,40 +72,49 @@ def accept_language_of(doc: dict) -> str:
 
 # ── 设备身份（保留读盐能力，但**官方客户端不发设备对**，故默认不启用）────────────
 def read_salt(cred_dir: str, data_dir: str) -> str:
-    """读设备盐（DSH device-salt.ts 同口径）：取不到返回空串。"""
-    for path in (os.path.join(cred_dir or "", ".workbuddy-device.json"),
+    """读设备盐。
+
+    权威来源是**核心的 `DATA_DIR/device-salt.json`**（核心 device.py 写、核心读，
+    一次性生成、永不改写）；`.workbuddy-device.json`（DSH 插件自己的盐）只作后备。
+
+    两边各有一份盐不是巧合而是要消除的隐患：核心的盐原本放在 platform.json 的
+    `deviceSalt` 段里，那个文件会被整份重写，盐一旦被覆盖就会**静默重新生成**，
+    于是全部账号的派生设备码同时翻新 —— 上游看到的是「这批账号集体换了新设备」。
+    """
+    for path in (os.path.join(data_dir or "", "device-salt.json"),
+                 os.path.join(cred_dir or "", ".workbuddy-device.json"),
                  os.path.join(data_dir or "", ".workbuddy-device.json")):
         if not path or not os.path.isfile(path):
             continue
         try:
             doc = json.load(open(path, encoding="utf-8"))
             salt = str(doc.get("salt") or "")
-            if doc.get("version") == 1 and len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
+            if len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
                 return salt
         except Exception:
             continue
     return ""
 
 
-def derive_device_id(uid: str, purpose: str, salt: str) -> str:
-    if not uid or not salt:
-        return ""
-    return hashlib.sha256(f"{DEVICE_NAMESPACE}\0{salt}\0{purpose}\0{uid}".encode("utf-8")).hexdigest()[:36]
+def device_headers(doc: dict, salt: str = "") -> dict:
+    """设备头：**恒定返回空**（与官方 WorkBuddy 桌面客户端一致）。
 
+    官方客户端（v5.11.6）的 `app.asar` 里，`X-Machine-ID` / `X-Session-ID` 这两个头
+    **出现 0 次**——它从不声明设备身份。它的设备身份是真机硬件指纹（腾讯 qimei SDK
+    签发的 qimei36），而且**只进环境变量 `CODEBUDDY_QIMEI36` 与埋点上报，从不作为
+    HTTP 头**。
 
-def device_headers(doc: dict, salt: str) -> dict:
-    """官方客户端**不发** X-Machine-ID/X-Session-ID；保留此函数仅供取证对照，默认不调用。"""
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    if not uid or not salt:
-        return {}
-    out = {}
-    machine = derive_device_id(uid, "machine", salt)
-    session = derive_device_id(uid, "session", salt)
-    if machine:
-        out["X-Machine-ID"] = machine
-    if session:
-        out["X-Session-ID"] = session
-    return out
+    我们曾经在这里发一对「按 uid 派生的伪设备码」：那既不是官方形状，又是一个可被
+    上游按「同一批账号在换设备」来归类的信号（本机 salt 一旦被覆盖而重生成，全部账号
+    的设备码会同时翻新）。qimei36 需要官方 SDK + appKey + 原生 DLL，拿不到。
+
+    因此按「所有环节与官方完全一致」这条要求：**不发**。少两个头总比多两个官方
+    从不发的头好 —— 后者等于向网关声明「我自称有设备身份」，而真客户端从不这么声明。
+
+    真设备档（`X-Device-Token`）本插件支持（`deviceToken.file` 文件源），那是官方
+    真实形状，与这里的伪设备对互斥、不能叠加；需要时由该文件源提供，不走本函数。
+    """
+    return {}
 
 
 # ── 身份头（官方 buildVlmGatewayHeaders）─────────────────────────────────────
@@ -215,8 +228,17 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
         headers["X-Domain"] = domain
     if accept_language:
         headers["Accept-Language"] = accept_language_of(doc)
-    if device_token:
-        headers["X-Device-Token"] = device_token
+    # 官方签到路径：DesktopAccountRepo.getCheckinRequestHeaders()
+    #   const r = await getTuringDeviceTokenResult?.()
+    #   if (r?.token) return { "X-Device-Token": r.token }
+    #   if (r?.error) return { "X-Device-Token-Error": r.error }
+    # 设备令牌存账号库（doc.deviceIdentity），由官方客户端/采集端写一次、之后复用。
+    ident = doc.get("deviceIdentity") or {}
+    token = device_token or str(ident.get("xDeviceToken") or "")
+    if token:
+        headers["X-Device-Token"] = token
+    elif str(ident.get("xDeviceTokenError") or ""):
+        headers["X-Device-Token-Error"] = str(ident["xDeviceTokenError"])
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 

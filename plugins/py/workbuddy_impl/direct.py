@@ -335,59 +335,6 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
     return None
 
 
-def billing_headers(doc: dict, salt: str) -> dict:
-    """账单/签到类接口请求头：与 dsh-connect-workbuddy billingHeaders（balanced 档）逐字段一致。
-
-    - UA 带版本 `WorkBuddy/5.8.3`（不是裸 `WorkBuddy`）
-    - 带 Accept-Language / X-Agent-Purpose / X-IDE-* / X-Product
-    - 带派生设备头 X-Machine-ID / X-Session-ID（盐缺席则整对不发）
-    - 不带 X-Private-Data（那是 chat 的 commonHeaders 才有）
-    """
-    auth = doc.get("auth") or {}
-    acct = doc.get("account") or {}
-    uid = str(acct.get("uid") or "")
-    domain = str(auth.get("domain") or "")
-    base = _origin(doc)
-    headers: dict = {
-        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": f"WorkBuddy/{APP_VERSION}",
-        "X-Requested-With": "XMLHttpRequest",
-        "X-CodeBuddy-Request": "1",
-        "Accept-Language": "en-US" if _region(domain) == "global" else "zh-CN",
-        "Origin": base,
-        "Referer": base + "/",
-    }
-    if uid:
-        headers["X-User-Id"] = uid
-    ent = str(acct.get("enterpriseId") or "")
-    if ent:
-        headers["X-Enterprise-Id"] = ent
-        headers["X-Tenant-Id"] = ent
-    if domain:
-        headers["X-Domain"] = domain
-    headers["X-Agent-Purpose"] = "conversation"
-    headers["X-IDE-Name"] = "WorkBuddy"
-    headers["X-IDE-Type"] = "WorkBuddy"
-    headers["X-IDE-Version"] = APP_VERSION
-    headers["X-Product"] = "WorkBuddy"
-    if uid and salt:
-        machine = derive_device_id(uid, "machine", salt)
-        session = derive_device_id(uid, "session", salt)
-        if machine:
-            headers["X-Machine-ID"] = machine
-        if session:
-            headers["X-Session-ID"] = session
-    return headers
-
-
-def derive_device_id(uid: str, purpose: str, salt: str) -> str:
-    if not uid or not salt:
-        return ""
-    return hashlib.sha256(f"{DEVICE_NAMESPACE}\0{salt}\0{purpose}\0{uid}".encode("utf-8")).hexdigest()[:36]
-
-
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
     """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。"""
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
@@ -426,6 +373,39 @@ def _hydrate_tokens(doc: dict) -> dict:
     except Exception as exc:
         _log_error("workbuddy_hydrate_tokens_failed", exc)
     return doc
+
+
+def save_device_identity(cred_dir: str, account_id: str, identity: dict) -> dict | None:
+    """把官方客户端的设备身份写进账号库（vault 文档的 deviceIdentity 段）。
+
+    官方客户端在签到路径由 Turing Shield SDK 签出 `X-Device-Token`
+    （`DesktopAccountRepo.getCheckinRequestHeaders()`），拿到后只发一次 token：
+    存一次、之后每次请求复用 —— 否则每个请求都是「陌生人」。
+    """
+    found = read_vault_document(cred_dir, account_id)
+    if not found:
+        return None
+    path = found["file"]
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except Exception as exc:
+        _log_error("workbuddy_device_identity_read_failed", exc, path=path)
+        return None
+    doc["deviceIdentity"] = dict(identity or {})
+    tmp = path + f".tmp-{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception as exc:
+        _log_error("workbuddy_device_identity_write_failed", exc, path=path)
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        return None
+    return doc["deviceIdentity"]
 
 
 def list_vault_documents(cred_dir: str) -> list[dict]:
