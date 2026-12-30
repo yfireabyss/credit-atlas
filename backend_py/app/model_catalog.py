@@ -145,3 +145,35 @@ def _platform_models() -> list[dict]:
         return models
     return []
 
+
+def catalog_summary(entries: list[dict] | None = None) -> dict:
+    """模型目录汇总：总数 / 对外启用数 / 合并模型数 / 各平台启用数。
+
+    控制台「平台模型目录」表头直接读这几个计数，与行数据（entries）一一对应。
+    """
+    rows = [e for e in (entries if entries is not None else _platform_models()) if isinstance(e, dict)]
+    by_platform: dict[str, dict] = {}
+    exposed = 0
+    merged = 0
+    for e in rows:
+        binds = e.get("bindings")
+        binds = binds if isinstance(binds, dict) else {}
+        if e.get("exposed") is True:
+            exposed += 1
+        if len(binds) > 1:
+            merged += 1
+        for plat, b in binds.items():
+            bb = b if isinstance(b, dict) else {}
+            slot = by_platform.setdefault(str(plat), {"total": 0, "enabled": 0})
+            slot["total"] += 1
+            if bb.get("enabled", True) is not False:
+                slot["enabled"] += 1
+    return {"total": len(rows), "exposed": exposed, "merged": merged,
+            "platforms": sorted(by_platform), "byPlatform": by_platform}
+
+
+def platform_catalog() -> dict:
+    """对外模型目录投影：{"entries": [...], "summary": {...}}（控制台表格的唯一数据源）。"""
+    entries = _platform_models()
+    return {"entries": entries, "summary": catalog_summary(entries)}
+

@@ -263,8 +263,14 @@ async def _probe_saved_account(platform: str, acc: dict) -> dict:
 
     旧 Node 版 importAccount 后也会 probeOne；不做这一步的话，新账号会被默认
     healthy=True 一直显示「健康」，直到下一次手动「全部检测」才暴露真实状态。
+
+    定位顺序：授权返回体的 id → 各身份键（uid/nickname/account 等）→ 全字段兜底。
+    插件落库时会按自己的口径重建账号行（行 id = sha256(...)），插件返回的
+    ``persisted.id`` 才是落库后的真实行 id；只按授权返回体里的旧 id 找，就会
+    定位不到行 → 账号停在前端「待检测」，要等下一轮后台巡检才自愈。
     """
     data = get_platform()
+    want = str(platform or "").strip().lower()
     target = None
     aid = str(acc.get("id") or "")
     if aid:
@@ -274,6 +280,14 @@ async def _probe_saved_account(platform: str, acc: dict) -> dict:
             target = _accounts.find_account(data, hit_id)
             if target is not None:
                 break
+    if target is None:
+        keys = [str(acc.get(k) or "").strip() for k in
+                ("accountId", "account", "phone", "credentialPhone", "nickname", "uid", "userId")]
+        keys = [k for k in keys if k]
+        found = _accounts.find_account_by_any(data, *keys) if keys else None
+        if found is not None and (not want
+                                  or str(found.get("platform") or "").strip().lower() == want):
+            target = found
     if target is None:
         return {}
     try:

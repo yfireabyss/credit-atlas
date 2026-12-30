@@ -10,7 +10,7 @@ from ..config import settings
 from ..platform_state import get_platform, save_platform, get_users, save_users, users_public, get_auth_settings
 from ..gateway import auto_library, _auto_candidates as _auto_candidates_fn, _platform_tag
 from ..db import db
-from ..model_catalog import _platform_models
+from ..model_catalog import _platform_models, platform_catalog
 from ..accounts import _decorate_accounts
 from .. import provider_hub
 
@@ -137,7 +137,9 @@ async def api_platform_models(request: Request):
     _, err = _require_admin(request)
     if err:
         return err
-    return {"models": _platform_models(), "upstreams": get_platform().get("upstreams") or []}
+    # 控制台「平台模型目录」读 entries + summary；models 保留给旧调用方（同一批条目）
+    return {**platform_catalog(), "models": _platform_models(),
+            "upstreams": get_platform().get("upstreams") or []}
 
 
 @router.patch("/api/platform/models/{model_id}")
