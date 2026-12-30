@@ -1,7 +1,7 @@
 {
  "algorithm": "sha256",
  "files": {
-  "VERSION": "3ab94c04d24986f3af288ba1cda2c0bbddbc5a89dff097182805f54578e1ea75",
+  "VERSION": "1725bfa6524c5265e7c171cf06568417d39b947fff49c242f03859479c82334b",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "caa868fe07a4429e38ad4a360f85e87ed2dd7b926933b38f7c2e8f31548bf1ad",
   "backend_py/app/account_probe.py": "0c431aca1c8c3354b10685c3376502e6734842269a26a7f90e59cda82e8add1a",
@@ -34,7 +34,7 @@
   "backend_py/app/refresh_scheduler.py": "d47477a741a48e9c74ecdbf99f4a48187ace01ea75e27246fe85b78ef8d52ab0",
   "backend_py/app/rotation_state.py": "e21848139c4c074811036ac4d88731492c539a3fcce4e7ca77e16106a0e7d30c",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
-  "backend_py/app/routers/account_login.py": "92ba6a084035b4881533389118883566a2675e01dc51caaa883a3e34a70ec227",
+  "backend_py/app/routers/account_login.py": "826e278bca2d4468a50f49a60b5150acd4d3ab5b1a76777b3204ede394bf8f7d",
   "backend_py/app/routers/accounts.py": "dc945f59b6237c8cb77f2771a0d9907eb96bc9ab4ab01e64e7e0a6f64cd0d2ba",
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "743d46dae47e7137f26714c06e12ee1ecfdcf7206beda96f670cdc2ab0377163",
@@ -57,7 +57,7 @@
   "backend_py/app/update_check.py": "094b78dd3dfd0b22d73a8d467ed3d435ab148cab056f77d7c7c8850bc359ce91",
   "backend_py/app/version.py": "1951f72125db29ab067bf20901bfeee63d8caa6d193480f0aa5940c1000208f1",
   "frontend/Dockerfile": "7980723e6cb5b6eeec038974903c58afe29e0979656ad4e38a8e32b286faa940",
-  "frontend/console.html": "eab68eede24284f5511db5c7d0061ecfd3abb58dd2b7b66a0aafb732dce9d2d1",
+  "frontend/console.html": "a86e4c73e3adacf52d7e63fad40f6685d6c8c5da93d2b8b27a6b88c3a91f0ec0",
   "frontend/server.py": "4caa35a812c29fa004e0efc8af5cbe823a938b5b2d9d23c62f38caeac0ff38d2",
   "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
@@ -67,7 +67,7 @@
   "plugins/py/deepseek_web_impl/__init__.py": "804eb37e524098471265a39fd28ba94ead30ff7502b10a5204bb6755e6f2eef4",
   "plugins/py/deepseek_web_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
   "plugins/py/deepseek_web_impl/direct.py": "9a2a8c2d397608e388287acd82f19b3944e38e44d7d34696998bff7454a4efbb",
-  "plugins/py/deepseek_web_impl/login.py": "d533784500591a1bb7c0cf8136bf00bd438e518ba32c744c973c06a7f358ba05",
+  "plugins/py/deepseek_web_impl/login.py": "2ad5ebfb16df4ceaff77eb8fca3cbfe88de548ce3c77c0536532a015f335f157",
   "plugins/py/deepseek_web_impl/relay.py": "5661bc69b4dabc633a5ca8741702af3c17e4179b9cf9a0f0796dc159a40ca7a6",
   "plugins/py/framework.py": "88dcd27c5fe5d3b45e2974ea34eb5b40f3fe171964e79db20d93b5341adc8d16",
   "plugins/py/hello_ui.py": "33c8bd7ff1ccdb88a58b888ce1caa353fc42066e240b1732658385ed0d3f796d",
@@ -94,7 +94,7 @@
   "plugins/py/trae_impl/checkin.py": "4f85625b4316583cca2036dc4ebea59f320aacd82460fbfe1173ce1b0d5a736f",
   "plugins/py/trae_impl/collect.py": "c560faf628d7d395e14a11e093e7e635985582b136a2d1ad775c1b9c1e61af9e",
   "plugins/py/trae_impl/direct.py": "ced9d5a0a89f3c66354378b2ea2c97e6b215068ddc5ba63afd3faa99b83e9f97",
-  "plugins/py/trae_impl/login.py": "2125359c352cef57136b00dd996d58d55c613cf9c979e67b3083d4377cc2bdd9",
+  "plugins/py/trae_impl/login.py": "3d8db86a7e5e618947e5c525a637d760b370119d8b2a320899807f0a37f25d0c",
   "plugins/py/trae_impl/probe.py": "345ca523c32bdbf5492ed0bcc3d1b73338eb2b23ca1b5ecf86eee65864f25c64",
   "plugins/py/trae_impl/rates.py": "c167fa9fa52054f5daa3d239e4883fd5703bd437270a825d14477499389f4b66",
   "plugins/py/trae_impl/refresh.py": "9fd5996954bc76866d86839faf1cc2d373668cab7fb23f5fea3ca78e58538b49",
@@ -108,7 +108,7 @@
   "plugins/py/workbuddy_impl/busy.py": "7d88f70c55b7eb02ee81279652c84c581409fb6dc15506b27c15b72292e17d57",
   "plugins/py/workbuddy_impl/checkin.py": "085e14a02b23f6978097d9248eb8fcc2f4cfa03c3d85bf790ad200799bd9876a",
   "plugins/py/workbuddy_impl/collect.py": "abc9d4f06e1a89767fc479c6c474cd3c78001ecc84f1ac1328567dd6c43fa3c1",
-  "plugins/py/workbuddy_impl/credential.py": "a28c151c1b2348197b5d59c6fcd17c7eef8763153f1440ecbf4fdd5aea4cb6b2",
+  "plugins/py/workbuddy_impl/credential.py": "6eb0743a776e9ccb4c163693ae0498e614cb75742f4d1067db5968188e5852fe",
   "plugins/py/workbuddy_impl/direct.py": "c21ace2854af5f0b70e988728e327e846b101be0ea87c04dd7eb997a99eea469",
   "plugins/py/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/py/workbuddy_impl/free_quota.py": "f3b5f04893647fbbec8ce5955925dd5c549969ba839ba5de4a7dfe2d69ceb8a4",
@@ -132,6 +132,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d4442513e0d9fad5d6d7285071a0102b50866476f7f1001c203f25e64d48447a"
  },
- "generatedAt": "2026-12-30T05:47:38Z",
- "version": "0.2.3"
+ "generatedAt": "2026-12-30T06:11:19Z",
+ "version": "0.2.4"
 }
