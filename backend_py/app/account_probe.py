@@ -43,8 +43,13 @@ async def probe_account(acc: dict) -> dict:
             "error": "" if ok else (acc.get("lastError") or "账号状态异常")}
 
 
-def apply_probe(acc: dict, res: dict) -> dict:
-    """把探测结果写回账号记录，返回对外结果。"""
+def apply_probe(acc: dict, res: dict, data: dict | None = None) -> dict:
+    """把探测结果写回账号记录，返回对外结果。
+
+    `data` 是调用方手上的 platform.json 快照：探测通过时在**同一份快照**里清掉该账号的
+    账号级不可用记录（尤其 reason=auth），随后调用方一次 save_platform 把两处改动
+    一起落盘。若在这里用原子写清记录，调用方随后的 save_platform(旧快照) 会把它写回来。
+    """
     now_ms = int(time.time() * 1000)
     at = _now_iso()
     healthy = bool(res.get("ok")) and acc.get("present") is not False
@@ -73,7 +78,10 @@ def apply_probe(acc: dict, res: dict) -> dict:
     if healthy:
         try:
             from . import availability as _av
-            _av.on_probe_ok(acc)
+            if data is not None:
+                _av.clear_in_snapshot(data, acc)
+            else:
+                _av.on_probe_ok(acc)
         except Exception:
             pass
     return {"id": acc.get("id"), "platform": acc.get("platform"), "account": acc.get("account"),

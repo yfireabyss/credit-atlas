@@ -1,5 +1,14 @@
 # 变更记录
 
+## [0.2.6.WBAUTHFIX] - 2026-12-30 · 未发布
+
+### 修「探活成功但仍被判死」：账号级 auth 记录与账号行写进同一份快照
+- 新增 `availability.clear_in_snapshot(data, acc)`：在调用方手上的 platform.json 快照里清该账号的账号级不可用记录。
+- `account_probe.apply_probe(acc, res, data)` 增 `data` 参数：探活通过时在**同一份快照**里清记录，账号行与记录一起由一次 `save_platform` 落盘。
+- 旧做法的坏处：清理走 `update_platform` 原子写，随后调用方 `save_platform(旧快照)` 把 auth 记录整份写回——探活明明 200，账号仍被 `blocked()` 按 auth 永久挡在轮换外，对外表现为 402/503「无可轮换账号」。
+- 授权完成后的探测、手动探活、批量探活、导入后探活四个入口全部传入快照。
+- 新增 `test_probe_clears_auth_record.py` 回归测试。
+
 ## [0.2.6.WBHEADERS2] - 2026-12-30 · 未发布
 
 ### WorkBuddy 请求头统一到单一模块，并修「探活成功但仍被判死」

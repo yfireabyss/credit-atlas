@@ -292,7 +292,7 @@ async def _probe_saved_account(platform: str, acc: dict) -> dict:
         return {}
     try:
         res = await _probe.probe_account(target)
-        _probe.apply_probe(target, res)
+        _probe.apply_probe(target, res, data)
         save_platform(data)
     except Exception:
         return {}
