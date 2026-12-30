@@ -64,19 +64,21 @@ git clone <repo> credit-atlas && cd credit-atlas
 发布仓库默认 `yfireabyss/credit-atlas`，可用环境变量 `UPDATE_REPO=owner/name` 覆盖；
 GitHub 匿名接口有速率限制，可设 `UPDATE_GITHUB_TOKEN` 提高额度（只读）。
 
-## 发布新版本（维护者）
+## 分支与发行（维护者）
 
-1. 更新 `VERSION`（如 `0.2.2`）与 `CHANGELOG.md` 顶部条目；
-2. `python3 scripts/gen_manifest.py`；
-3. `bash scripts/guard.sh`；
-4. 提交推送后打 tag：
+只维护两条长期分支（完整规约见 `AGENTS.md`「分支规约（强制）」）：
 
-```bash
-git tag v0.2.2 && git push origin v0.2.2
-```
+| 分支 | 角色 | `VERSION` | tag / Release | 部署 |
+|---|---|---|---|---|
+| `main` | 开发/集成 | **不改**，标识 `0.2.6.<提交码>` | 不打 | `./scripts/update.sh --channel dev` |
+| `release` | 发行 | **只在这里改**（发版提交） | 由它打 `vX.Y.Z` | `./scripts/update.sh --channel release` |
 
-`.github/workflows/release.yml` 会自动：校验 tag 与 `VERSION` 一致 → 校验指纹 → 跑守卫 →
-打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
+发版（唯一路径）：`main` 合并进 `release` → 在 `release` 改 `VERSION`、写 CHANGELOG 正式小节、
+`python3 scripts/gen_manifest.py`、`bash scripts/guard.sh` → 提交 → `git tag vX.Y.Z` →
+`git push atlas release vX.Y.Z` → 发版提交回灌 `main`。
+
+`.github/workflows/release.yml` 会自动：校验 tag 提交位于 `release` 分支 → 校验 tag 与 `VERSION` 一致 →
+校验指纹 → 跑守卫 → 打包 `credit-atlas-<版本>.tar.gz` 与 `SHA256SUMS` → 以 `CHANGELOG.md` 对应小节为说明创建 GitHub Release。
 
 ## 版本号与提交编号
 
@@ -98,9 +100,11 @@ git tag v0.2.2 && git push origin v0.2.2
 ### 两条部署通道
 
 ```bash
-./scripts/update.sh --check              # 只看有没有新版本 / 同版本新提交
-./scripts/update.sh --version 0.2.6       # 发布通道：拉发布版（tag 对应的 Release 资产）
-./scripts/update.sh --ref main            # 开发通道：部署分支最新提交（版本号不变）
+./scripts/update.sh --check                 # 只读：分别报告最新 Release / main / release
+./scripts/update.sh --version 0.2.6         # 发布通道：拉发布版（tag 对应的 Release 资产）
+./scripts/update.sh --channel dev           # 开发通道：部署 main 最新提交（= --ref main）
+./scripts/update.sh --channel release       # 发行通道：部署 release 最新提交（= --ref release）
+./scripts/update.sh --ref <任意分支>         # 部署任意分支最新提交
 ```
 
 `--ref` 走 GitHub 分支 tarball，**提交号取自 tarball 顶层目录名**（`yfireabyss-credit-atlas-<提交码>`），

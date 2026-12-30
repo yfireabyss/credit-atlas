@@ -22,6 +22,37 @@
 - 改代码后需运行 `python3 scripts/gen_manifest.py` 重新生成 `deploy/manifest.json`，否则指纹校验会失败。
 - **版本号只在发版时更新（强制）**：完整规则见下一节「版本号与提交编号」，不得自行发挥。
 
+## 分支规约（强制）
+
+只维护两条长期分支：`main`（开发/集成）与 `release`（发行）。其它临时分支（`feature/*`、`fix/*`）合并后删除。
+
+| 分支 | 角色 | 放什么 | 改 `VERSION` 吗 | 打 tag / 建 Release 吗 | 部署命令 |
+|---|---|---|---|---|---|
+| `main` | 开发/集成分支 | 全部日常改动（功能、修复、文档、脚本） | **不改** | **不打** | `update.sh --channel dev`（= `--ref main`） |
+| `release` | 发行分支 | 即将/已发布的最终代码 + 升好的 `VERSION` + CHANGELOG 正式小节 | **只在这里改** | 由它打 `vX.Y.Z` | `update.sh --channel release`（= `--ref release`） |
+
+### 日常：只动 `main`
+
+- 所有改动直接提交到 `main` 并推送；`main` 上**永远不改 `VERSION`、不打 tag、不建 Release**，身份就是 `0.2.6.<提交码>`。
+- 线上要最新改动：`bash scripts/update.sh --channel dev`（或 `--ref main`）。
+
+### 发版：从 `main` 推进 `release`（唯一路径）
+
+1. `git switch main && git pull`，确认守卫通过、要发的改动都在。
+2. `git switch release`（首次 `git switch -c release main`），`git merge --ff-only main`（有分叉用普通 merge）。
+3. 做**发版提交**（`release` 上唯一允许的改动类型）：`VERSION` 升到新版本号（如 `0.2.6` → `0.2.7`）；`CHANGELOG.md` 把「未发布」小节改成正式小节 `## [0.2.7] - <日期>`；`python3 scripts/gen_manifest.py`；`bash scripts/guard.sh`。
+4. 提交、打 tag、一起推：`git tag v0.2.7 && git push atlas release v0.2.7`（或 `origin`）。
+5. `release.yml` 校验 tag 提交**必须位于 `release` 分支**、tag 与 `VERSION` 一致后，打包资产并建 Release。
+6. 发版提交回灌 `main`：`git switch main && git merge --ff-only release && git push atlas main`。
+
+### 硬性约束
+
+- `main` 与 `release` **都不得 force-push**，历史只追加不重写。
+- `release` 上**不得直接写业务代码**；代码只能从 `main` 合并进来，`release` 只允许「改 `VERSION` + 写 CHANGELOG + 重建 manifest」这类发版提交。
+- tag 只能打在 `release` 分支的提交上，打在 `main` 上会被 `release.yml` 拒绝。
+- 公开仓库（`atlas`）的本机历史与远端不同源：推送时以「远端当前 HEAD 为父、本机 HEAD 树为内容」生成一个追加提交（见文末说明），不使用 force-push。
+- `VERSION` 里永远不写 `0.2.6.<提交码>`（开发版标识只出现在 `/health` 的 `build` 与 CHANGELOG 未发布小节）。
+
 ## 版本号与提交编号（强制规则）
 
 这一节定义本项目「什么算版本号、什么算开发版标识、什么时候才能改版本号、怎么发布、怎么部署、怎么比对」，
@@ -71,11 +102,18 @@
 # 发布通道：拉某个发布版（tag 对应的 Release 资产或源码包）
 ./scripts/update.sh --version 0.2.6
 
-# 开发通道：部署分支最新提交 —— 不必为每次改动发版
-./scripts/update.sh --ref main
+# 开发通道：部署 main 分支最新提交 —— 不必为每次改动发版
+./scripts/update.sh --channel dev          # 等价 --ref main
+
+# 发行通道：部署 release 分支最新提交
+./scripts/update.sh --channel release      # 等价 --ref release
 ```
 
-- `--ref` 走 GitHub 分支 tarball，并用分支 HEAD 的提交号写入 `COMMIT`。
+- `--channel dev|release` 是 `--ref main|release` 的别名，`--ref <分支>` 仍可指定任意分支。
+- `--ref` 走 GitHub 分支 tarball，并用分支 HEAD 的提交号写入 `COMMIT`，输出统一形如
+  `[update] 目标：0.2.6.5805fd5｜当前：0.2.6.33065f5`，结尾为
+  `[update] 更新完成：0.2.6.33065f5 → 0.2.6.5805fd5 ✔`。
+- `--check` 只读报告三条通道：最新 Release、`main`、`release`。
 - 两条通道都不碰 `data/`、凭据、`.env`、MySQL 卷；失败自动回滚。
 
 ### 5. 更新时的比对规则
@@ -116,11 +154,12 @@ bash scripts/update.sh --check                # 只看有没有更新
 - 取 Release 资产（`credit-atlas-<版本>.tar.gz` + `SHA256SUMS`）；无资产时回退 GitHub 源码包。
 - 校验链：SHA256 → 包内源码指纹（`gen_manifest.py --verify`）→ 版本号一致。
 
-### 通道二：分支通道（未发布改动的日常部署）
+### 通道二：分支通道（开发 `main` / 发行 `release`）
 
 ```bash
 cd /home/fireabyss/credit-mcp
-bash scripts/update.sh --ref main             # 部署 main 分支最新提交
+bash scripts/update.sh --channel dev          # 部署 main 分支最新提交（= --ref main）
+bash scripts/update.sh --channel release      # 部署 release 分支最新提交（= --ref release）
 ```
 
 - 走 GitHub 分支 tarball；**提交号**取自 tarball 顶层目录名（`yfireabyss-credit-atlas-<提交码>`），
@@ -165,4 +204,3 @@ docker top credit-pool-service-mcp | grep uvicorn                        # 期�
 Docker 按层缓存：**该层指令不变时命中缓存，重建 1～2 秒**。改镜像源 / 改 `requirements.txt` /
 清缓存都会让这层作废、又跑一遍几十分钟的下载。镜像源固定 `mirrors.aliyun.com`，不要随手改。
 详见 `docs/UPDATE.md` 的「构建缓存」章节。
-

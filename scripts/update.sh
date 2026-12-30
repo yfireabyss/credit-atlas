@@ -8,10 +8,12 @@
 #
 # 用法：
 #   ./scripts/update.sh                 # 更新到 GitHub 最新 Release
-#   ./scripts/update.sh --check         # 只检查是否有新版本（不安装）
+#   ./scripts/update.sh --check         # 只检查：最新 Release / main / release 三条通道（不安装）
 #   ./scripts/update.sh --version 0.2.2 # 更新到指定版本
 #   ./scripts/update.sh --source DIR    # 用本地已解压的发布包目录（离线更新）
-#   ./scripts/update.sh --ref main     # 部署分支最新提交（未发布改动：版本号不变，按提交编号指代）
+#   ./scripts/update.sh --ref main      # 部署任意分支最新提交（未发布改动：版本号不变，按提交编号指代）
+#   ./scripts/update.sh --channel dev      # 开发通道：等价 --ref main
+#   ./scripts/update.sh --channel release  # 发行通道：等价 --ref release
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +30,7 @@ CURRENT_COMMIT="$(head -1 COMMIT 2>/dev/null | tr -d '[:space:]' || true)"
 [ -z "$CURRENT_COMMIT" ] && CURRENT_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 TARGET=""
 REF=""
+CHANNEL=""
 MODE="update"
 SOURCE_DIR=""
 SRC=""
@@ -44,14 +47,48 @@ while [ $# -gt 0 ]; do
     --version) TARGET="${2:-}"; shift 2 ;;
     --source) SOURCE_DIR="${2:-}"; shift 2 ;;
     --ref) REF="${2:-}"; shift 2 ;;
+    --channel) CHANNEL="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "未知参数：$1" ;;
   esac
 done
 
+if [ -n "$CHANNEL" ]; then
+  case "$CHANNEL" in
+    dev) REF="${REF:-main}" ;;
+    release) REF="${REF:-release}" ;;
+    *) die "未知通道：$CHANNEL（可选 dev / release）" ;;
+  esac
+fi
+
+_branch_sha() {
+  curl -fsSL -m 15 "$API/commits/$1" 2>/dev/null \
+    | python3 -c 'import json,sys;print((json.load(sys.stdin) or {}).get("sha","")[:7])' 2>/dev/null || true
+}
+
+# --check：只读，报告「最新 Release / main / release 分支」三条通道
+if [ "$MODE" = "check" ]; then
+  say "当前部署：${CURRENT}.${CURRENT_COMMIT:0:7}"
+  _rel="$(curl -fsSL -m 15 "$API/releases/latest" 2>/dev/null \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin).get("tag_name","").lstrip("v"))' 2>/dev/null || true)"
+  if [ -n "$_rel" ]; then say "发布通道：最新 Release v$_rel（update.sh --version $_rel）"
+  else say "发布通道：查询失败（接口限流或网络不通）"; fi
+  for _b in main release; do
+    _sha="$(_branch_sha "$_b")"
+    if [ -z "$_sha" ]; then say "分支 $_b：查询失败（接口限流或分支不存在）"
+    elif [ "$_sha" = "${CURRENT_COMMIT:0:7}" ]; then say "分支 $_b：已是最新 $_sha"
+    else say "分支 $_b：有新提交 $_sha（update.sh --ref $_b）"; fi
+  done
+  exit 0
+fi
+
 # 1) 解析目标版本
 if [ -n "$REF" ]; then
-  say "目标来源：分支 $REF（未发布改动按提交编号指代，不改版本号）"
+  case "$REF" in
+    main) say "目标来源：开发通道 main（未发布改动按提交编号指代，不改版本号）" ;;
+    release) say "目标来源：发行通道 release" ;;
+    *) say "目标来源：分支 $REF（未发布改动按提交编号指代，不改版本号）" ;;
+  esac
   # 提交号来源①：API（匿名接口可能被限流，取不到不致命）
   REF_SHA="$(curl -fsSL -m 15 "$API/commits/$REF" 2>/dev/null | python3 -c 'import json,sys;print((json.load(sys.stdin) or {}).get("sha","") or "")' 2>/dev/null || true)"
   TARGET="dev"
@@ -83,16 +120,6 @@ label = f"{sys.argv[1]}+{ref}" if ref else sys.argv[2]
 print(f"[update] 当前 {sys.argv[1]} → 目标 {label}")
 sys.exit(0 if tgt > cur else (3 if tgt == cur else 4))
 PY
-if [ "$MODE" = "check" ]; then
-  case "$NEWER" in
-    0) say "有可用更新：$CURRENT → $TARGET" ;;
-    3) say "版本号相同（$CURRENT）；同版本的新提交请执行 ./scripts/update.sh --version $TARGET" ;;
-    *) say "本地版本 $CURRENT 不低于目标 $TARGET，无需更新" ;;
-  esac
-  [ -n "${NOTES:-}" ] && printf '%s\n' "$NOTES"
-  exit 0
-fi
-
 # 2) 取发布包（Release 资产优先，其次 git archive 的 tag 源码包）
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

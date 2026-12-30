@@ -84,3 +84,35 @@ def test_update_script_derives_sha_from_tarball_root():
     assert "_tar_root=" in text
     assert "grep -oE '[0-9a-f]{7,40}$'" in text
     assert "$SRC/COMMIT" in text
+
+
+def test_update_script_channel_alias_and_check_report():
+    """--channel dev/release 是 --ref main/release 的别名；--check 报告三条通道。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    text = open(os.path.join(root, "scripts", "update.sh"), encoding="utf-8").read()
+    assert '--channel) CHANNEL="${2:-}"; shift 2' in text
+    assert 'dev) REF="${REF:-main}"' in text
+    assert 'release) REF="${REF:-release}"' in text
+    assert "发布通道：最新 Release" in text
+    assert "分支 $_b：有新提交" in text
+    assert "for _b in main release" in text
+
+
+def test_release_workflow_requires_tag_on_release_branch():
+    """发版只能在 release 分支的提交上打 tag；workflow 必须校验。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    text = open(os.path.join(root, ".github", "workflows", "release.yml"), encoding="utf-8").read()
+    assert "refs/remotes/origin/release" in text
+    assert "merge-base --is-ancestor" in text
+    assert "不在 release 分支上" in text
+
+
+def test_branch_convention_documented():
+    """branch 规约：main 不改 VERSION，release 上打字；tag 只能打在 release。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    text = open(os.path.join(root, "AGENTS.md"), encoding="utf-8").read()
+    assert "分支规约（强制）" in text
+    assert "只维护两条长期分支" in text
+    assert "永远不改 `VERSION`、不打 tag、不建 Release" in text
+    assert "不得直接写业务代码" in text
+    assert "只允许「改 `VERSION` + 写 CHANGELOG + 重建 manifest」" in text

@@ -16,6 +16,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 校验 tag 提交位于 release 分支
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin release:refs/remotes/origin/release
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/release; then
+            echo "::error::tag $GITHUB_REF_NAME 指向的提交不在 release 分支上；发版必须从 release 分支的提交打 tag（见 AGENTS.md 分支规约）"
+            exit 1
+          fi
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

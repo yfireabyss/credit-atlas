@@ -242,7 +242,13 @@ def _note_rotation(acc: dict, ok: bool, error: str = "") -> None:
 
 
 def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = None) -> None:
-    """失败分类后写入不可用列表：429 限流/余额/禁言按账号+模型，401 账号级凭据失效（不自动重试）。"""
+    """失败分类后写入不可用列表。
+
+    - rate_limit（429 限流）：只写「账号+模型」，同一账号的其它模型不受影响；
+    - balance（账号整体额度/积分用尽）：写账号级（modelKey="*"），除免费模型外全部不可用；
+    - auth（401）：凭据级失效写账号级（不自动重试，等探测通过恢复）；单模型权限类 401 只写该模型；
+    - muted/transient：账号+模型。
+    """
     try:
         from . import availability as _av
         from .platform_state import get_platform as _gp
@@ -253,8 +259,10 @@ def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = N
         if kind == "rate_limit":
             recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountModelCooldownMs") or 1800000))
         elif kind == "muted":
+            scope = "account"
             recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountRotationCooldownMs") or 1800000))
         elif kind == "balance":
+            scope = "account"
             recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
         elif kind == "auth":
             if _av.auth_is_account_scope(msg):
@@ -308,7 +316,9 @@ def _is_balance_error(msg: str) -> bool:
     m = str(msg or "")
     lower = m.lower()
     return ("402" in m or "insufficient_balance" in lower or "insufficient balance" in lower
-            or "1008" in m or "额度不足" in m or "余额不足" in m)
+            or "1008" in m or "额度不足" in m or "余额不足" in m
+            or "额度已用尽" in m or "额度用尽" in m or "积分已用尽" in m or "余额已用尽" in m
+            or '"code":14018' in m or '"code": 14018' in m or "购买加量包" in m)
 
 
 _DEAD_STATUS = {"disabled", "invalid", "expired"}
@@ -343,6 +353,15 @@ def _is_auth_error(msg: str) -> bool:
     return any(k in lower for k in ("invalid access token", "invalid token", "unauthorized",
                                     "invalid_grant", "invalid api key", "authentication failed",
                                     "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+
+
+def _auth_is_account_scope(msg: str) -> bool:
+    """401 是否为账号级凭据失效；单个模型权限/网关 401 只按「账号+模型」粒度记录。"""
+    try:
+        from . import availability as _av
+        return _av.auth_is_account_scope(msg)
+    except Exception:
+        return False
 
 
 def _model_frozen(data: dict, acc: dict, model_id: str) -> bool:
@@ -874,7 +893,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
                                     path=path, error=str(e)[:300], owner=vkey.get("owner"))
                         raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
-                    if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)):
+                    if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)) and _auth_is_account_scope(str(e)):
                         _mark_account_invalid(acc, "auth", str(e))
                     elif _is_muted_body(str(e)):
                         try:
@@ -906,7 +925,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 _note_rotation(acc, True)
                 try:
                     from . import availability as _av
-                    _av.clear_on_success(acc, model_id)
+                    _av.clear_on_success(acc, model_id, is_free=_entry_is_free(entry))
                 except Exception:
                     pass
                 try:
@@ -986,7 +1005,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             _note_rotation(acc, True)
             try:
                 from . import availability as _av
-                _av.clear_on_success(acc, model_id)
+                _av.clear_on_success(acc, model_id, is_free=_entry_is_free(entry))
             except Exception:
                 pass
             try:
@@ -1041,7 +1060,8 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     pass
             if _upstream_gate_code(msg) is None:
                 if _is_auth_error(msg):
-                    _mark_account_invalid(acc, "auth", msg)
+                    if _auth_is_account_scope(msg):
+                        _mark_account_invalid(acc, "auth", msg)
                 elif _is_muted_body(msg):
                     pass
                 elif not ("429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg)):

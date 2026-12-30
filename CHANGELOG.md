@@ -1,5 +1,18 @@
 # 变更记录
 
+## [0.2.6.ed0dc82] - 2026-12-30 · 未发布
+
+### 分支规约：main 开发、release 发版
+- `AGENTS.md` 新增「分支规约（强制）」：`main` 只做日常集成交付（不改 `VERSION`、不打 tag、不建 Release），`release` 只在发版时从 `main` 推进并承载版本号与 CHANGELOG 正式小节；发版步骤、tag 只能打在 `release` 提交上、两分支均禁止 force-push，一并写明。
+- `scripts/update.sh` 新增 `--channel dev|release`（等价 `--ref main|release`）；`--check` 改为分别报告最新 Release、`main`、`release` 三条通道；输出统一用「发布版本.提交码」。
+- `.github/workflows/release.yml` 增加校验：tag 指向的提交必须位于 `release` 分支，否则拒绝发版。
+- `docs/UPDATE.md` 同步分支方案与通道对照。
+
+### 账号可用/不可用列表按粒度归因
+- 账号整体没积分（如 WorkBuddy `429 code=14018 额度已用尽`）先判为 `balance` 并记**账号级**：除免费模型外全部立即不可用，免费模型成功不清除该记录。
+- 单模型 401 不再把整个账号标成 `invalid`/不健康；只有凭据级 auth（invalid token 等）才记账号级，其余只记该「账号+模型」。
+- 后台账号-模型巡检（`modelProbeIntervalMs`）默认 5 分钟、上限 5 分钟。
+
 ## [0.2.6.5805fd5] - 2026-12-30 · 未发布
 
 ### 运维文档补充构建缓存说明
