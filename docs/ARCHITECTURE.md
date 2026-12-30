@@ -66,7 +66,7 @@ session ID，不擅自更改长期 machine ID。硬件码不是访问密钥，�
 
 ## 控制台
 
-`frontend/console.html` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-atlas-frontend`（18080，Python 标准库静态服务 `frontend/server.py`）提供并反代 `/api`、`/v1` 到 `credit-atlas-mcp:3100`；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。后端全部为 Python（`backend_py/app`），不再使用 Node.js。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
+`frontend/console.html` 为单文件 HTML/CSS/JS 控制台，由独立前端容器 `credit-atlas-frontend`（18080，Python 标准库静态服务 `frontend/server.py`）提供并反代 `/api`、`/v1` 到 `credit-atlas-mcp:3100`；后端 3100 根路径 302 跳转到前端，只提供 API 与网关。后端全部为 Python（`backend_py/app`）。页面按职责拆分：运行总览、用量分析、请求与审计、账号管理（含自动管理与签到）、凭证与设备、余额与账本、模型与路由、访问密钥、系统设置、使用手册。每个功能只保留一个入口（例如添加账号/续期、自动签到/续期开关与签到执行/记录均在账号管理，轮换规则/冷却/运行态仅在轮换策略页，设备身份仅在凭证与设备）。
 
 **前端页面固化挂载**：compose 把宿主 `./frontend` 整个目录只读挂载到容器 `/app`（`./frontend:/app:ro`）。`server.py` 每次请求都 `read_bytes()` 读 `console.html`，所以改宿主 `frontend/console.html` 即刻生效 —— 不重建镜像、不重启容器。挂目录而非单文件（避免 inode 替换后容器仍读旧文件）；`server.py` 与 `console.html` 都来自宿主。MySQL 数据（`mysql-data`）与后端 `data/` 同样为宿主持久化卷，部署不丢数据。
 
