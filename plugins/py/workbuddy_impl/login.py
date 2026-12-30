@@ -106,33 +106,69 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
 
 
 def persist_account(acc: dict) -> dict:
-    """授权成功后把 WorkBuddy 账号写入 vault 凭据文件与 platform.json。"""
+    """授权成功后把 WorkBuddy 账号写入 vault 凭据文件与 platform.json。
+
+    同一账号重新授权时：复用该账号已有账号行的 id 与 vault 文件名（覆盖写回），
+    不再另写 `{uid}.json` 追加一个新账号行；若发现历史遗留重复行则顺手合并。
+    """
     ps = core("platform_state")
     settings = core("config").settings
+    accounts = core("accounts")
     now = int(time.time() * 1000)
     uid = str(acc.get("uid") or acc.get("accountId") or "")
     nickname = str(acc.get("nickname") or acc.get("account") or uid)
-    doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
-           "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
-                    "expiresAt": acc.get("expiresAtMs"), "domain": acc.get("domain") or "www.codebuddy.cn"},
-           "account": {"uid": uid, "nickname": nickname}}
+    exp_ms = int(acc.get("expiresAtMs") or 0)
+    exp_sec = int(exp_ms / 1000) if exp_ms > 10 ** 12 else exp_ms
+
+    def _same(a):
+        return (str(a.get("accountId") or "") == uid) or (bool(nickname) and str(a.get("account") or "") == nickname)
+
+    data_now = ps.get_platform()
+    rows = [a for a in accounts.accounts_for_platform(data_now, "WorkBuddy") if isinstance(a, dict) and _same(a)]
+    # 选文件名：优先沿用已有账号行绑定的 vault 文件（覆盖原文件），否则用 uid.json
+    fname = f"{uid}.json"
+    if rows:
+        old_file = str(rows[0].get("file") or "")
+        base = os.path.basename(old_file)
+        if old_file.startswith("workbuddy-vault/cn/") and base.endswith(".json"):
+            fname = base
     vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
     os.makedirs(vdir, exist_ok=True)
-    fname = f"{uid}.json"
-    json.dump(doc, open(os.path.join(vdir, fname), "w", encoding="utf-8"), ensure_ascii=False)
+    doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
+           "auth": {"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
+                    "expiresAt": exp_sec, "domain": acc.get("domain") or "www.codebuddy.cn"},
+           "account": {"uid": uid, "nickname": nickname}}
+    with open(os.path.join(vdir, fname), "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
     file_rel = f"workbuddy-vault/cn/{fname}"
     aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()
     entry = {"id": aid, "platform": "WorkBuddy", "account": nickname, "accountId": uid, "file": file_rel,
              "present": True, "enabled": True, "healthy": True, "status": "active",
+             "refreshable": True, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
+    if exp_ms:
+        entry["expiresAtMs"] = exp_ms
+
     def _mut(data):
         # 账号查找走核心 accounts 模块（ARCHITECTURE 第五节：不得内联遍历 accounts）
-        existing = core("accounts").find_account(data, aid)
-        if existing:
-            existing.update({k: v for k, v in entry.items() if k != "createdAt"})
-        else:
-            data.setdefault("accounts", []).append(entry)
+        matched = [a for a in accounts.accounts_for_platform(data, "WorkBuddy") if isinstance(a, dict) and _same(a)]
+        if matched:
+            keeper = matched[0]
+            for loser in matched[1:]:
+                for k, v in loser.items():
+                    if k not in keeper or keeper.get(k) in (None, "", False):
+                        keeper[k] = v
+            if matched[1:]:
+                drop = {str(x.get("id") or "") for x in matched[1:]}
+                data["accounts"] = [a for a in (data.get("accounts") or []) if str(a.get("id") or "") not in drop]
+            upd = {k: v for k, v in entry.items() if k != "createdAt"}
+            upd["id"] = keeper.get("id") or aid
+            keeper.update(upd)
+            for k in ("refreshRevoked", "refreshRevokedAt", "lastError", "lastProbeError", "invalidReason"):
+                keeper.pop(k, None)
+            return True
+        data.setdefault("accounts", []).append(entry)
         return True
 
     ps.update_platform(_mut)

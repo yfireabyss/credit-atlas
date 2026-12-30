@@ -42,6 +42,33 @@ def _base_of(domain: str) -> str:
     return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
 
 
+def _choose_docs(directory: str, names: list[str], account_ids: set | None) -> set[str]:
+    """同一账号存在多份 vault 文档（历史重复）时，只续期「未 revoked、最近刷新」的那一份。"""
+    keys_filter = {str(x) for x in account_ids if x} if account_ids is not None else None
+    best: dict[str, tuple] = {}
+    for fname in names:
+        try:
+            with open(os.path.join(directory, fname), encoding="utf-8") as f:
+                doc = json.load(f)
+        except Exception:
+            continue
+        au = doc.get("auth") if isinstance(doc, dict) else None
+        if not isinstance(au, dict) or not au.get("refreshToken"):
+            continue
+        nickname = str((doc.get("account") or {}).get("nickname") or doc.get("accountId") or fname)
+        if keys_filter is not None:
+            if (str(doc.get("accountId") or "") not in keys_filter
+                    and str((doc.get("account") or {}).get("uid") or "") not in keys_filter
+                    and nickname not in keys_filter):
+                continue
+        key = str(doc.get("accountId") or (doc.get("account") or {}).get("uid") or fname)
+        score = (0 if au.get("refreshRevoked") is True else 1, int(doc.get("refreshedAtMs") or 0))
+        cur = best.get(key)
+        if cur is None or score > cur[0]:
+            best[key] = (score, fname)
+    return {v[1] for v in best.values()}
+
+
 async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = None, account_ids: set | None = None) -> list[dict]:
     settings = core("config").settings
     directory = _vault_dir(getattr(settings, "cred_dir", "") or "")
@@ -51,6 +78,7 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
         return []
     now = int(time.time() * 1000)
     results: list[dict] = []
+    chosen = _choose_docs(directory, names, account_ids)
 
     for fname in names:
         path = os.path.join(directory, fname)
@@ -69,6 +97,8 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
             keys = {str(x) for x in account_ids if x}
             if str(doc.get("accountId") or "") not in keys and str((doc.get("account") or {}).get("uid") or "") not in keys and nickname not in keys:
                 continue
+        if fname not in chosen:
+            continue
 
         base = _base_of(au.get("domain") or "")
         headers = {

@@ -376,20 +376,29 @@ def derive_device_id(uid: str, purpose: str, salt: str) -> str:
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
+    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。"""
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
     try:
-        names = [n for n in os.listdir(directory) if n.endswith(".json")]
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
     except OSError:
         return None
+    best = None
+    best_score = None
     for name in names:
         try:
-            doc = json.load(open(os.path.join(directory, name), encoding="utf-8"))
-            if str((doc.get("account") or {}).get("uid") or "") == str(account_id) or str(doc.get("accountId") or "") == str(account_id):
-                return {"doc": doc, "file": os.path.join(directory, name)}
+            with open(os.path.join(directory, name), encoding="utf-8") as f:
+                doc = json.load(f)
         except Exception as exc:
             _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
-    return None
+        if str((doc.get("account") or {}).get("uid") or "") != str(account_id) and str(doc.get("accountId") or "") != str(account_id):
+            continue
+        au = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
+        score = (0 if au.get("refreshRevoked") is True else 1, int(doc.get("refreshedAtMs") or 0))
+        if best is None or score > best_score:
+            best = {"doc": doc, "file": os.path.join(directory, name)}
+            best_score = score
+    return best
 
 
 def _region(domain: str) -> str:
