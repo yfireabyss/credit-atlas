@@ -139,7 +139,7 @@ async def api_platform_account_import(request: Request):
         target = _find_account(data, aid)
         if target is not None:
             probe_res = await _account_probe.probe_account(target)
-            _account_probe.apply_probe(target, probe_res)
+            _account_probe.apply_probe(target, probe_res, data)
             save_platform(data)
     except Exception:
         pass
@@ -342,7 +342,7 @@ async def api_platform_accounts_probe(request: Request):
         if not acc:
             return _err("账号不存在", 404)
         res = await _account_probe.probe_account(acc)
-        out = _account_probe.apply_probe(acc, res)
+        out = _account_probe.apply_probe(acc, res, data)
         save_platform(data)
         out["account"] = acc.get("account")
         out["error"] = out.get("error") or ""
@@ -354,7 +354,7 @@ async def api_platform_accounts_probe(request: Request):
     async def one(acc: dict) -> dict:
         async with sem:
             r = await _account_probe.probe_account(acc)
-        out = _account_probe.apply_probe(acc, r)
+        out = _account_probe.apply_probe(acc, r, data)
         out["account"] = acc.get("account")
         return out
 

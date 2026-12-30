@@ -271,6 +271,44 @@ def clear_on_success(acc: dict, model_id: str | None = None, is_free: bool = Fal
         return 0
 
 
+def clear_in_snapshot(data: dict, acc: dict) -> int:
+    """在**给定的 platform 快照**里清除该账号的账号级不可用记录（探活通过时调用）。
+
+    与 {@link on_probe_ok} 的区别：这里不落盘，只改内存里的那份快照。
+
+    为什么需要它：调用方（探活接口 / 授权完成后的探测）拿到的是一份 platform.json
+    快照，探测成功后若用 update_platform 原子清记录，随后的 save_platform(data)
+    又会把**旧快照整份写回**，auth 记录当场复活——账号明明探活 200，却仍被
+    blocked() 按 auth 永久挡在轮换外。清理与账号行写必须落在同一份快照上。
+    """
+    try:
+        box = data.get("accountAvailability")
+        if not isinstance(box, dict):
+            return 0
+        key_acct = make_key(acc, None, "account")
+        now = _now_ms()
+        n = 0
+        rec = box.get(key_acct)
+        if isinstance(rec, dict):
+            box.pop(key_acct, None)
+            n += 1
+        for k in list(box.keys()):
+            r = box.get(k)
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("accountId") or "") != _aid(acc):
+                continue
+            if str(r.get("platform") or "").lower() != _norm_plat(acc.get("platform")):
+                continue
+            until = int(r.get("recoverAtMs") or 0)
+            if until and until <= now and str(r.get("reason") or "") != "auth":
+                box.pop(k, None)
+                n += 1
+        return n
+    except Exception:
+        return 0
+
+
 def on_probe_ok(acc: dict) -> int:
     """账号探测通过：清除账号级 auth 记录与已到期记录；限流/余额由到期或请求成功恢复。"""
     try:
