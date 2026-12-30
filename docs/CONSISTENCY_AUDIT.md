@@ -290,3 +290,21 @@ Prompt 缓存实测（线上 t430，2026-12-30）：
 - 写方改到归档：`fetch_hosts.sh`（`$DATA/archive/hosts/{tokens,sessions}`、`archive/legacy/usage.sqlite`、`archive/analysis/session-map.json`）、`analyze_efficiency.py`、`build_session_map.py`、`build_trae_map.py`、`migrate_phone.py` 及 7 个 audit_*.py。
 - 管理接口：`GET /api/data/archive/status`（各分区文件数/字节 + `leftover`）、`POST /api/data/archive/migrate`。
 - 已线上执行迁移：`analysis 4 / hosts 6 / legacy 4(+task-plugins) / reference 1`，`leftover: []`；`/api/platform/accounts`、`/api/dashboard`、`/api/platform/audit`、`/api/hot-reload/status`、`/api/platform/accounts/keepalive`、`duplicates` 全部 200，`loaded=11 failed=0`。239 passed，guard PASS。
+
+## 十四、deepseek-web 插件按新文档收口（2026-12-30）
+
+对照 PLUGIN_SPEC 第 8/10/10b 节与 ARCHITECTURE 第五节最新口径逐条核对 deepseek-web 插件：
+
+| 检查项 | 结果 |
+|---|---|
+| `core("...")` 白名单 | ✓ 只用 `config` / `platform_state` / `accounts` / `error_log` |
+| 禁止 `save_platform(` 整份覆盖 | ✓ 走 `platform_state.update_platform` |
+| 禁止插件写 `healthy`/`status` | ✓ 未写（探测写回由核心 `apply_probe`） |
+| 账号查找不内联 | ✓ 走 `accounts.find_account_by_any` / `accounts_for_platform` |
+| 落盘缓存归 `DATA_DIR/cache/` | 本插件无落盘缓存（无跨重启缓存需求），无需迁移；PoW wasm 用 `deepseek_web_assets/` 静态资产，不是缓存 |
+| 静默 `except: pass` | 3 处整改：`deepseek_web.py` provider 注册失败 → `provider_register_failed`；`direct.wait_file_ready` 轮询失败 → `deepseek_file_ready_poll_failed`（只记一次）；`chat_direct` 内联图片上传失败 → `deepseek_inline_image_upload_failed` |
+| `count_tokens` 钩子 | 未补（可选钩子）：deepseek-web 无官方 token 计数接口，核心回退本地估算 |
+
+文档：PLUGIN_SPEC 第 11 节「插件专有身份键」补 DeepSeek web端 行（手机号提取，已在 `identity_keys` 钩子实现）。
+
+验证：239 passed，`guard.sh PASS`；生产 `loaded=11 failed=0`，`/api/plugins/deepseek-web` 200（accounts 1）。

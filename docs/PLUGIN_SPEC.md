@@ -374,6 +374,7 @@ DATA_DIR/logs/
    - WorkBuddy：`device.sourceMachineId` / `device.machineId`
    - Trae：`accountId` / `userId`
    - MiniMax：`account`（手机号）/ `credential.phone`
+   - DeepSeek web端：`accountId` / `account` 里的 11 位手机号（`deepseek-web-18653762913` → `18653762913`）
 
 同一平台内任一键命中即判为重复；`present=False` 或 `account=unknown` 的占位行不参与判定。
 
