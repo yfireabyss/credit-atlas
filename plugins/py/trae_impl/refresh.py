@@ -20,6 +20,26 @@ from ._core import core
 
 TRAE_CLIENT_ID = "ono9krqynydwx5"
 EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
+# 新契约（2026-12-30 实测）：带 DevicePublicKey 的凭据要走这个端点，续期时附 DeviceProof 签名
+NEW_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
+NEW_HOST = "https://api.trae.cn"
+
+
+def _sign_device_proof(private_key_pem: str, refresh_token: str, path: str = NEW_EXCHANGE_PATH):
+    """按客户端 _Te() 口径生成 DeviceProof：canonical = [POST, path, clientID, refreshToken, ts, nonce] 换行拼接，
+    ECDSA-P256-SHA256 签名（DER），base64。返回 {Signature, Timestamp, Nonce}。"""
+    import base64
+    import secrets as _secrets
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    key = serialization.load_pem_private_key(private_key_pem.encode(), password=None)
+    ts = int(time.time())
+    nonce = _secrets.token_hex(16)
+    canonical = "\n".join(["POST", path, TRAE_CLIENT_ID, refresh_token, str(ts), nonce])
+    der = key.sign(canonical.encode(), ec.ECDSA(hashes.SHA256()))
+    return {"Signature": base64.b64encode(der).decode(), "Timestamp": ts, "Nonce": nonce}
 
 
 # refresh token 一次性轮换：同一插件内不允许两轮续期并发，避免读旧 token / 覆盖写回
@@ -75,11 +95,40 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
 
     for name, c in picked.items():
         host = str(c.get("host") or "https://api.trae.cn").rstrip("/")
+        url = f"{host}{EXCHANGE_PATH}"
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
         body = {"ClientID": TRAE_CLIENT_ID, "ClientSecret": "-",
                 "RefreshToken": str(c.get("refreshToken") or ""), "UserID": str(c.get("userId") or "")}
+        priv = str(c.get("devicePrivateKey") or "")
+        if priv:
+            # 新契约：DeviceInfo（带 DevicePublicKey）+ DeviceProof，走新端点
+            try:
+                proof = _sign_device_proof(priv, str(c.get("refreshToken") or ""))
+            except Exception as exc:
+                _log_error("trae_device_proof_sign_failed", exc, account=name)
+                proof = None
+            if proof is not None:
+                host_new = NEW_HOST
+                url = f"{host_new}{NEW_EXCHANGE_PATH}"
+                headers["x-cloudide-token"] = ""
+                body = {
+                    "ClientID": TRAE_CLIENT_ID, "ClientSecret": "",
+                    "RefreshToken": str(c.get("refreshToken") or ""),
+                    "DeviceInfo": {
+                        "DeviceID": str(c.get("deviceId") or "0"),
+                        "MachineID": str(c.get("machineId") or ""),
+                        "PlatformCode": "IDE_PC", "DeviceType": "PC", "DeviceName": "fireabyss-pc",
+                        "DeviceModel": "", "ClientVersion": "1.107.1",
+                        "DevicePublicKey": str(c.get("devicePublicKey") or ""),
+                        "DeviceBrand": "", "DeviceCPU": "",
+                        "OSInfo": "linux", "OSVersion": "Ubuntu 26.04.1 LTS",
+                    },
+                    "DeviceProof": proof,
+                    "IDEVersion": "1.107.1",
+                }
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(f"{host}{EXCHANGE_PATH}", json=body)
+                resp = await client.post(url, json=body, headers=headers)
             try:
                 doc = resp.json()
             except Exception:

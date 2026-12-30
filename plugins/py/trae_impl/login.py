@@ -11,6 +11,44 @@ TRAE_APP_VERSION = "1.107.1"
 TRAE_PLUGIN_VERSION = "2.3.110868"
 TRAE_CALLBACK_URL = "http://127.0.0.1:1/authorize"
 TRAE_EXCHANGE_PATH = "/trae/api/v3/oauth/ExchangeToken"
+TRAE_DEVICE_NAME = "fireabyss-pc"
+TRAE_OS_INFO = "linux"
+TRAE_OS_VERSION = "Ubuntu 26.04.1 LTS"
+
+
+def _gen_device_key() -> tuple[str, str]:
+    """生成 EC P-256 设备密钥对（PKCS#8 私钥 / SPKI 公钥 PEM）。
+
+    ⚠️ 新契约（实测 2026-12-30）：ExchangeToken 的 DeviceInfo 必须带 DevicePublicKey（客户端
+    exchangeTokenByAuthCode 的真实请求体，见本机 Trae CN 客户端日志 main.log 第 307 行）。
+    服务端把这个公钥与账号绑定：续期要用同一把私钥签 DeviceProof，所以私钥必须随凭据落盘。
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    priv = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
+    pub = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    return priv, pub
+
+
+def _device_info(session: dict) -> dict:
+    """按客户端 exchangeTokenByAuthCode 的 DeviceInfo 字段逐项组装。"""
+    return {
+        "DeviceID": str(session.get("deviceId") or "0"),
+        "MachineID": str(session.get("machineId") or ""),
+        "PlatformCode": "IDE_PC",
+        "DeviceType": "PC",
+        "DeviceName": TRAE_DEVICE_NAME,
+        "DeviceModel": "",
+        "ClientVersion": str(session.get("appVersion") or TRAE_APP_VERSION),
+        "DevicePublicKey": str(session.get("devicePublicKey") or ""),
+        "DeviceBrand": "",
+        "DeviceCPU": "",
+        "OSInfo": TRAE_OS_INFO,
+        "OSVersion": TRAE_OS_VERSION,
+    }
 
 
 def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
@@ -36,12 +74,18 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     code_challenge = al._b64url(hashlib.sha256(code_verifier.encode("ascii")).digest())
     login_id = al._new_login_id("trae")
     trace_id = str(uuid.uuid4())
-    machine_id = hashlib.sha256(f"credit-atlas-login:{login_id}".encode()).hexdigest()[:32]
+    # 客户端口径：machine_id 是 64 位 hex、device_id 是 15 位十进制数字（16 位会被风控拒）。
+    machine_id = secrets.token_hex(32)
+    device_id = str(secrets.randbelow(9 * 10 ** 14) + 10 ** 14)
+    try:
+        device_priv, device_pub = _gen_device_key()
+    except Exception:  # 无 cryptography 时退化为不带公钥（老流程）
+        device_priv, device_pub = "", ""
     params = {
         "login_version": "1", "auth_from": "trae", "login_channel": "native_ide",
         "plugin_version": TRAE_PLUGIN_VERSION, "auth_type": "code", "client_id": TRAE_CLIENT_ID,
         "redirect": "0", "login_trace_id": trace_id, "auth_callback_url": TRAE_CALLBACK_URL,
-        "machine_id": machine_id, "device_id": "0", "x_device_id": "0", "x_machine_id": machine_id,
+        "machine_id": machine_id, "device_id": device_id, "x_device_id": device_id, "x_machine_id": machine_id,
         "x_device_type": "linux", "x_app_version": TRAE_APP_VERSION, "x_app_type": "stable",
         "code_challenge": code_challenge, "code_challenge_method": "S256",
         "doubao_passport": "1", "loginScope": "toc",
@@ -52,7 +96,8 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     al._SESSIONS[login_id] = {
         "platform": "Trae", "loginId": login_id, "codeVerifier": code_verifier,
         "codeChallenge": code_challenge, "traceId": trace_id, "machineId": machine_id,
-        "deviceId": "0", "authUrl": auth_url, "authCode": "", "state": login_id,
+        "deviceId": device_id, "devicePublicKey": device_pub, "devicePrivateKey": device_priv,
+        "authUrl": auth_url, "authCode": "", "state": login_id,
         "authMode": "code",
         "createdAtMs": al._now_ms(), "expiresAtMs": al._now_ms() + al.LOGIN_TTL_MS,
         "done": False, "error": "", "account": None,
@@ -194,11 +239,11 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
     al = core("account_login")
     if not session.get("authCode"):
         return {"done": False, "pendingMessage": "请先在浏览器完成授权，并把页面显示的授权码粘贴到输入框，再点「我已完成授权」。"}
+    # 与客户端 exchangeTokenByAuthCode 的真实请求体一致（无 ClientSecret；DeviceInfo 带 DevicePublicKey）
     body = {
-        "ClientID": TRAE_CLIENT_ID, "ClientSecret": "-", "AuthCode": session["authCode"],
+        "ClientID": TRAE_CLIENT_ID, "AuthCode": session["authCode"],
         "CodeVerifier": session["codeVerifier"],
-        "DeviceInfo": {"DeviceID": session.get("deviceId") or "0", "MachineID": session["machineId"],
-                       "PlatformCode": "IDE_PC", "DeviceType": "PC", "ClientVersion": TRAE_APP_VERSION},
+        "DeviceInfo": _device_info(session),
         "IDEVersion": TRAE_APP_VERSION,
     }
     base_host = str(session.get("exchangeHost") or TRAE_HOST).rstrip("/")
@@ -250,6 +295,10 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
     return {"done": True, "account": {
         "accessToken": token, "refreshToken": refresh_token, "expiresAtMs": expires_at_ms,
         "userId": account_id, "accountName": account_name, "host": TRAE_HOST,
+        "devicePrivateKey": session.get("devicePrivateKey") or "",
+        "devicePublicKey": session.get("devicePublicKey") or "",
+        "deviceId": session.get("deviceId") or "",
+        "machineId": session.get("machineId") or "",
     }}
 
 
@@ -289,16 +338,18 @@ def persist_account(acc: dict) -> dict:
     except Exception:
         pool = {"version": 1, "credentials": []}
     creds = pool.setdefault("credentials", [])
+    dev = {k: acc.get(k) for k in ("devicePrivateKey", "devicePublicKey", "deviceId", "machineId") if acc.get(k)}
     for c in creds:
         if str(c.get("userId")) == uid:
             c.update({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
                       "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
                       "expiresAtMs": acc.get("expiresAtMs")})
+            c.update(dev)   # 设备私钥必须随凭据保存，否则续期签不出 DeviceProof（20405）
             break
     else:
         creds.append({"accessToken": acc.get("accessToken"), "refreshToken": acc.get("refreshToken") or "",
                       "userId": uid, "accountName": name, "host": acc.get("host") or "https://api.trae.cn",
-                      "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login"})
+                      "expiresAtMs": acc.get("expiresAtMs"), "edition": "cn", "source": "login", **dev})
     os.makedirs(settings.cred_dir, exist_ok=True)
     json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False)
     file_rel = ".trae-auth.cn.json"

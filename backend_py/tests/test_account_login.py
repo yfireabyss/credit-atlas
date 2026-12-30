@@ -241,3 +241,43 @@ def test_expired_session_not_restored(monkeypatch, tmp_path):
     al._SESSIONS.clear()
     al._load_sessions()
     assert lid not in al._SESSIONS
+
+
+def test_trae_login_embeds_device_public_key_and_15digit_device_id():
+    """新契约：授权时生成 EC P-256 设备密钥，ExchangeToken 的 DeviceInfo 必须带 DevicePublicKey。"""
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    sess = al._SESSIONS[r["loginId"]]
+    assert "BEGIN PUBLIC KEY" in sess["devicePublicKey"]
+    assert "BEGIN PRIVATE KEY" in sess["devicePrivateKey"]
+    assert len(sess["machineId"]) == 64 and all(c in "0123456789abcdef" for c in sess["machineId"])
+    assert sess["deviceId"].isdigit() and len(sess["deviceId"]) == 15
+    from urllib.parse import parse_qs, urlsplit
+    q = parse_qs(urlsplit(r["authUrl"]).query)
+    assert q["device_id"][0] == sess["deviceId"] and q["x_device_id"][0] == sess["deviceId"]
+    assert len(q["machine_id"][0]) == 64
+
+
+def test_trae_poll_sends_device_public_key_in_deviceinfo(monkeypatch):
+    _clear()
+    r = asyncio.run(trae_login.start_trae_login())
+    lid = r["loginId"]
+    calls = []
+
+    async def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if "ExchangeToken" in url:
+            return 200, {"Result": {"Token": "tok", "RefreshToken": "ref", "TokenExpireAt": 1790000000000}}
+        return 200, {"Result": {"UserID": "1", "ScreenName": "X"}}
+
+    monkeypatch.setattr(al, "_request_json", fake_request)
+    assert al.submit_login_code(lid, "abcdefgh12345678")["ok"] is True
+    done = asyncio.run(al.poll_login(lid))
+    assert done["state"] == "done"
+    body = [c for c in calls if "ExchangeToken" in c[1]][0][2]["json"]
+    di = body["DeviceInfo"]
+    assert di["DevicePublicKey"].startswith("-----BEGIN PUBLIC KEY-----")
+    assert di["PlatformCode"] == "IDE_PC" and di["OSInfo"] == "linux"
+    assert "ClientSecret" not in body
+    # 换来的账号要带设备密钥（persist_account 会落盘）
+    assert "BEGIN PRIVATE KEY" in done["account"]["devicePrivateKey"]
