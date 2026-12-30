@@ -17,6 +17,19 @@ from .. import provider_hub
 router = APIRouter()
 
 
+def _cst_date(ts: object) -> str:
+    """UTC ISO 时间字符串（checkins 的 finishedAt/startedAt）→ 北京时区日期 YYYY-MM-DD。"""
+    raw = str(ts or "").strip()
+    if not raw:
+        return ""
+    try:
+        return (datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S")
+                .replace(tzinfo=timezone.utc)
+                .astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d"))
+    except ValueError:
+        return raw[:10]
+
+
 AUTO_MODE_META = [
     ("auto-free", "免费优先", "按用户自定义模型库顺序尝试，默认优先 0 倍率免费模型"),
     ("auto-speed", "速度优先", "按用户自定义模型库顺序尝试，默认优先低费率 Flash 模型"),
@@ -199,12 +212,28 @@ async def api_platform_overview(request: Request):
 
     # 今日签到统计（北京时区日期）
     day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-    today_checkins = [c for c in (data.get("checkins") or []) if str(c.get("finishedAt") or c.get("startedAt") or "").startswith(day)]
+    # checkins 的 finishedAt/startedAt 是 UTC ISO 字符串；直接 startswith(day) 只匹配
+    # UTC 当天 00:00Z 之后的记录，等于把 CST 00:00–08:00 的签到漏掉。必须换算到 CST 再比日期。
+    today_checkins = [c for c in (data.get("checkins") or [])
+                      if _cst_date(c.get("finishedAt") or c.get("startedAt")) == day]
     ok_status = {"claimed", "success", "ok", "成功", "成功领取"}
     claimed_list = [c for c in today_checkins if c.get("ok") is True and str(c.get("status") or "").lower() in ok_status]
+    already_list = [c for c in today_checkins if str(c.get("status") or "").lower() == "already"]
+    failed_list = [c for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"]
+
+    def _acct_key(c: dict) -> str:
+        return f"{c.get('platform') or ''}|{c.get('accountId') or c.get('account') or ''}"
+
+    claimed_accounts = {_acct_key(c) for c in claimed_list}
+    already_accounts = {_acct_key(c) for c in already_list}
+    # 成功账号 = 今日「成功领取」或「已签（今天已领过）」的去重账号
+    success_accounts = claimed_accounts | already_accounts
+    attempted_accounts = {_acct_key(c) for c in today_checkins}
+    failed_accounts = attempted_accounts - success_accounts
+
     by_account = {}
     for c in claimed_list:
-        k = f"{c.get('platform') or ''}|{c.get('accountId') or c.get('account') or ''}"
+        k = _acct_key(c)
         by_account[k] = max(by_account.get(k) or 0, float(c.get("credit") or 0))
 
     # 24h 网关请求统计
@@ -222,10 +251,14 @@ async def api_platform_overview(request: Request):
                          "expired": expired,
                          "byPlatform": list(by_platform.values())},
             "checkins": {"today": len(today_checkins),
+                         "attemptedAccounts": len(attempted_accounts),
                          "claimed": len(claimed_list),
-                         "already": sum(1 for c in today_checkins if c.get("status") == "already"),
-                         "failed": sum(1 for c in today_checkins if c.get("ok") is not True and c.get("status") != "unsupported"),
-                         "successAccounts": len(by_account),
+                         "already": len(already_list),
+                         "failed": len(failed_list),
+                         "claimedAccounts": len(claimed_accounts),
+                         "alreadyAccounts": len(already_accounts),
+                         "successAccounts": len(success_accounts),
+                         "failedAccounts": len(failed_accounts),
                          "gainedToday": round(sum(by_account.values()), 2)},
             "gateway": {"requests24h": cnt24,
                         "successRate": round(ok24 / cnt24 * 1000) / 10 if cnt24 else 100,

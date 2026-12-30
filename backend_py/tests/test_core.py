@@ -386,3 +386,46 @@ def test_data_paths_archive_resolve_and_migrate(monkeypatch, tmp_path):
     # 幂等
     r2 = data_paths.migrate()
     assert r2["moved"] == []
+
+
+def test_overview_checkins_use_cst_date_and_account_counts(monkeypatch):
+    """今日签到按北京时间切日；成功账号 = claimed ∪ already 去重，失败按账号计。"""
+    import asyncio
+    from app.routers import platform_settings as ps_router
+    monkeypatch.setattr(ps_router, "_require_admin", lambda request: ({"user": "admin"}, None))
+    # 02:00Z = 10:00 CST 今天；23:30Z 昨天 = 07:30 CST 今天（属于今天）；15:00Z 昨天 = 23:00 CST 昨天
+    data = {"accounts": [], "settings": {}, "upstreams": [], "virtualKeys": [],
+            "checkins": [
+                {"platform": "WorkBuddy", "account": "a", "accountId": "1", "ok": True,
+                 "status": "claimed", "credit": 100, "finishedAt": "2026-12-30T00:10:00.000Z"},
+                {"platform": "WorkBuddy", "account": "a", "accountId": "1", "ok": True,
+                 "status": "claimed", "credit": 100, "finishedAt": "2026-12-30T01:10:00.000Z"},
+                {"platform": "WorkBuddy", "account": "b", "accountId": "2", "ok": True,
+                 "status": "already", "finishedAt": "2026-12-29T16:30:00.000Z"},
+                {"platform": "Trae", "account": "c", "accountId": "3", "ok": False,
+                 "status": "invalid", "finishedAt": "2026-12-30T00:20:00.000Z"},
+                {"platform": "Trae", "account": "c", "accountId": "3", "ok": False,
+                 "status": "failed", "finishedAt": "2026-12-30T00:30:00.000Z"},
+                {"platform": "Trae", "account": "d", "accountId": "4", "ok": False,
+                 "status": "failed", "finishedAt": "2026-12-29T15:00:00.000Z"},
+            ]}
+    monkeypatch.setattr(ps_router, "get_platform", lambda: data)
+    monkeypatch.setattr(ps_router.db, "one", lambda sql, args=None: {"count": 0, "ok": 0})
+    monkeypatch.setattr(ps_router.db, "query", lambda sql, args=None: [])
+    import datetime
+    fixed = datetime.datetime(2026, 12, 30, 2, 0, 0, tzinfo=datetime.timezone.utc)
+
+    class _DT(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    monkeypatch.setattr(ps_router, "datetime", _DT)
+    res = asyncio.run(ps_router.api_platform_overview(type("R", (), {})()))
+    c = res["checkins"]
+    assert c["today"] == 5, c
+    assert c["claimed"] == 2 and c["already"] == 1 and c["failed"] == 2, c
+    assert c["successAccounts"] == 2, c
+    assert c["attemptedAccounts"] == 3, c
+    assert c["failedAccounts"] == 1, c
+    assert c["gainedToday"] == 100.0, c

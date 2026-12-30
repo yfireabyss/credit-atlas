@@ -571,7 +571,7 @@ async function renderOverview(){
     +'<article class="card pulse-main"><div class="pulse-kicker">运行态势 · '+esc(new Date().toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit',weekday:'short'}))+'</div>'
     +'<div class="pulse-hero"><span class="pulse-num">'+pct(rate)+'</span><span class="pulse-label">账号健康度</span></div>'
     +'<div class="pulse-bar"><i class="'+healthTone+'" style="width:'+Math.max(0,Math.min(100,rate)).toFixed(1)+'%"></i></div>'
-    +'<div class="pulse-meta"><span><b>'+fmt(healthy)+'</b> / '+fmt(total)+' 健康</span><span><b>'+fmt(a.enabled)+'</b> 已启用</span><span>今日签到 <b>'+fmt(c.today)+'</b></span></div>'
+    +'<div class="pulse-meta"><span><b>'+fmt(healthy)+'</b> / '+fmt(total)+' 健康</span><span><b>'+fmt(a.enabled)+'</b> 已启用</span><span>今日签到成功 <b>'+fmt(c.successAccounts)+'</b> 个账号</span></div>'
     +'</article>'
     +'<div class="pulse-chain" aria-label="运行链路">'
     +chainStep('账号','ok',fmt(total)+' 个账号', 'accounts')
@@ -584,7 +584,7 @@ async function renderOverview(){
   html+='<section class="kpi-grid">'
     +'<article class="card kpi" style="--accent:var(--blue);--glow:rgba(134,182,255,.07)"><div class="kpi-top"><span>账号总数</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value">'+fmt(total)+'</div><div class="kpi-foot"><b>'+fmt(a.enabled)+'</b> 个已启用</div></article>'
     +'<article class="card kpi" style="--accent:var(--mint);--glow:rgba(127,227,196,.06)"><div class="kpi-top"><span>账号健康度</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value">'+pct(rate)+'</div><div class="kpi-foot"><b>'+fmt(healthy)+'</b> / '+fmt(total)+' 个健康账号</div></article>'
-    +'<article class="card kpi" style="--accent:var(--amber);--glow:rgba(242,199,107,.07)"><div class="kpi-top"><span>今日签到</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(c.today)+'</div><div class="kpi-foot"><b>'+fmt(c.claimed)+'</b> 已领取 · '+fmt(c.already)+' 已签 · '+fmt(c.failed)+' 失败</div></article>'
+    +'<article class="card kpi" style="--accent:var(--amber);--glow:rgba(242,199,107,.07)"><div class="kpi-top"><span>今日签到成功</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(c.successAccounts)+'</div><div class="kpi-foot">'+fmt(c.attemptedAccounts)+' 个账号尝试 · <b>'+fmt(c.claimedAccounts)+'</b> 已领取 · '+fmt(c.alreadyAccounts)+' 已签 · <b style="color:var(--red)">'+fmt(c.failedAccounts)+' 个账号失败</b></div></article>'
     +'<article class="card kpi" style="--accent:var(--violet);--glow:rgba(182,164,255,.07)"><div class="kpi-top"><span>24h 网关请求</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(g.requests24h)+'</div><div class="kpi-foot">成功率 <b>'+pct(okRate)+'</b></div></article></section>';
 
   // 3) 双栏明细
