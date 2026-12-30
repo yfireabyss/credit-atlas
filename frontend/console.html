@@ -611,7 +611,7 @@ function autoManagePanel(s){
     +'<label class="check"><input type="checkbox" name="checkinEnabled" '+(s.checkinEnabled?'checked':'')+'>启用自动签到（每间隔按设定分钟逐一签到一个待签账号，当天已签跳过）</label>'
     +'<label class="check"><input type="checkbox" name="refreshEnabled" '+(s.refreshEnabled?'checked':'')+'>启用自动续期（各账号按自身到期时间，在到期前设定分钟数自动续期）</label>'
     +'<label class="check"><input type="checkbox" name="ownerAck" '+(ack?'checked':'')+'>确认本服务是这些账号唯一的签到 / 续期写入者（其它程序已停止）</label>'
-    +'<div class="field-help" style="grid-column:1/-1;margin-top:-2px">当前参与自动签到的账号 <b>'+fmt(autoAcc)+'</b> 个（可在账号「编辑」里单独开关「允许自动签到」）；可自动续期的账号 <b>'+fmt(refreshable)+'</b> 个（凭据带 refreshToken）。</div>'
+    +'<div class="field-help" style="grid-column:1/-1;margin-top:-2px">当前参与自动签到的账号 <b id="auto-manage-acc">'+fmt(autoAcc)+'</b> 个（可在账号「编辑」里单独开关「允许自动签到」）；可自动续期的账号 <b id="auto-manage-refreshable">'+fmt(refreshable)+'</b> 个（凭据带 refreshToken）。</div>'
     +'<div class="form-actions" style="grid-column:1/-1;border-top:0;padding-top:0"><button type="submit" class="btn primary">'+icon('checkin')+'保存自动管理</button></div></form></div></section>';
 }
 async function renderAccounts(){
@@ -709,12 +709,12 @@ function checkinSection(accounts,history,settings){
     +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>今日获取积分</span><i class="kpi-icon">'+icon('bolt')+'</i></div><div class="kpi-value">'+fmt(gainedToday)+'</div><div class="kpi-foot">今日签到成功领取累计（已领取不重复累计）</div></article>'
     +'<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>今日成功领取积分账号</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(okAccountKeys)+'</div><div class="kpi-foot">成功领取积分的账号数（去重）</div></article>'
     +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>今日已成功签到</span><i class="kpi-icon">'+icon('success')+'</i></div><div class="kpi-value">'+fmt(okToday)+'</div><div class="kpi-foot">仅统计成功领取积分的记录（不含已签）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>参与自动签到</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value">'+fmt(autoReady)+'</div><div class="kpi-foot">已启用且允许自动签到的账号</div></article>'
+    +'<article class="card kpi" style="--accent:var(--violet)"><div class="kpi-top"><span>参与自动签到</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value" id="kpi-checkin-autoready">'+fmt(autoReady)+'</div><div class="kpi-foot">已启用且允许自动签到的账号</div></article>'
     +'</div>';
   // 自动签到总开关 + 每账号独立开关
   html+='<div class="card" style="border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px;background:rgba(127,227,196,.03)">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">'
-    +'<div><b style="font-size:13px">自动签到</b> <span class="badge '+(autoEnabled?'ok':'no-dot')+' no-dot">'+(autoEnabled?'已开启':'已关闭')+'</span>'
+    +'<div><b style="font-size:13px">自动签到</b> <span id="auto-checkin-badge" class="badge '+(autoEnabled?'ok':'no-dot')+' no-dot">'+(autoEnabled?'已开启':'已关闭')+'</span>'
     +'<div class="field-help" style="margin:4px 0 0">默认开启，仅对「已启用且允许自动签到」的账号执行；关闭后停止全部自动签到（手动签到不受影响），可随时重新开启。</div></div>'
     +'<label class="check" style="min-height:28px"><input type="checkbox" data-action="toggle-auto-checkin" '+(autoEnabled?'checked':'')+'><span>启用自动签到</span></label>'
     +'</div></div>';
@@ -745,6 +745,32 @@ function refreshAccountsTable(){
   var count=document.getElementById('account-count');
   if(count)count.textContent=accountCountText();
 }
+// 签到区与自动管理面板里的账号派生计数：改动账号开关后同样要就地跟着变，
+// 不然局部刷新只换了表格，旁边几个数字还是旧的。
+function updateAccountDerivedCounters(){
+  var list=cache.accounts||[];
+  var autoReady=list.filter(function(a){return a.enabled!==false&&a.present!==false&&(a.checkinEnabled!==undefined?a.checkinEnabled:(a.checkin&&a.checkin.enabled)!==false)}).length;
+  var refreshable=list.filter(function(a){return a.refreshable===true}).length;
+  var set=function(id,v){var el=document.getElementById(id);if(el)el.textContent=fmt(v)};
+  set('kpi-checkin-autoready',autoReady);
+  set('auto-manage-acc',autoReady);
+  set('auto-manage-refreshable',refreshable);
+}
+function reloadAccountsLocal(highlightId){
+  return api('/api/platform/accounts').then(function(payload){
+    var list=rows(payload);
+    if(Array.isArray(list)&&list.length){cache.accounts=list;state.accounts=list}
+    refreshAccountsTable();updateAccountKpis();updateAccountDerivedCounters();
+    if(!highlightId)return null;
+    var hit=cache.accounts.find(function(x){return String(x.id)===String(highlightId)})||null;
+    var q=String(highlightId).replace(/"/g,'\\"');
+    var ckTr=document.querySelector('tr[data-checkin-account="'+q+'"]');
+    if(ckTr&&hit)ckTr.outerHTML=checkinRowHtml(hit);
+    var tr=document.querySelector('tr[data-account-row="'+q+'"]');
+    if(tr){tr.classList.add('row-fresh');setTimeout(function(){tr.classList.remove('row-fresh')},2400)}
+    return hit;
+  }).catch(function(){return null});
+}
 // 授权（新增或重新授权）成功后的就地刷新：只更新被授权的那一个账号，
 // 表格、KPI 与签到行各自重绘，搜索词、平台筛选与页面滚动位置全部保留。
 function updateAccountKpis(){
@@ -773,7 +799,7 @@ async function refreshAccountAfterGrant(accountId,account){
     for(var i=0;i<cache.accounts.length;i++){if(String(cache.accounts[i].id)===key){idx=i;break}}
     if(idx>=0){cache.accounts[idx]=Object.assign({},cache.accounts[idx],account,{id:cache.accounts[idx].id});fresh=cache.accounts[idx]}
   }
-  refreshAccountsTable();updateAccountKpis();
+  refreshAccountsTable();updateAccountKpis();updateAccountDerivedCounters();
   if(fresh){
     var q=String(fresh.id).replace(/"/g,'\\"');
     var ckTr=document.querySelector('tr[data-checkin-account="'+q+'"]');
@@ -1472,9 +1498,9 @@ async function renderFreezes(){
   }).join('');
   var html=pageHead('限流冻结看板','查看各账号-模型的限流/冻结状态、恢复倒计时，并可一键测试是否恢复。','<button class="btn" data-action="refresh-view">'+icon('refresh')+'刷新</button>');
   html+='<section class="kpi-grid" style="margin-bottom:16px">'
-    +'<article class="card kpi" style="--accent:var(--red)"><div class="kpi-top"><span>冻结中</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value">'+fmt(active.length)+'</div><div class="kpi-foot">账号-模型冻结中（仅影响该账号该模型）</div></article>'
-    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>已到期待恢复</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value">'+fmt(expired.length)+'</div><div class="kpi-foot">到期后下次巡检/调用自动恢复</div></article>'
-    +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>冻结记录总数</span><i class="kpi-icon">'+icon('audit')+'</i></div><div class="kpi-value">'+fmt(list.length)+'</div><div class="kpi-foot">'+(lp?'最近巡检 '+esc(dt(lp.lastRunAt)):'尚未巡检')+'</div></article>'
+    +'<article class="card kpi" style="--accent:var(--red)"><div class="kpi-top"><span>冻结中</span><i class="kpi-icon">'+icon('shield')+'</i></div><div class="kpi-value" id="kpi-freeze-active">'+fmt(active.length)+'</div><div class="kpi-foot">账号-模型冻结中（仅影响该账号该模型）</div></article>'
+    +'<article class="card kpi" style="--accent:var(--mint)"><div class="kpi-top"><span>已到期待恢复</span><i class="kpi-icon">'+icon('checkin')+'</i></div><div class="kpi-value" id="kpi-freeze-expired">'+fmt(expired.length)+'</div><div class="kpi-foot">到期后下次巡检/调用自动恢复</div></article>'
+    +'<article class="card kpi" style="--accent:var(--amber)"><div class="kpi-top"><span>冻结记录总数</span><i class="kpi-icon">'+icon('audit')+'</i></div><div class="kpi-value" id="kpi-freeze-total">'+fmt(list.length)+'</div><div class="kpi-foot">'+(lp?'最近巡检 '+esc(dt(lp.lastRunAt)):'尚未巡检')+'</div></article>'
     +'</section>';
   html+='<section class="card" id="freezes-card"><div class="card-head"><div><h3>限流/冻结账号-模型</h3><p>倒计时每秒刷新；「测试」会以该账号发一次最小请求验证是否可用，可用则立即解冻。</p></div>'
     +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'
@@ -1483,25 +1509,28 @@ async function renderFreezes(){
     +'<span id="freeze-filter-count" class="muted" style="font-size:12px"></span></div></div>'
     +'<div class="table-wrap"><table class="table responsive-table"><thead><tr><th>账号</th><th>模型</th><th>原因</th><th>恢复时间</th><th>倒计时</th><th>操作</th></tr></thead><tbody>'
     +(rowsHtml||'<tr><td colspan="6" class="muted">当前没有冻结的账号-模型。</td></tr>')+'</tbody></table></div></section>';
-  // 平台/模型级联筛选：先按平台过滤，再让模型下拉只显示该平台下存在的模型
-  var fp=document.getElementById('freeze-filter-platform');
-  var fm=document.getElementById('freeze-filter-model');
-  var fc=document.getElementById('freeze-filter-count');
+  // 平台/模型级联筛选：先按平台过滤，再让模型下拉只显示该平台下存在的模型。
+  // 筛选直接读当前表格里的行，避免解冻后拿渲染期的快照当成真值。
   function applyFreezeFilter(){
+    var fp=document.getElementById('freeze-filter-platform');
+    var fm=document.getElementById('freeze-filter-model');
+    var fc=document.getElementById('freeze-filter-count');
     if(!fp||!fm)return;
+    var trs=Array.prototype.slice.call(document.querySelectorAll('[data-freeze-row]'));
     var p=fp.value,m=fm.value,n=0;
-    var avail=[...new Set(allRows.filter(function(r){return !p||String(r.platform||'')===p}).map(function(r){return String(r.modelId||'')}).filter(Boolean))].sort();
+    var avail=[...new Set(trs.filter(function(tr){return !p||(tr.getAttribute('data-freeze-platform')||'')===p}).map(function(tr){return tr.getAttribute('data-freeze-model-name')||''}).filter(Boolean))].sort();
     if(m&&!avail.includes(m)){fm.value='';m='';}
     fm.querySelectorAll('option:not([value=""])').forEach(function(o){o.hidden=!avail.includes(o.value)});
-    document.querySelectorAll('[data-freeze-row]').forEach(function(tr){
+    trs.forEach(function(tr){
       var rp=tr.getAttribute('data-freeze-platform')||'',rm=tr.getAttribute('data-freeze-model-name')||'';
       var show=(!p||rp===p)&&(!m||rm===m);tr.style.display=show?'':'none';if(show)n++;
     });
-    if(fc)fc.textContent='显示 '+n+' / '+allRows.length+' 条';
+    if(fc)fc.textContent='显示 '+n+' / '+trs.length+' 条';
   }
-  if(fp)fp.addEventListener('change',applyFreezeFilter);
-  if(fm)fm.addEventListener('change',applyFreezeFilter);
-  applyFreezeFilter();
+  // renderFreezes 只返回 HTML 字符串，此刻筛选节点还没进 DOM，取不到就绑不上；
+  // 因此把应用函数挂到 window，由全局 change 委托在切换时调用。
+  window.__applyFreezeFilter=applyFreezeFilter;
+  setTimeout(applyFreezeFilter,0);
   // 确保倒计时定时器运行
   if(window.__freezeTimer)clearInterval(window.__freezeTimer);
   window.__freezeTimer=setInterval(function(){
@@ -1512,6 +1541,28 @@ async function renderFreezes(){
     +'<div class="table-wrap"><table class="table responsive-table"><thead><tr><th>账号</th><th>模型</th><th>状态</th><th>下次激活时间</th><th>倒计时</th><th>已激活次数</th></tr></thead><tbody>'
     +(fqRows||'<tr><td colspan="6" class="muted">暂无免费模型配额窗口记录（调用一次 0 倍率 WorkBuddy 模型后自动生成）。</td></tr>')+'</tbody></table></div></section>';
   return html;
+}
+// 解冻/测试通过后就地摘掉那一行：平台/模型筛选、计数与滚动位置全部保留，
+// 不再整页重渲染把用户刚选的筛选条件重置掉。
+function dropFreezeRow(accountId,modelId){
+  var hit=null;
+  document.querySelectorAll('tr[data-freeze-row]').forEach(function(tr){
+    if(hit)return;
+    if(String(tr.getAttribute('data-account-id'))===String(accountId)&&String(tr.getAttribute('data-model-id'))===String(modelId))hit=tr;
+  });
+  if(!hit)return false;
+  var tbody=hit.parentElement;
+  hit.remove();
+  var left=Array.prototype.slice.call(document.querySelectorAll('tr[data-freeze-row]'));
+  var now=Date.now(),act=0;
+  left.forEach(function(tr){if(Number(tr.getAttribute('data-until')||0)>now)act++});
+  var setKpi=function(id,v){var el=document.getElementById(id);if(el)el.textContent=fmt(v)};
+  setKpi('kpi-freeze-active',act);
+  setKpi('kpi-freeze-expired',left.length-act);
+  setKpi('kpi-freeze-total',left.length);
+  if(!left.length&&tbody)tbody.innerHTML='<tr><td colspan="6" class="muted">当前没有冻结的账号-模型。</td></tr>';
+  if(window.__applyFreezeFilter)window.__applyFreezeFilter();
+  return true;
 }
 function fmtRemainMs(ms){if(ms<=0)return '已到期';var s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sec=s%60;return (h?h+'h ':'')+(h||m?m+'m ':'')+sec+'s'}
 
@@ -1895,7 +1946,7 @@ function openProviderForm(){
   }});
 }
 
-function openAccountForm(a){perform(null,function(){return api('/api/platform/upstreams').then(function(payload){cache.upstreams=rows(payload);var fields='<div class="form-grid"><div class="field full"><label>账号</label><input disabled value="'+esc(acctLabel(a)||a.id)+'" data-platform="'+esc(a.platform)+'"></div><div class="field"><label for="account-priority">路由优先级</label><input id="account-priority" name="priority" type="number" required min="0" max="100000" step="1" value="'+esc(n(a.priority))+'"></div><div class="field"><label for="account-weight">路由权重</label><input id="account-weight" name="weight" type="number" required min="0" max="100000" step="1" value="'+esc(n(a.weight,1))+'"></div><div class="field full"><label for="account-upstream">指定上游</label><select id="account-upstream" name="upstreamId"><option value="">跟随默认路由</option>'+cache.upstreams.map(function(u){return '<option value="'+esc(u.id)+'" '+(String(a.upstreamId)===String(u.id)?'selected':'')+'>'+esc(u.name||u.id)+'</option>'}).join('')+'</select></div><label class="check"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>允许账号参与调度</label><label class="check"><input type="checkbox" name="checkinEnabled" '+((a.checkinEnabled!==undefined?a.checkinEnabled:a.checkin&&a.checkin.enabled)?'checked':'')+'>允许自动签到</label></div>';formModal({title:'编辑账号策略',subtitle:'仅更新调度与任务选项，不修改账号凭据。',fields:fields,onSubmit:async function(form){var fd=new FormData(form);var body={enabled:fd.has('enabled'),priority:Number(fd.get('priority')),weight:Number(fd.get('weight')),upstreamId:fd.get('upstreamId')||null,checkinEnabled:fd.has('checkinEnabled')};await api('/api/platform/accounts/'+pathId(a.id),{method:'PATCH',body:body});closeModal();toast('账号已更新','调度与签到策略已保存。');await loadView()}})})}).catch(function(){})}
+function openAccountForm(a){perform(null,function(){return api('/api/platform/upstreams').then(function(payload){cache.upstreams=rows(payload);var fields='<div class="form-grid"><div class="field full"><label>账号</label><input disabled value="'+esc(acctLabel(a)||a.id)+'" data-platform="'+esc(a.platform)+'"></div><div class="field"><label for="account-priority">路由优先级</label><input id="account-priority" name="priority" type="number" required min="0" max="100000" step="1" value="'+esc(n(a.priority))+'"></div><div class="field"><label for="account-weight">路由权重</label><input id="account-weight" name="weight" type="number" required min="0" max="100000" step="1" value="'+esc(n(a.weight,1))+'"></div><div class="field full"><label for="account-upstream">指定上游</label><select id="account-upstream" name="upstreamId"><option value="">跟随默认路由</option>'+cache.upstreams.map(function(u){return '<option value="'+esc(u.id)+'" '+(String(a.upstreamId)===String(u.id)?'selected':'')+'>'+esc(u.name||u.id)+'</option>'}).join('')+'</select></div><label class="check"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>允许账号参与调度</label><label class="check"><input type="checkbox" name="checkinEnabled" '+((a.checkinEnabled!==undefined?a.checkinEnabled:a.checkin&&a.checkin.enabled)?'checked':'')+'>允许自动签到</label></div>';formModal({title:'编辑账号策略',subtitle:'仅更新调度与任务选项，不修改账号凭据。',fields:fields,onSubmit:async function(form){var fd=new FormData(form);var body={enabled:fd.has('enabled'),priority:Number(fd.get('priority')),weight:Number(fd.get('weight')),upstreamId:fd.get('upstreamId')||null,checkinEnabled:fd.has('checkinEnabled')};await api('/api/platform/accounts/'+pathId(a.id),{method:'PATCH',body:body});closeModal();toast('账号已更新','调度与签到策略已保存。');await reloadAccountsLocal(a.id)}})})}).catch(function(){})}
 function openDeviceForm(a){var d=a.device||{};var mode=d.mode||a.deviceMode||'derived';var fields='<div class="radio-cards"><div class="radio-card"><input id="mode-derived" type="radio" name="mode" value="derived" '+(mode!=='custom'?'checked':'')+'><label for="mode-derived"><b>派生设备</b><span>由服务端根据账号生成稳定设备身份</span></label></div><div class="radio-card"><input id="mode-custom" type="radio" name="mode" value="custom" '+(mode==='custom'?'checked':'')+'><label for="mode-custom"><b>自定义设备</b><span>明确指定机器与会话标识</span></label></div></div><div id="custom-device-fields"><div class="field"><label for="machine-id">Machine ID <span class="req">*</span></label><input id="machine-id" name="machineId" maxlength="256" value="'+esc(d.machineId||'')+'" placeholder="自定义机器标识"></div><div class="field"><label for="session-id">Session ID <span class="req">*</span></label><input id="session-id" name="sessionId" maxlength="256" value="'+esc(d.sessionId||'')+'" placeholder="自定义会话标识"></div></div>';var form=formModal({title:'配置设备身份',subtitle:acctLabel(a)+' · 修改身份可能触发平台重新验证。',fields:fields,submitLabel:'保存设备身份',onSubmit:async function(f){var fd=new FormData(f);var selected=fd.get('mode');var body={mode:selected};if(selected==='custom'){body.machineId=String(fd.get('machineId')||'').trim();body.sessionId=String(fd.get('sessionId')||'').trim();if(!body.machineId||!body.sessionId)throw new Error('自定义模式必须填写 Machine ID 和 Session ID')}await api('/api/platform/accounts/'+pathId(a.id)+'/device',{method:'POST',body:body});closeModal();toast('设备身份已更新','服务端已接受新的设备配置。');await loadView()}});function toggleDevice(){var custom=form.elements.mode.value==='custom';$('#custom-device-fields',form).style.display=custom?'block':'none';$('#machine-id',form).required=custom;$('#session-id',form).required=custom}$$('input[name=mode]',form).forEach(function(r){r.addEventListener('change',toggleDevice)});toggleDevice()}
 function openUpstreamForm(u){var editing=!!u;u=u||{};var types=['openai','anthropic','ofm','omniroute'];var models=Array.isArray(u.models)?u.models.join('\n'):(u.models||'');var fields='<div class="form-grid"><div class="field"><label for="up-name">上游名称 <span class="req">*</span></label><input id="up-name" name="name" required maxlength="128" value="'+esc(u.name||'')+'" placeholder="例如：生产 OpenAI"></div><div class="field"><label for="up-type">接口类型 <span class="req">*</span></label><select id="up-type" name="type" required>'+types.map(function(t){return '<option value="'+t+'" '+((u.type||'openai')===t?'selected':'')+' style="color:'+pcolor(t)+'">'+esc(platform(t))+'</option>'}).join('')+'</select></div><div class="field full"><label for="up-url">Base URL <span class="req">*</span></label><input id="up-url" name="baseUrl" type="url" required maxlength="2048" value="'+esc(u.baseUrl||'')+'" placeholder="https://api.example.com/v1"></div><div class="field full"><label for="up-key">API Key'+(editing?'（留空则保持不变）':' <span class="req">*</span>')+'</label><input id="up-key" name="apiKey" type="password" autocomplete="off" '+(editing?'':'required')+' maxlength="4096" value="" placeholder="'+(editing?'不修改现有密钥':'输入上游 API Key')+'"></div><div class="field"><label for="up-priority">优先级</label><input id="up-priority" name="priority" type="number" min="0" max="100000" step="1" required value="'+esc(n(u.priority))+'"></div><div class="field"><label for="up-weight">权重</label><input id="up-weight" name="weight" type="number" min="0" max="100000" step="1" required value="'+esc(n(u.weight,1))+'"></div><div class="field full"><label for="up-models">模型清单</label><textarea id="up-models" name="models" placeholder="每行一个模型 ID，也支持逗号分隔">'+esc(models)+'</textarea></div><label class="check full"><input type="checkbox" name="enabled" '+(u.enabled!==false?'checked':'')+'>启用此上游参与调度</label></div>';formModal({title:editing?'编辑模型上游':'新增模型上游',subtitle:'密钥仅用于本次安全提交，界面不会回显已保存的上游密钥。',fields:fields,wide:true,submitLabel:editing?'保存上游':'创建上游',onSubmit:async function(form){var fd=new FormData(form);var url=String(fd.get('baseUrl')||'').trim();var parsed;try{parsed=new URL(url)}catch(e){throw new Error('Base URL 必须是完整合法的 URL')}if(!/^https?:$/.test(parsed.protocol))throw new Error('Base URL 仅支持 http 或 https');var body={name:String(fd.get('name')).trim(),type:String(fd.get('type')),baseUrl:url,enabled:fd.has('enabled'),priority:Number(fd.get('priority')),weight:Number(fd.get('weight')),models:String(fd.get('models')||'').split(/[\n,]/).map(function(x){return x.trim()}).filter(Boolean)};var key=String(fd.get('apiKey')||'').trim();if(key)body.apiKey=key;await api(editing?'/api/platform/upstreams/'+pathId(u.id):'/api/platform/upstreams',{method:editing?'PATCH':'POST',body:body});closeModal();toast(editing?'上游已更新':'上游已创建',body.name+' 已写入路由配置。');await loadView()}})}
 function openKeyForm(){var fields='<div class="field"><label for="key-name">密钥名称 <span class="req">*</span></label><input id="key-name" name="name" required maxlength="128" placeholder="例如：生产环境中继"></div><div class="form-grid"><div class="field"><label for="key-owner">所属用户（可选）</label><input id="key-owner" name="owner" maxlength="64" placeholder="留空=管理员自用；填用户名则按该用户积分扣费"></div><div class="field"><label for="key-rate">速率限制（次/分钟）</label><input id="key-rate" name="rateLimit" type="number" min="1" max="10000000" step="1" placeholder="留空不限制"></div><div class="field"><label for="key-budget">Token 预算</label><input id="key-budget" name="budgetTokens" type="number" min="1" max="1000000000000" step="1" placeholder="留空不限制"></div></div><div class="field"><label>访问范围</label><input value="relay（模型中继）" disabled></div>';formModal({title:'创建访问密钥',subtitle:'密钥明文仅在创建成功后的弹窗中显示一次。',fields:fields,submitLabel:'创建并显示密钥',onSubmit:async function(form){var fd=new FormData(form);var body={name:String(fd.get('name')).trim(),scopes:['relay']};if(String(fd.get('owner')||'').trim())body.owner=String(fd.get('owner')).trim();if(fd.get('rateLimit'))body.rateLimit=Number(fd.get('rateLimit'));if(fd.get('budgetTokens'))body.budgetTokens=Number(fd.get('budgetTokens'));var result=await api('/api/platform/virtual-keys',{method:'POST',body:body});var plain=result&&(result.key||result.token||result.virtualKey||result.secret||(result.data&&(result.data.key||result.data.token||result.data.virtualKey||result.data.secret)));if(plain)showSecret(plain,body.name);else{closeModal();toast('密钥已创建','服务端未返回明文，因此界面不生成或推测密钥。','warn')}await loadView()}})}
@@ -1950,15 +2001,15 @@ if(action==='me-key-new'){var sel=prompt('密钥名称（例如：我的客户�
 if(action==='me-key-revoke'){await perform(btn,async function(){await api('/api/me/keys/'+pathId(id),{method:'DELETE'});toast('密钥已冻结','该密钥已失效，可随时恢复。');await loadView()}).catch(function(){});return}
 if(action==='me-key-restore'){await perform(btn,async function(){await api('/api/me/keys/'+pathId(id)+'/restore',{method:'POST'});toast('密钥已恢复','该密钥已重新生效。');await loadView()}).catch(function(){});return}
 if(action==='me-key-delete'){confirmModal({title:'删除密钥',text:'确定永久删除这把密钥吗？删除后无法恢复。',confirmLabel:'确认删除',danger:true,onConfirm:async function(){await api('/api/me/keys/'+pathId(id)+'/permanent',{method:'DELETE'});closeModal();toast('密钥已删除','');await loadView()}});return}
-if(action==='test-freeze-model'){var accId=id||btn.getAttribute('data-id');var mdl=btn.getAttribute('data-model');await perform(btn,async function(){var r=await api('/api/platform/account-model-freezes/test',{method:'POST',body:{accountId:accId,modelId:mdl},timeout:90000});toast(r.ok?'测试通过':'测试仍失败',(r.ok?'该账号该模型已恢复可用，已解冻。':('原因：'+(r.error||'仍不可用'))));await loadView()}).catch(function(){});return}
-if(action==='unfreeze-account-model'){await perform(btn,async function(){await api('/api/platform/account-model-freezes/unfreeze',{method:'POST',body:{accountId:id,modelId:btn.getAttribute('data-model')}});toast('已解冻','该账号该模型已恢复为可调用。');await loadView()}).catch(function(){});return}
+if(action==='test-freeze-model'){var accId=id||btn.getAttribute('data-id');var mdl=btn.getAttribute('data-model');await perform(btn,async function(){var r=await api('/api/platform/account-model-freezes/test',{method:'POST',body:{accountId:accId,modelId:mdl},timeout:90000});toast(r.ok?'测试通过':'测试仍失败',(r.ok?'该账号该模型已恢复可用，已解冻。':('原因：'+(r.error||'仍不可用'))));if(r.ok)dropFreezeRow(accId,mdl)}).catch(function(){});return}
+if(action==='unfreeze-account-model'){var ufModel=btn.getAttribute('data-model');await perform(btn,async function(){await api('/api/platform/account-model-freezes/unfreeze',{method:'POST',body:{accountId:id,modelId:ufModel}});toast('已解冻','该账号该模型已恢复为可调用。');dropFreezeRow(id,ufModel)}).catch(function(){});return}
 if(action==='new-user'){openUserModal(null);return}
 if(action==='user-edit'){var uu=(window.__usersList||[]).find(function(u){return u.name===id})||{name:id,role:'user',credits:0};uu.__edit=true;openUserModal(uu);return}
 if(action==='user-topup'){var tu=(window.__usersList||[]).find(function(u){return u.name===id})||{name:id,credits:0};var val=prompt('为 '+id+' 充值积分（当前 '+fmt(tu.credits||0)+'，输入增量，可为负）：','100');if(val===null)return;var delta=Number(val);if(!Number.isFinite(delta)||!delta)return;await perform(btn,async function(){await api('/api/users/'+pathId(id),{method:'PATCH',body:{addCredits:delta}});toast('积分已更新','已为 '+id+' 调整 '+fmt(delta)+' 积分。');await loadView()}).catch(function(){});return}
 if(action==='user-delete'){confirmModal({title:'删除用户',text:'确定删除用户「'+id+'」吗？该用户将无法继续登录，其虚拟密钥也将失效。',confirmLabel:'确认删除',danger:true,onConfirm:async function(){await api('/api/users/'+pathId(id),{method:'DELETE'});closeModal();toast('用户已删除','');await loadView()}});return}
 if(action==='probe-account-models'){await perform(btn,async function(){var r=await api('/api/platform/accounts/model-probe',{method:'POST',body:{},timeout:240000});toast('账号-模型检测完成','巡检 '+fmt(r.checked||0)+' 个账号：冻结 '+fmt(r.frozen||0)+' 个账号-模型，恢复 '+fmt(r.recovered||0)+' 个。');await loadView()}).catch(function(){});return}
-if(action==='probe-all-accounts'){await perform(btn,async function(){toast('正在检测','正在逐个调用平台只读接口验证凭据可用性（不消耗积分）…');var res=await api('/api/platform/accounts/probe',{method:'POST',body:{},timeout:180000});toast('检测完成','共 '+fmt(res.total||0)+' 个账号：可用 '+fmt(res.available||0)+' 个，不可用 '+fmt(res.unavailable||0)+' 个。');await loadView()}).catch(function(){});return}
-if(action==='probe-account'){await perform(btn,async function(){var r=await api('/api/platform/accounts/probe',{method:'POST',body:{id:id},timeout:60000});toast(r.ok?'账号可用':'账号不可用',(r.account||'')+' · '+(r.ok?'凭据有效':'原因：'+(r.error||'未知')));await loadView()}).catch(function(){});return}
+if(action==='probe-all-accounts'){await perform(btn,async function(){toast('正在检测','正在逐个调用平台只读接口验证凭据可用性（不消耗积分）…');var res=await api('/api/platform/accounts/probe',{method:'POST',body:{},timeout:180000});toast('检测完成','共 '+fmt(res.total||0)+' 个账号：可用 '+fmt(res.available||0)+' 个，不可用 '+fmt(res.unavailable||0)+' 个。');await reloadAccountsLocal()}).catch(function(){});return}
+if(action==='probe-account'){await perform(btn,async function(){var r=await api('/api/platform/accounts/probe',{method:'POST',body:{id:id},timeout:60000});toast(r.ok?'账号可用':'账号不可用',(r.account||'')+' · '+(r.ok?'凭据有效':'原因：'+(r.error||'未知')));await reloadAccountsLocal(id)}).catch(function(){});return}
 if(action==='reauthorize-account'){await openReauthorizeModal(id);return}
 if(action==='sort-accounts'){var sk=btn.getAttribute('data-sort')||'account';if(state.accountSortKey===sk){state.accountSortDir=state.accountSortDir==='asc'?'desc':'asc'}else{state.accountSortKey=sk;state.accountSortDir='asc'}refreshAccountsTable();return}
 if(action==='custom-strategy-new'){if(!cache.rotationFields||!cache.rotationFields.length){try{var rcs=await api('/api/platform/account-rotation');cache.rotationFields=rcs.priorityFields||[]}catch(e){}}openCustomStrategyModal(null);return}
@@ -1993,7 +2044,14 @@ document.addEventListener('change',function(e){
   var sel=e.target&&e.target.id==='account-platform'?e.target:null;if(!sel)return;
   state.accountPlatform=sel.value;refreshAccountsTable();
 });
-document.addEventListener('change',async function(e){var el=e.target.closest('[data-action]');if(!el)return;var act=el.getAttribute('data-action'),id=el.getAttribute('data-id');if(act==='toggle-auto-checkin'){var want=el.checked;try{await perform(el,async function(){await api('/api/platform/settings',{method:'PATCH',body:{checkinEnabled:want,checkinOwnerAcknowledged:true}});toast(want?'自动签到已开启':'自动签到已关闭',want?'由本服务每日自动为已允许自动签到的账号签到。':'关闭后不再自动签到，手动签到不受影响。');await loadView()}).catch(function(){el.checked=!want})}catch(err){}return}if(act==='toggle-account-auto-checkin'){var wantAcc=el.checked;try{await perform(el,async function(){await api('/api/platform/accounts/'+pathId(id),{method:'PATCH',body:{checkinEnabled:wantAcc}});toast(wantAcc?'该账号自动签到已开启':'该账号自动签到已关闭','');await loadView()}).catch(function(){el.checked=!wantAcc})}catch(err){}return}if(act==='toggle-auto-mode'){var keyMap={'auto-free':'autoModeFreeEnabled','auto-speed':'autoModeSpeedEnabled','auto-performance':'autoModePerformanceEnabled'};var patch={};patch[keyMap[id]]=el.checked;try{await perform(el,async function(){await api('/api/platform/settings',{method:'PATCH',body:patch});toast('自动模式已'+(el.checked?'启用':'关闭'),id+' 已更新。');await loadView()}).catch(function(){el.checked=!el.checked})}catch(err){toast('操作失败',err.message||String(err),'error')}return}try{if(act==='toggle-model-exposed'){var wasPressed=el.getAttribute('aria-pressed')==='true';await perform(el,async function(){await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{exposed:!wasPressed}});var rowEl=el.closest('[data-model-row]');var anyPlat=rowEl&&Array.from(rowEl.querySelectorAll('[data-action="toggle-model-platform"]')).some(function(b){return b.getAttribute('aria-pressed')==='true'});toast(!wasPressed?'已启用模型':'已停用模型',(id)+' 对外状态已保存。'+(!wasPressed&&!anyPlat?' 注意：该模型当前没有启用的平台，仍不会对外提供。':''));await loadView()}).catch(function(){})}else if(act==='toggle-model-platform'){var plat=el.getAttribute('data-platform');var wasOn=el.getAttribute('aria-pressed')==='true';await perform(el,async function(){var body={};body[plat]={enabled:!wasOn};await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{bindings:body}});toast(!wasOn?'已启用平台':'已停用平台',plat+' · '+id);await loadView()}).catch(function(){})}else if(act==='set-model-strategy'){await perform(el,async function(){await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{rotation:{strategy:el.value}}});toast('轮换策略已更新',(id)+' → '+el.value);await loadView()}).catch(function(){})}}catch(err){toast('操作失败',err.message||String(err),'error')}});
+// 限流冻结看板的平台/模型级联筛选：renderFreezes 只产出 HTML 字符串，
+// 渲染期取不到节点、绑不上监听，统一走这条全局委托。
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t)return;
+  if(t.id!=='freeze-filter-platform'&&t.id!=='freeze-filter-model')return;
+  if(window.__applyFreezeFilter)window.__applyFreezeFilter();
+});
+document.addEventListener('change',async function(e){var el=e.target.closest('[data-action]');if(!el)return;var act=el.getAttribute('data-action'),id=el.getAttribute('data-id');if(act==='toggle-auto-checkin'){var want=el.checked;try{await perform(el,async function(){await api('/api/platform/settings',{method:'PATCH',body:{checkinEnabled:want,checkinOwnerAcknowledged:true}});toast(want?'自动签到已开启':'自动签到已关闭',want?'由本服务每日自动为已允许自动签到的账号签到。':'关闭后不再自动签到，手动签到不受影响。');var ab=document.getElementById('auto-checkin-badge');if(ab){ab.className='badge '+(want?'ok':'no-dot')+' no-dot';ab.textContent=want?'已开启':'已关闭'}}).catch(function(){el.checked=!want})}catch(err){}return}if(act==='toggle-account-auto-checkin'){var wantAcc=el.checked;try{await perform(el,async function(){await api('/api/platform/accounts/'+pathId(id),{method:'PATCH',body:{checkinEnabled:wantAcc}});toast(wantAcc?'该账号自动签到已开启':'该账号自动签到已关闭','');await reloadAccountsLocal(id)}).catch(function(){el.checked=!wantAcc})}catch(err){}return}if(act==='toggle-auto-mode'){var keyMap={'auto-free':'autoModeFreeEnabled','auto-speed':'autoModeSpeedEnabled','auto-performance':'autoModePerformanceEnabled'};var patch={};patch[keyMap[id]]=el.checked;try{await perform(el,async function(){await api('/api/platform/settings',{method:'PATCH',body:patch});toast('自动模式已'+(el.checked?'启用':'关闭'),id+' 已更新。');await loadView()}).catch(function(){el.checked=!el.checked})}catch(err){toast('操作失败',err.message||String(err),'error')}return}try{if(act==='toggle-model-exposed'){var wasPressed=el.getAttribute('aria-pressed')==='true';await perform(el,async function(){await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{exposed:!wasPressed}});var rowEl=el.closest('[data-model-row]');var anyPlat=rowEl&&Array.from(rowEl.querySelectorAll('[data-action="toggle-model-platform"]')).some(function(b){return b.getAttribute('aria-pressed')==='true'});toast(!wasPressed?'已启用模型':'已停用模型',(id)+' 对外状态已保存。'+(!wasPressed&&!anyPlat?' 注意：该模型当前没有启用的平台，仍不会对外提供。':''));await loadView()}).catch(function(){})}else if(act==='toggle-model-platform'){var plat=el.getAttribute('data-platform');var wasOn=el.getAttribute('aria-pressed')==='true';await perform(el,async function(){var body={};body[plat]={enabled:!wasOn};await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{bindings:body}});toast(!wasOn?'已启用平台':'已停用平台',plat+' · '+id);await loadView()}).catch(function(){})}else if(act==='set-model-strategy'){await perform(el,async function(){await api('/api/platform/models/'+pathId(id),{method:'PATCH',body:{rotation:{strategy:el.value}}});toast('轮换策略已更新',(id)+' → '+el.value);await loadView()}).catch(function(){})}}catch(err){toast('操作失败',err.message||String(err),'error')}});
 document.addEventListener('keydown',function(e){if(e.key==='Escape'){if($('#modal-root').children.length)closeModal();else closeSidebar()}if(e.key==='Tab'&&$('#modal-root').children.length){var focusable=$$('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]',$('#modal-root'));if(!focusable.length)return;var first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}});
 var gr=$('#goto-register');if(gr)gr.addEventListener('click',function(e){e.preventDefault();openRegisterModal()});
 function applyLoginResult(result,user){
