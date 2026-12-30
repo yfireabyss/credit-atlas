@@ -294,10 +294,19 @@ def solve_challenge(challenge: dict) -> str:
 
 
 # ---------- 协议调用 ----------
-def _mute_until_text(payload: dict) -> str:
+def _mute_until_text(payload: dict, text: str = "") -> str:
     """从禁言响应里取 mute_until（秒级时间戳）→ UTC+8 的 YYYY-MM-DD HH:MM:SS 文案（核心 _parse_reset_simple 认这个格式）。"""
+    until = None
     try:
         until = ((payload.get("data") or {}).get("biz_data") or {}).get("mute_until")
+    except Exception:
+        until = None
+    if not until and text:
+        import re as _re
+        m = _re.search(r'"mute_until"\s*:\s*([0-9.]+)', text)
+        if m:
+            until = m.group(1)
+    try:
         if until:
             import datetime
             return datetime.datetime.fromtimestamp(float(until), datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S UTC+8")
@@ -331,7 +340,7 @@ def _classify(payload: dict | str, status: int) -> DeepSeekWebError:
                 obj = json.loads(text)
             except Exception:
                 obj = {}
-        until = _mute_until_text(obj if isinstance(obj, dict) else {})
+        until = _mute_until_text(obj if isinstance(obj, dict) else {}, text)
         msg = f"账号已被平台禁言（user is muted）{'，解除时间 ' + until if until else ''}"
     return DeepSeekWebError(f"[请求deepseek失败]: {msg}", status=status or 502, kind=kind)
 
