@@ -221,7 +221,7 @@ def persist_account(acc: dict) -> dict:
         "refreshExpiresAtMs": acc.get("refreshExpiresAtMs") or ((now + pool.REFRESH_TOKEN_TTL_MS) if acc.get("refreshToken") else 0),
         "obtainedAtMs": now,
     }
-    entry = pool.upsert({"id": account_id, "label": label}, credential)
+    entry = pool.upsert({"id": account_id, "label": label}, credential, allow_token_change=True)
     pool_id = str(entry.get("id") or account_id)
 
     file_rel = pool.POOL_NAME
@@ -289,7 +289,7 @@ def save_credential(account: str, account_id: str, token: str, body: dict | None
         "refreshExpiresAtMs": (int(info.get("refreshExpiresAtMs") or 0) or ((_now + pool.REFRESH_TOKEN_TTL_MS) if info.get("refreshToken") else 0)),
         "obtainedAtMs": _now,
     }
-    entry = pool.upsert({"id": account_id, "label": account}, credential)
+    entry = pool.upsert({"id": account_id, "label": account}, credential, allow_token_change=True)
     pool_id = str(entry.get("id") or account_id)
     ps = core("platform_state")
     row_id = hashlib.sha256(f"MiniMax:{pool_id}/{account}/{pool.POOL_NAME}".encode()).hexdigest()

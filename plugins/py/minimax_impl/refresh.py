@@ -84,7 +84,7 @@ async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = No
             new_cred["refreshToken"] = str(data.get("refresh_token"))
             # 一次性轮换：新的 refresh_token 从本次刷新时刻起重新计 1 天
             new_cred["refreshExpiresAtMs"] = now + pool.REFRESH_TOKEN_TTL_MS
-        pool.upsert({"id": acc.get("id"), "label": label}, new_cred)
+        pool.upsert({"id": acc.get("id"), "label": label}, new_cred, allow_token_change=True)
         try:
             _sync_account_expiry(str(acc.get("id") or ""), label, new_cred)
         except Exception:

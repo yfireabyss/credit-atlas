@@ -78,3 +78,29 @@ def test_plugin_token_store_wrapper_passes_refreshed_at_ms():
         src = open(os.path.join(root, "plugins", "py", sub, "token_store.py"), encoding="utf-8").read()
         assert "refreshed_at_ms: int = 0" in src, sub
         assert "refreshed_at_ms=refreshed_at_ms" in src, sub
+
+
+def test_minimax_pool_protects_token_fields(tmp_path, monkeypatch):
+    """token 字段写保护：非授权写入（清理/同步等）不得改动 refreshToken 等字段。"""
+    from plugins.py.minimax_impl import pool
+    p = tmp_path / "pool.json"
+    monkeypatch.setattr(pool, "pool_path", lambda: str(p))
+    monkeypatch.setattr(pool, "_token_store", lambda: None)
+    base = {"accounts": [{"id": "a1", "label": "186", "credential": {
+        "accessToken": "at1", "refreshToken": "rt1", "expiresAtMs": 111,
+        "refreshExpiresAtMs": 222, "obtainedAtMs": 333}}]}
+    pool.write_pool(base, allow_token_change=True)
+    # 非授权写入（默认）带着改过的 token 字段 → 应被还原
+    bad = {"accounts": [{"id": "a1", "label": "186", "credential": {
+        "accessToken": "at2", "refreshToken": "rt2", "expiresAtMs": 999,
+        "refreshExpiresAtMs": 888, "obtainedAtMs": 777}}]}
+    pool.write_pool(bad)
+    import json
+    got = json.load(open(str(p), encoding="utf-8"))["accounts"][0]["credential"]
+    assert got["refreshToken"] == "rt1" and got["expiresAtMs"] == 111
+    assert got["refreshExpiresAtMs"] == 222 and got["obtainedAtMs"] == 333
+    assert got["accessToken"] == "at2"  # accessToken 不在保护集（每次请求都会用它，无需保护）
+    # 授权写入才能改
+    pool.write_pool(bad, allow_token_change=True)
+    got2 = json.load(open(str(p), encoding="utf-8"))["accounts"][0]["credential"]
+    assert got2["refreshToken"] == "rt2" and got2["expiresAtMs"] == 999
