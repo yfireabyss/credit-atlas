@@ -86,7 +86,26 @@ def read_pool() -> dict:
     return _hydrate_accounts(data if isinstance(data, dict) else {"accounts": []})
 
 
-def write_pool(pool: dict) -> str:
+# 受写保护的 token 字段：只有授权落盘 / 刷新成功 / 手动换凭据（allow_token_change=True）能改，
+# 其它写池（同步、回填、清理明文等）一律保留原文件中的值，杜绝误覆盖。
+PROTECTED_TOKEN_FIELDS = ("refreshToken", "refreshExpiresAtMs", "obtainedAtMs", "expiresAtMs",
+                          "refreshedAtMs", "refreshRevoked", "refreshRevokedAt")
+
+
+def _raw_accounts(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    out = {}
+    for a in (data.get("accounts") or []):
+        if isinstance(a, dict):
+            out[str(a.get("id") or a.get("label") or "")] = a.get("credential") or {}
+    return out
+
+
+def write_pool(pool: dict, allow_token_change: bool = False) -> str:
     path = pool_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # 落文件前：refreshToken 先入加密库，再写入「去掉明文 refreshToken 的副本」。
@@ -94,6 +113,7 @@ def write_pool(pool: dict) -> str:
     # merged 列表都引用同一批 credential 字典，原地清空会让紧随其后的
     # refreshable 计算全变成 False（重新授权后账号行显示「没有 refreshToken」）。
     ts = _token_store()
+    old_creds = _raw_accounts(path) if not allow_token_change else {}
     out = dict(pool)
     accounts_out: list = []
     for a in pool.get("accounts") or []:
@@ -105,6 +125,17 @@ def write_pool(pool: dict) -> str:
         if isinstance(cred, dict):
             cred_out = dict(cred)
             uid = str(a.get("id") or a.get("label") or "")
+            if not allow_token_change:
+                old = old_creds.get(uid)
+                if old is not None:
+                    for k in PROTECTED_TOKEN_FIELDS:
+                        if k in old:
+                            cred_out[k] = old.get(k)
+                        else:
+                            cred_out.pop(k, None)
+                item["credential"] = cred_out
+                accounts_out.append(item)
+                continue
             rt = str(cred.get("refreshToken") or "")
             if rt and uid:
                 stored = False
@@ -169,7 +200,7 @@ def access_token(account_id: str = "", label: str = "") -> str:
     return str((rec.get("credential") or {}).get("accessToken") or "")
 
 
-def upsert(account: dict, credential: dict) -> dict:
+def upsert(account: dict, credential: dict, allow_token_change: bool = True) -> dict:
     """按 id 优先、label 次之合并写入账号凭据；两条同号记录命中后立即合并成一条。
 
     ⚠️ 命中顺序必须是 id 先于 label：给占位条目补全账号名时（label 由 ``MiniMax-``
@@ -225,5 +256,5 @@ def upsert(account: dict, credential: dict) -> dict:
             rows.pop(idx_label)
     else:
         rows.append(entry)
-    write_pool(pool)
+    write_pool(pool, allow_token_change=allow_token_change)
     return entry
