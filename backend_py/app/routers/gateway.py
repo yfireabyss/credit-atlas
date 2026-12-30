@@ -14,7 +14,7 @@ from .. import provider_hub
 from ..model_catalog import (
     EFFORT_ORDER, DEFAULT_INPUT_MODALITIES, DEFAULT_OUTPUT_MODALITIES,
     _binding_modalities, _binding_capabilities, _entry_reasoning, _reasoning_fields, _model_item, _platform_models,
-    model_item_sort_key,
+    model_item_sort_key, provider_rank_map,
 )
 
 router = APIRouter()
@@ -103,8 +103,9 @@ async def relay_models(request: Request):
                 continue
             tag = _platform_tag(p)
             model_items.append(_model_item(e, p, tag))
-    # 稳定排序：供应商 → 模型名称 a-z → 模型版本；自动档固定排在最前
-    model_items.sort(key=model_item_sort_key)
+    # 稳定排序：上游供应商顺序 → 模型名称 a-z → 模型版本；自动档固定排在最前
+    rank = provider_rank_map(data)
+    model_items.sort(key=lambda it: model_item_sort_key(it, rank))
     return {"object": "list", "data": auto_items + model_items}
 
 

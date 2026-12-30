@@ -73,10 +73,10 @@ def test_model_entry_and_item_stable_sort():
         {"id": "alpha-v1.2", "name": "Alpha", "bindings": {"workbuddy": {}}},
     ]
     out = model_catalog.sorted_entries(entries)
-    assert [e["id"] for e in out] == ["zeta-v2", "alpha-v1.2", "alpha-v1.10"]
+    assert [e["id"] for e in out] == ["alpha-v1.2", "alpha-v1.10", "zeta-v2"]
     items = [model_catalog._model_item(e, list(e["bindings"])[0], "t") for e in entries]
     items.sort(key=model_catalog.model_item_sort_key)
-    assert [i["platform"] for i in items] == ["trae", "workbuddy", "workbuddy"]
+    assert [i["platform"] for i in items] == ["workbuddy", "workbuddy", "trae"]
 
 
 def test_context_options_exposed_and_validated():
@@ -107,7 +107,7 @@ def test_relay_models_sorted_and_auto_first(monkeypatch):
     monkeypatch.setattr(gr, "_relay_identity", lambda request: {"id": "k"})
     monkeypatch.setattr(gr, "_platform_tag", lambda p: p)
     res = asyncio.run(gr.relay_models(None))
-    assert [m["id"] for m in res["data"]] == ["z-model-trae", "a-model-workbuddy"]
+    assert [m["id"] for m in res["data"]] == ["a-model-workbuddy", "z-model-trae"]
 
 
 def test_platform_catalog_sorted(monkeypatch):
@@ -142,3 +142,38 @@ def test_dispatch_validates_context_length(monkeypatch):
         assert False, "应抛出 invalid_context_length"
     except gateway.RelayError as exc:
         assert exc.status == 400 and exc.code == "invalid_context_length"
+
+def test_provider_order_from_config_and_defaults(monkeypatch):
+    store = {"settings": {"providerOrder": ["trae", "workbuddy"]}, "models": {"entries": []}}
+    monkeypatch.setattr(model_catalog, "get_platform", lambda: store)
+    assert model_catalog.provider_order(store)[:2] == ["trae", "workbuddy"]
+    # 默认顺序：workbuddy → trae
+    store2 = {"settings": {}, "models": {"entries": []}}
+    assert model_catalog.provider_order(store2)[:2] == ["workbuddy", "trae"]
+    # 未配置 reads 模型 rotation.platformOrder 聚合
+    store3 = {"settings": {}, "models": {"entries": [
+        {"id": "m", "rotation": {"platformOrder": ["trae", "workbuddy"]}, "bindings": {"trae": {}, "workbuddy": {}}}]}}
+    assert model_catalog.provider_order(store3)[:2] == ["trae", "workbuddy"]
+
+
+def test_same_name_sorted_by_version():
+    data = {"settings": {"providerOrder": ["workbuddy", "trae"]}, "models": {"entries": []}}
+    rank = model_catalog.provider_rank_map(data)
+    items = [
+        {"id": "glm-5.10-workbuddy", "platform": "workbuddy", "base_name": "GLM-5.10"},
+        {"id": "glm-5.1-workbuddy", "platform": "workbuddy", "base_name": "GLM-5.1"},
+        {"id": "glm-5.2-workbuddy", "platform": "workbuddy", "base_name": "GLM-5.2"},
+    ]
+    out = sorted(items, key=lambda it: model_catalog.model_item_sort_key(it, rank))
+    assert [i["id"] for i in out] == ["glm-5.1-workbuddy", "glm-5.2-workbuddy", "glm-5.10-workbuddy"]
+
+
+def test_provider_order_items_grouped_before_name():
+    data = {"settings": {"providerOrder": ["trae", "workbuddy"]}, "models": {"entries": []}}
+    rank = model_catalog.provider_rank_map(data)
+    items = [
+        {"id": "aaa-workbuddy", "platform": "workbuddy", "base_name": "AAA"},
+        {"id": "zzz-trae", "platform": "trae", "base_name": "ZZZ"},
+    ]
+    out = sorted(items, key=lambda it: model_catalog.model_item_sort_key(it, rank))
+    assert [i["platform"] for i in out] == ["trae", "workbuddy"]

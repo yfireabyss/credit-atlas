@@ -182,8 +182,56 @@ def catalog_summary(entries: list[dict] | None = None) -> dict:
 
 def platform_catalog() -> dict:
     """对外模型目录投影：{"entries": [...], "summary": {...}}（控制台表格的唯一数据源）。"""
-    entries = sorted_entries(_platform_models())
+    data = get_platform()
+    entries = sorted_entries(_platform_models(), data)
     return {"entries": entries, "summary": catalog_summary(entries)}
+
+
+DEFAULT_PROVIDER_ORDER = ("workbuddy", "trae", "minimax", "deepseek-web")
+
+
+def provider_order(data: dict | None = None) -> list[str]:
+    """上游供应商顺序：优先读配置（settings.providerOrder / settings.rotation.platformOrder），
+    再从各模型 rotation.platformOrder 聚合，其次默认顺序，未知平台按出现顺序补末尾。"""
+    data = data if isinstance(data, dict) else (get_platform() or {})
+    st = data.get("settings") or {}
+    out: list[str] = []
+
+    def add(x) -> None:
+        k = str(x or "").strip().lower()
+        if k and k not in out:
+            out.append(k)
+
+    for src in (st.get("providerOrder"),
+                (st.get("rotation") or {}).get("platformOrder") if isinstance(st.get("rotation"), dict) else None):
+        if isinstance(src, list):
+            for x in src:
+                add(x)
+    models = data.get("models")
+    if isinstance(models, dict) and isinstance(models.get("entries"), list):
+        entries = [e for e in models.get("entries") if isinstance(e, dict)]
+    elif isinstance(models, list):
+        entries = [e for e in models if isinstance(e, dict)]
+    else:
+        entries = _platform_models()
+    for e in entries:
+        rot = e.get("rotation") if isinstance(e.get("rotation"), dict) else {}
+        po = rot.get("platformOrder")
+        if isinstance(po, list):
+            for x in po:
+                add(x)
+    for p in DEFAULT_PROVIDER_ORDER:
+        add(p)
+    for e in entries:
+        binds = e.get("bindings") if isinstance(e.get("bindings"), dict) else {}
+        for p in binds:
+            add(p)
+    return out
+
+
+def provider_rank_map(data: dict | None = None) -> dict[str, int]:
+    """供应商名（小写）→ 排序序号。"""
+    return {p: i for i, p in enumerate(provider_order(data))}
 
 
 def _version_tuple(text: str) -> tuple:
@@ -192,24 +240,36 @@ def _version_tuple(text: str) -> tuple:
     return tuple(int(x) for x in nums[:4])
 
 
-def model_entry_sort_key(entry: dict) -> tuple:
-    """目录条目稳定排序：上游供应商 → 模型名称 a-z → 模型版本 → ID。"""
+def _name_key(name: str) -> tuple:
+    """模型名称字母序键：小写 + 数字自然分段（GLM-5 < GLM-5.1 < GLM-5.10）。"""
+    parts = re.split(r"(\d+)", str(name or "").lower())
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts if p != "")
+
+
+def model_entry_sort_key(entry: dict, rank: dict[str, int] | None = None) -> tuple:
+    """目录条目稳定排序：上游供应商顺序 → 模型名称 a-z → 模型版本 → ID。"""
+    rank = rank if isinstance(rank, dict) else provider_rank_map()
     binds = entry.get("bindings") if isinstance(entry.get("bindings"), dict) else {}
-    providers = sorted(str(p).lower() for p in binds)
-    provider = providers[0] if providers else ""
-    name = str(entry.get("name") or entry.get("id") or "").lower()
-    return (provider, name, _version_tuple(entry.get("id") or entry.get("name") or ""), str(entry.get("id") or "").lower())
+    providers = [str(p).lower() for p in binds]
+    unknown = len(rank) + 1
+    primary = min((rank.get(p, unknown) for p in providers), default=unknown)
+    name = str(entry.get("name") or entry.get("id") or "")
+    return (primary, _name_key(name), _version_tuple(entry.get("id") or name), str(entry.get("id") or "").lower())
 
 
-def model_item_sort_key(item: dict) -> tuple:
-    """对外模型项稳定排序：供应商(platform) → 模型名称 a-z → 模型版本 → ID。"""
-    name = str(item.get("base_name") or item.get("name") or item.get("id") or "").lower()
-    return (str(item.get("platform") or "").lower(), name, _version_tuple(item.get("id") or name), str(item.get("id") or "").lower())
+def model_item_sort_key(item: dict, rank: dict[str, int] | None = None) -> tuple:
+    """对外模型项稳定排序：供应商顺序 → 模型名称 a-z → 模型版本 → ID。"""
+    rank = rank if isinstance(rank, dict) else provider_rank_map()
+    platform = str(item.get("platform") or "").lower()
+    name = str(item.get("base_name") or item.get("name") or item.get("id") or "")
+    return (rank.get(platform, len(rank) + 1), _name_key(name),
+            _version_tuple(item.get("id") or name), str(item.get("id") or "").lower())
 
 
-def sorted_entries(entries: list[dict]) -> list[dict]:
+def sorted_entries(entries: list[dict], data: dict | None = None) -> list[dict]:
     """模型目录条目按稳定规则排序。"""
-    return sorted([e for e in (entries or []) if isinstance(e, dict)], key=model_entry_sort_key)
+    rank = provider_rank_map(data)
+    return sorted([e for e in (entries or []) if isinstance(e, dict)], key=lambda e: model_entry_sort_key(e, rank))
 
 
 def context_options(binding: dict | None) -> list[int]:

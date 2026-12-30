@@ -1031,7 +1031,7 @@ function renderHelp(){
     +'<p>账号的添加 / 续期 / 删除 / 优先级与权重、自动签到与自动续期、签到执行与记录均在「账号管理」管理（签到已并入账号管理页的「签到」区块）；账号轮换规则、失败冷却与轮换运行态在「轮换策略」管理；设备身份在「凭证与设备」管理。</p></section>';
 
   html+='<section class="card help-sec" id="help-model-order"><h3>3d. 模型列表排序与实时费率</h3>'
-    +'<p>客户端调用 <code>GET /v1/models</code> 时，返回顺序固定为：<b>三档自动模式在最前</b>（<code>auto-free</code> 免费优先 → <code>auto-speed</code> 速度优先 → <code>auto-performance</code> 性能优先），其后是<b>所有已暴露模型按信用倍率由低到高</b>排列（0 倍率免费模型排最前，无倍率数据的排最后）。</p>'
+    +'<p>客户端调用 <code>GET /v1/models</code> 时，返回顺序固定为：<b>三档自动模式在最前</b>（<code>auto-free</code> 免费优先 → <code>auto-speed</code> 速度优先 → <code>auto-performance</code> 性能优先），其后是<b>所有已暴露模型按上游供应商顺序分组</b>（默认 WorkBuddy → Trae → MiniMax → DeepSeek web），同一个供应商内部按<b>模型名称 a-z</b> 排列，名称相同的再按<b>版本号</b>升序排列。</p>'
     +'<p><b>费率跟着平台走：</b>本服务定时（默认每 6 小时，启动后也会先刷新一次）从 WorkBuddy 的 <code>/v3/config</code> 与 <code>/v2/enterprises/personal/models</code>、Trae 的 <code>/api/ide/v1/get_detail_param</code> 读取实时信用倍率并写回模型目录；平台调整倍率或免费/收费状态变化后，模型列表排序与各自动模式的候选顺序都会随之更新。也可以在「模型与路由 → 平台模型目录」点「刷新实时费率」立即手动刷新。</p>'
     +'<p>刷新失败（网络抖动、凭据失效）不会清空或改写已有倍率；状态接口 <code>GET /api/platform/rates</code> 可查看最近一次刷新时间、各平台成功/失败与更新条数。</p></section>';
   html+='<section class="card help-sec" id="help-auto-modes"><h3>3c. 三档自动模式</h3>'

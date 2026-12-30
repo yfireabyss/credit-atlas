@@ -175,7 +175,7 @@
 
 - 不包含 WorkBuddy 平台内置三档模式（`fast-model` / `balanced-model` / `deep-model`），它们不对外暴露，直接调用返回 `404 model_not_found`。
 - 最前为启用中的三档自动模式：`auto-free` → `auto-speed` → `auto-performance`；
-- 其后为已暴露模型，稳定排序：**上游供应商（平台）→ 模型名称 a-z → 模型版本**；
+- 其后为已暴露模型，稳定排序：**上游供应商顺序（`settings.providerOrder` / `rotation.platformOrder`，默认 WorkBuddy → Trae → MiniMax → DeepSeek web）→ 同一供应商内模型名称 a-z → 名称相同按版本号升序**；
 - 每条模型包含 `id`、`object`、`created`、`owned_by: "Credit Atlas"`、`name`、`platforms`、`available`，有数据时附带 `context_length`、`max_output_tokens`、`credit_multiplier`；绑定声明了 `contextOptions` 时附带 `context_length_options`（可选长度数组）与 `default_context_length`；
 - 自动模式额外带 `auto: true`、`autoMode`。
 
