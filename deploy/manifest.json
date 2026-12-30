@@ -3,7 +3,7 @@
  "files": {
   "VERSION": "be3c6d2c6c406a64d44f0b6464a887e290416dd90c524094485b1be00936d6d7",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "backend_py/app/account_login.py": "b5f136b4a8d64f0aebb9487b249f98a49406f5e67de2d547c669ceebde9b4ec7",
+  "backend_py/app/account_login.py": "992257411b16a115141197478d408cff30326055e3228f66a8d083d63a7a9c7e",
   "backend_py/app/account_probe.py": "fbc1dfe11b155a3e90fc278bf0b31d79d661d51df6d9c65398b17576790f6ea9",
   "backend_py/app/accounts.py": "8052075beaa8f7e17441279227469f6db76cd2298e7e0db139784e7b1a55f967",
   "backend_py/app/api.py": "9e6a709b82dfb65db2c17d57bda8f856410ffa5b1e90dedfdddbaf0d2e1486ba",
@@ -80,7 +80,7 @@
   "plugins/py/minimax_impl/cache_shaping.py": "445dc5186940fe871a4025d7f16e2be7a61091687d07aedaaa31aebe47f49ee6",
   "plugins/py/minimax_impl/checkin.py": "4df7653daae90da0c5af295cbb98e2e5824a94f0f0a63fbf0086adff22ace96a",
   "plugins/py/minimax_impl/collect.py": "13c6285f469c0d22efce2636d6d65b1d0b59b88027f4b503f01f00d67e293680",
-  "plugins/py/minimax_impl/login.py": "abe6fa6b08c1669a4ea69674bb5fba7e6d2dfe37c2b0436d6d8d9c5505b67f06",
+  "plugins/py/minimax_impl/login.py": "0b3870a3e4aaf5544077809bbdf3704bbc824e378b61daf234224ce06967abc3",
   "plugins/py/minimax_impl/media.py": "bf9ee392bf0b192a8e4ec592d5dc3af0436a985cb404a21036516ae6bb0edf95",
   "plugins/py/minimax_impl/pool.py": "8d2f8ddbdac5794b8e1d4c6b005e8f0f66e28c6919d2677fef79dfb043b3635d",
   "plugins/py/minimax_impl/probe.py": "13bc29561bf547c269ac609e9ddd80df42b34f70de0ae7dc37afe85ea3a37e30",
@@ -137,6 +137,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T14:58:43Z",
+ "generatedAt": "2026-12-30T15:09:31Z",
  "version": "0.2.6"
 }

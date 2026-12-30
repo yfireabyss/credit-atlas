@@ -1,5 +1,14 @@
 # 变更记录
 
+## [0.2.6.WBSESSION] - 2026-12-30 · 未发布
+
+### 修授权会话「不存在或已过期」：多 worker 下轮询查不到会话
+- 根因：服务是 uvicorn 多 worker（`UVICORN_WORKERS=2`），起授权的请求与随后的轮询请求会落到**不同 worker**。授权会话只写进发起那个 worker 的内存，轮询 worker 查 `_SESSIONS` 查不到就直接回「登录会话不存在或已过期」——而落盘文件里会话一直好好躺着。
+- `account_login._get_session(login_id)`：先查本 worker 内存，未命中回落读 `login-sessions.json` 并回填内存。
+- `_persist_sessions()`：落盘改为**合并**写——每个 worker 只知道自己内存里的会话，整份覆写会把别的 worker 的会话抹掉；内存里的 `done` 状态为权威。
+- MiniMax 授权会话原先是插件内纯内存字典（同样跨 worker 查不到），改用核心的落盘会话表。
+- 新增 `test_login_session_multiworker.py` 回归测试（跨 worker 回落、合并落盘、过期不落盘）。
+
 ## [0.2.6.WBGRANTSW] - 2026-12-30 · 未发布
 
 ### 授权/导入后的立即探活与立即签到改为可关闭

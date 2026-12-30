@@ -30,11 +30,54 @@ def _session_file() -> str:
     return os.path.join(settings.data_dir, "login-sessions.json")
 
 
+def _read_sessions_file() -> dict:
+    """读落盘会话表；读不到返回空表。"""
+    try:
+        raw = json.load(open(_session_file(), encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _get_session(login_id: str) -> dict | None:
+    """取一个会话：先查本 worker 内存，再回落落盘文件。
+
+    落盘这一步不是可有可无的：服务是 uvicorn 多 worker（UVICORN_WORKERS=2），
+    授权请求与随后的轮询请求会落到**不同 worker**。会话只写进发起授权那个 worker 的
+    内存，轮询 worker 查不到就直接回「登录会话不存在或已过期」——2026-12-30 晚上
+    反复出现这个报错就是这个原因（落盘文件里会话一直好好躺着）。
+    """
+    session = _SESSIONS.get(login_id)
+    if session is not None:
+        return session
+    disk = _read_sessions_file().get(login_id)
+    if not isinstance(disk, dict):
+        return None
+    # 用 dict.__setitem__ 绕过 __setitem__ 里的落盘（避免读-改-写竞态与递归）。
+    dict.__setitem__(_SESSIONS, login_id, disk)
+    return disk
+
+
 def _persist_sessions() -> None:
-    """会话表落盘（只写未完成且未过期的）；失败不影响内存流程。"""
+    """会话表落盘（只写未完成且未过期的）；失败不影响内存流程。
+
+    多 worker 下必须**合并**落盘：每个 worker 只知道自己内存里的那几个会话，
+    直接整份覆写会把别的 worker 的会话从文件里抹掉。
+    """
     try:
         now = _now_ms()
-        data = {k: v for k, v in _SESSIONS.items()
+        merged = _read_sessions_file()
+        for k, v in _SESSIONS.items():
+            if not isinstance(v, dict):
+                continue
+            # 本 worker 内存里的状态是权威的：done=True 就从合并结果里删掉，
+            # 否则磁盘上的旧副本（done=False）会把它又留回文件里。
+            if v.get("done"):
+                merged.pop(k, None)
+                continue
+            if int(v.get("expiresAtMs") or 0) > now:
+                merged[k] = v
+        data = {k: v for k, v in merged.items()
                 if isinstance(v, dict) and int(v.get("expiresAtMs") or 0) > now and not v.get("done")}
         path = _session_file()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -153,7 +196,7 @@ async def _request_json(method: str, url: str, **kwargs: Any) -> tuple[int, Any]
 
 def submit_login_code(login_id: str, code: str) -> dict[str, Any]:
     """提交授权码：分发给会话所属平台插件的 login_submit_code 钩子（如 Trae 授权码模式）。"""
-    session = _SESSIONS.get(login_id)
+    session = _get_session(login_id)
     if not session:
         return {"ok": False, "error": "登录会话不存在或已过期，请重新生成授权链接。"}
     hook = provider_hub.get(session.get("platform")) or {}
@@ -178,7 +221,7 @@ def _cleanup_expired() -> None:
 
 async def poll_login(login_id: str) -> dict[str, Any]:
     """轮询一次登录会话状态。返回 {state: pending|done|error, account?, error?, pendingMessage?}。"""
-    session = _SESSIONS.get(login_id)
+    session = _get_session(login_id)
     if not session:
         return {"state": "error", "error": "登录会话不存在或已过期，请重新发起。"}
     if session.get("done"):
@@ -210,7 +253,7 @@ async def poll_login(login_id: str) -> dict[str, Any]:
 
 
 def cancel_login(login_id: str) -> dict[str, Any]:
-    session = _SESSIONS.get(login_id)
+    session = _get_session(login_id)
     if not session:
         return {"ok": False, "error": "登录会话不存在"}
     session["done"] = True
@@ -220,7 +263,7 @@ def cancel_login(login_id: str) -> dict[str, Any]:
 
 
 def get_login(login_id: str) -> dict[str, Any] | None:
-    session = _SESSIONS.get(login_id)
+    session = _get_session(login_id)
     if not session:
         return None
     return {"loginId": login_id, "platform": session["platform"], "authUrl": session["authUrl"],
