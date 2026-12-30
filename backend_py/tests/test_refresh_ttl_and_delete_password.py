@@ -69,3 +69,12 @@ def test_delete_account_requires_login_password(monkeypatch):
     res = asyncio.run(acc_r.api_platform_account_delete("a1", _Req({"password": "right"})))
     assert res.get("ok") is True
     assert store["accounts"] == []
+
+
+def test_plugin_token_store_wrapper_passes_refreshed_at_ms():
+    """插件 token_store.put_refresh 必须接受并透传 refreshed_at_ms（曾因缺参导致刷新回写失败）。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for sub in ("minimax_impl", "trae_impl"):
+        src = open(os.path.join(root, "plugins", "py", sub, "token_store.py"), encoding="utf-8").read()
+        assert "refreshed_at_ms: int = 0" in src, sub
+        assert "refreshed_at_ms=refreshed_at_ms" in src, sub
