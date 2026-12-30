@@ -504,6 +504,7 @@ def persist_account(acc: dict) -> dict:
     aid = hashlib.sha256(f"Trae:{uid}/{name}/{file_rel}".encode()).hexdigest()
     entry = {"platform": "Trae", "account": name, "accountId": uid, "file": file_rel,
              "present": True, "enabled": True, "healthy": True, "status": "active",
+             "expiresAtMs": acc.get("expiresAtMs"),
              "refreshable": bool(refresh_tok),
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
     if phone:

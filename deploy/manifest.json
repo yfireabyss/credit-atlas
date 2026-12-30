@@ -95,7 +95,7 @@
   "plugins/py/trae_impl/checkin.py": "4f85625b4316583cca2036dc4ebea59f320aacd82460fbfe1173ce1b0d5a736f",
   "plugins/py/trae_impl/collect.py": "c560faf628d7d395e14a11e093e7e635985582b136a2d1ad775c1b9c1e61af9e",
   "plugins/py/trae_impl/direct.py": "a99b58d5f051180b3bf5d382146858955fa532d7e8e116c705b4401ede2ca4ef",
-  "plugins/py/trae_impl/login.py": "3d8db86a7e5e618947e5c525a637d760b370119d8b2a320899807f0a37f25d0c",
+  "plugins/py/trae_impl/login.py": "8f88872ae20d1b5a7dcb74210df1392ac462f9c6eeeb543a1aa61c4d796bcbf1",
   "plugins/py/trae_impl/probe.py": "a83867f95d5132fb153eb373d032328c323ceead4465ebf2f05482f6fa7474dd",
   "plugins/py/trae_impl/rates.py": "c167fa9fa52054f5daa3d239e4883fd5703bd437270a825d14477499389f4b66",
   "plugins/py/trae_impl/refresh.py": "55f20cd9aa298a263f612b61b34b0ca5e71d1e863d9c034c75fccaf5f43a24d5",
@@ -134,6 +134,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T10:17:04Z",
+ "generatedAt": "2026-12-30T11:24:37Z",
  "version": "0.2.6"
 }
