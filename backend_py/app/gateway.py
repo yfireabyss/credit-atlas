@@ -137,6 +137,12 @@ def _parse_reset_ms(message: str) -> float | None:
     return None
 
 
+def _exc_text(exc: BaseException) -> str:
+    """异常转文本：空消息异常（如 httpx.ReadTimeout("")）用类名兜底，避免报错文案为空。"""
+    text = str(exc).strip()
+    return text or type(exc).__name__
+
+
 def _is_context_too_large(msg: str) -> bool:
     """请求本身过长（插件端已按 Trae 1 MiB user_input 硬上限预检）：不该轮换账号，也不该冻账号。"""
     text = str(msg or "")
@@ -897,31 +903,32 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception as e:
                     try: await agen.aclose()
                     except Exception: pass
-                    last_err = str(e)[:300]
-                    if _is_context_too_large(str(e)):
+                    text = _exc_text(e)
+                    last_err = text[:300]
+                    if _is_context_too_large(text):
                         log_request(vkey.get("id"), platform_id, model, 400, int((time.monotonic() - started) * 1000),
-                                    path=path, error=str(e)[:300], owner=vkey.get("owner"))
+                                    path=path, error=text[:300], owner=vkey.get("owner"))
                         raise RelayError(400, "对话内容过长，请压缩上下文或开启新会话后重试", "context_length_exceeded")
-                    if _upstream_gate_code(str(e)) is None and _is_auth_error(str(e)) and _auth_is_account_scope(str(e)):
-                        _mark_account_invalid(acc, "auth", str(e))
-                    elif _is_muted_body(str(e)):
+                    if _upstream_gate_code(text) is None and _is_auth_error(text) and _auth_is_account_scope(text):
+                        _mark_account_invalid(acc, "auth", text)
+                    elif _is_muted_body(text):
                         try:
-                            _until = _parse_reset_simple(str(e))
-                            _freeze_account_model(acc, model_id, "muted", str(e), _until)
+                            _until = _parse_reset_simple(text)
+                            _freeze_account_model(acc, model_id, "muted", text, _until)
                             _mark_account_cooldown(acc, _until, "muted")
                         except Exception:
                             pass
-                    elif _upstream_gate_code(str(e)) is None and not _is_endpoint_reject(str(e)) and (
-                            _is_rate_limit_body(str(e)) or "429" in str(e) or "频率" in str(e) or "限流" in str(e)):
+                    elif _upstream_gate_code(text) is None and not _is_endpoint_reject(text) and (
+                            _is_rate_limit_body(text) or "429" in text or "频率" in text or "限流" in text):
                         try:
-                            _freeze_account_model(acc, model_id, "rate_limit", str(e), _parse_reset_simple(str(e)))
+                            _freeze_account_model(acc, model_id, "rate_limit", text, _parse_reset_simple(text))
                         except Exception:
                             pass
-                    if _upstream_gate_code(str(e)) is not None or _is_balance_error(str(e)):
-                        gate_err = str(e)[:300]
-                    if not _is_endpoint_reject(str(e)):
-                        _note_rotation(acc, False, str(e))
-                        _note_unavailable(acc, model_id, str(e), entry)
+                    if _upstream_gate_code(text) is not None or _is_balance_error(text):
+                        gate_err = text[:300]
+                    if not _is_endpoint_reject(text):
+                        _note_rotation(acc, False, text)
+                        _note_unavailable(acc, model_id, text, entry)
                     if got_slot:
                         try: slot.release()
                         except Exception: pass
@@ -1046,7 +1053,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception: pass
             raise
         except Exception as e:
-            msg = str(e)
+            msg = _exc_text(e)
             last_err = msg[:300]
             _forget_affinity(affinity_key, aid)
             if _is_context_too_large(msg):

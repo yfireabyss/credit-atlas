@@ -18,7 +18,7 @@
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
   "backend_py/app/device.py": "a66bae3384a092761d03bfb65f006910a35a6b01e9ee1e028f16cbbcc31f3bf4",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
-  "backend_py/app/gateway.py": "765afeb621e13256d9581bd28b6170214c298bdc9dae71bdcd38488de3e87684",
+  "backend_py/app/gateway.py": "470a6b60e0a2bc3c3ee15e02dab36499d0672d7dfca32f62a645fa5b970770d8",
   "backend_py/app/keepalive.py": "08cce504bda3e8480502662ec16385c6912aef3c0ef5ff3db9a22a79caa24ba1",
   "backend_py/app/local_gateway.py": "14acb45d252c7e27ae180bb5123a5662360b576643b3e8e8aab6404710b7e106",
   "backend_py/app/main.py": "7c2b35acc73aad2de23a0d40fa2e1acc22f50c8980f12bd636d14d30a2423a38",
@@ -134,6 +134,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-30T09:58:15Z",
+ "generatedAt": "2026-12-30T10:01:54Z",
  "version": "0.2.6"
 }
