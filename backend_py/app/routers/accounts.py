@@ -377,7 +377,17 @@ async def api_platform_account_reauthorize(account_id: str, request: Request):
     plat = str(acc.get("platform") or "").strip().lower()
     hook = provider_hub.get(plat)
     if hook and callable(hook.get("login_start")):
-        result = await hook["login_start"](acc)
+        # 「手机号 + 密码」类平台：重新验证也要用户重新输入密码，
+        # 把表单参数并进账号行一起给插件（不传表单时保持原契约）。
+        body = await _body(request)
+        phone = str(body.get("phone") or "").strip()
+        password = str(body.get("password") or "")
+        if phone or password:
+            payload = dict(acc)
+            payload.update({"phone": phone, "password": password, "accountRow": acc})
+            result = await hook["login_start"](payload)
+        else:
+            result = await hook["login_start"](acc)
     else:
         return _err(f"{acc.get('platform') or plat} 未提供浏览器授权登录，请使用手动导入 accessToken", 400)
     if result.get("ok"):

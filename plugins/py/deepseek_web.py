@@ -24,6 +24,7 @@ def on_load(ctx):
     register_route = _get(ctx, "register_route")
 
     from deepseek_web_impl import relay as relay_mod
+    from deepseek_web_impl import login as login_mod
 
     def handler(request):
         try:
@@ -62,6 +63,13 @@ def on_load(ctx):
             "refresh": relay_mod.refresh,
             "keepalive": relay_mod.keepalive,
             "identity_keys": relay_mod.identity_keys,
+            # 「手机号 + 密码」登录：容器内无头 chromium 跑完网页登录，
+            # 凭据落 deepseek-web.json，platform.json 按 accountId 归并。
+            "login_start": login_mod.start_login,
+            "login_poll": login_mod.poll_login,
+            "login_submit_code": login_mod.submit_code,
+            "login_get": login_mod.get_session_info,
+            "persist_account": login_mod.persist_account,
         }
         reg = _get(ctx, "register_provider")
         hub = _get(ctx, "provider_hub")
@@ -85,7 +93,13 @@ plugin = {
     "version": "1.0.0",
     "apiVersion": 1,
     "description": "DeepSeek 网页版直连供应商（2026 协议）：凭据池、账号轮换、会话 + PoW + SSE。",
-    "capabilities": ["provider", "relay", "credentials"],
+    "capabilities": ["provider", "relay", "credentials", "login"],
+    # 控制台「添加账号 / 重新授权」弹窗据此渲染手机号 + 密码表单
+    "ui": {"region": False, "authCode": False, "manualToken": True,
+           "passwordLogin": True, "phoneField": True, "smsCode": True,
+           "phoneLabel": "DeepSeek 手机号",
+           "passwordLabel": "DeepSeek 登录密码",
+           "loginHint": "输入 DeepSeek 网页端的手机号与密码，后台会用无头浏览器登录并把凭据写入账号池；已注册手机号不需要短信验证码。"},
     # 插件模型自动注册（model_sync.sync_plugin_models）：新装插件即写入 platform.json 平台绑定；
     # 已存在的条目只补缺省字段，不覆盖用户手动改过的 exposed / enabled / modelId。
     "models": [

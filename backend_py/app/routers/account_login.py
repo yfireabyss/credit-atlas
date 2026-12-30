@@ -23,6 +23,17 @@ async def api_account_login_start(request: Request):
     platform = str(body.get("platform") or "").strip()
     hook = provider_hub.get(platform)
     if hook and callable(hook.get("login_start")):
+        # 「手机号 + 密码」类平台（DeepSeek web 端）需要把表单参数带进插件钩子；
+        # 其他平台仍按原来的「只传 region」契约调用，不受影响。
+        phone = str(body.get("phone") or "").strip()
+        password = str(body.get("password") or "")
+        if phone or password:
+            return await hook["login_start"]({
+                "region": str(body.get("region") or "cn"),
+                "phone": phone,
+                "password": password,
+                "code": str(body.get("code") or ""),
+            })
         return await hook["login_start"](str(body.get("region") or "cn"))
     return {"ok": False, "error": f"平台 {platform or '(空)'} 暂不支持授权登录", "platform": platform}
 
