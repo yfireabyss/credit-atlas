@@ -2,7 +2,7 @@
 
 - 供应商声明（capabilities 含 provider）：出现在 /api/platform/providers 的平台下拉里；
 - 状态路由 GET /api/plugins/deepseek-web：插件清单测试要求；
-- 凭据：data/credentials/deepseek-web.json（读写由 backend_py/app/deepseek_web_direct.py 提供）；
+- 凭据：data/credentials/deepseek-web.json（读写由本插件 deepseek_web_impl/direct.py 提供）；
 - 转发：向核心 provider_hub 注册 prepare_account / stream_attempt / complete_attempt 钩子，
   由 gateway._relay_provider 通用引擎负责账号轮换、并发槽位、冷却与日志。
 """

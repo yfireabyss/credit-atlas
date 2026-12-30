@@ -1,15 +1,14 @@
 """DeepSeek web 端转发钩子：核心 gateway 持有通用引擎（账号轮换/冷却/并发/亲和/流式），
-插件只提供单账号协议级 attempt，协议细节在 backend_py/app/deepseek_web_direct.py。"""
+插件只提供单账号协议级 attempt，协议细节在同包的 deepseek_web_impl/direct.py。"""
 from __future__ import annotations
 
 import asyncio
 
 from ._core import core
+from . import direct as dsw
 
 # 续期（探活+顺延）同一插件内串行，避免并发写回凭据池
 _REFRESH_LOCK = asyncio.Lock()
-
-dsw = core("deepseek_web_direct")
 
 
 def _cred_for(acc: dict) -> dict | None:
@@ -263,7 +262,7 @@ def identity_keys(acc: dict) -> list[str]:
 
 
 async def probe(acc: dict) -> dict:
-    """只读探测：调 deepseek_web_direct.verify 校验 userToken。"""
+    """只读探测：调 direct.verify 校验 userToken。"""
     cred = _cred_for(acc)
     if not cred:
         return {"ok": False, "status": "invalid", "error": "缺少 DeepSeek web端 凭据"}

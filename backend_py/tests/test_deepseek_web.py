@@ -1,7 +1,8 @@
 """DeepSeek web 端 2026 SSE 状态机解析单测（不访问网络）。"""
 import json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import deepseek_web_direct as dsw
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+from deepseek_web_impl import direct as dsw
 
 
 def test_state_machine_snapshot_then_append_and_plain():

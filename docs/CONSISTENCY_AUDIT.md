@@ -202,3 +202,18 @@
 - `api_deps.py` 增加 `CORS_HEADERS`/`CORS_METHODS`/`_set_cors`（+ 之前的 `_issue_login`/`_public_key`）
 
 **验证**：231 passed，`guard.sh PASS`（路由 128 条），`TestClient` 冒烟 `/health`、`/v1/health`、`/v1`、`/v1/api/auth/settings`、`/api/auth/settings`、`/v1/api/dashboard` 均符合预期。
+
+## 十、插件协议层归位：deepseek_web_direct 迁入插件（2026-12-30）
+
+按 PLUGIN_SPEC 新增口径「插件可用的核心内部接口只有 `platform_state`/`accounts`/`device`/`gateway`/`account_login`/`config`/`error_log`」，deepseek-web 插件此前 `core("deepseek_web_direct")` 取协议实现属于「核心承载平台协议」，与「核心 `backend_py/app` 不再包含平台协议代码」相矛盾。
+
+| 改动 | 说明 |
+|---|---|
+| `backend_py/app/deepseek_web_direct.py` → `plugins/py/deepseek_web_impl/direct.py` | `git mv` 整文件迁移，765 行协议代码（PoW wasm、SSE 状态机、工具调用提示词、凭据池读写、verify）随插件目录走 |
+| 去掉 `from .config import settings` | 改为 `_cfg()` → `core("config").settings`（插件白名单内接口），延迟解析 |
+| `_asset_path` | 增加相对插件目录的候选（`deepseek_web_impl/<name>`、`../deepseek_web_assets/<name>`），`plugin_dir` 候选保留 |
+| `relay.py` | `dsw = core("deepseek_web_direct")` → `from . import direct as dsw`；模块文档字符串同步 |
+| `test_deepseek_web.py` | 改为 `from deepseek_web_impl import direct as dsw`（并把 `plugins/py` 加入 `sys.path`） |
+| 文档 | ARCHITECTURE 模块表删掉 `deepseek_web_direct.py` 行；`deepseek_web.py` 文档串更新 |
+
+验证：231 passed，`guard.sh PASS`（路由 128 条）；`direct._asset_path()` 解析到 `plugins/py/deepseek_web_assets/sha3_wasm_bg.7b9ca65ddd.wasm`；全局 grep `deepseek_web_direct` 无残留引用。
