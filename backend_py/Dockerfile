@@ -11,6 +11,7 @@ COPY backend_py/requirements.txt /app/requirements.txt
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 RUN pip install --no-cache-dir -i ${PIP_INDEX_URL} -r requirements.txt \
+    && apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
