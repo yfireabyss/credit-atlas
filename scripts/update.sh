@@ -144,8 +144,11 @@ fi
 # 3) 指纹校验：新包内所有文件必须与 manifest 逐一匹配，且版本号一致
 say "校验发布包指纹…"
 [ "$(head -1 "$SRC/VERSION" | tr -d '[:space:]')" = "$TARGET" ] || die "发布包版本与目标不符"
-python3 scripts/gen_manifest.py --verify --root "$SRC" >/dev/null || {
-  python3 scripts/gen_manifest.py --verify --root "$SRC" || true
+# 用新包自带的 gen_manifest 校验（新版本可能新增了要跳过的源文件，如 _token_crypto.py）
+VERIFY_PY="$ROOT/scripts/gen_manifest.py"
+if [ -f "$SRC/scripts/gen_manifest.py" ]; then VERIFY_PY="$SRC/scripts/gen_manifest.py"; fi
+python3 "$VERIFY_PY" --verify --root "$SRC" >/dev/null || {
+  python3 "$VERIFY_PY" --verify --root "$SRC" || true
   die "发布包源码指纹校验失败，拒绝更新"
 }
 
