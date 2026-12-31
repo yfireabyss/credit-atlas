@@ -481,6 +481,10 @@ def prepare_body(parsed_body: dict, model_id: str | None = None) -> dict:
     """
     obj = copy.deepcopy(parsed_body or {})
     obj["stream"] = True
+    # 中转专有控制字段不进上游体：context_length 是中转的「选档」参数，
+    # DSH 原版 prepareChatBody 从不产生它（上游 body 只来自 pi-ai），
+    # 多带一个上游不认识的字段就与 DSH 出站体不再逐字节一致。
+    obj.pop("context_length", None)
     msgs = obj.get("messages")
     if isinstance(msgs, list):
         for m in msgs:

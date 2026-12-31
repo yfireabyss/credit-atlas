@@ -149,7 +149,7 @@
   "plugins/workbuddy/backend/workbuddy_impl/checkin.py": "5a11db8b6373c54314da0af3280e5252736aefd367edba35559754713999060f",
   "plugins/workbuddy/backend/workbuddy_impl/collect.py": "2e9010d0de26d3d9f67b957dfdab00c40ec9c483fcea826fbe4e6a56337d61b9",
   "plugins/workbuddy/backend/workbuddy_impl/credential.py": "a4f072ab319273cd1729977c9e9c35e9c0752151714b0741fbb67397818fdfe3",
-  "plugins/workbuddy/backend/workbuddy_impl/direct.py": "2a701cd0218852bb9fef20628cd6c23948a0e20bd3b0c2af945899e4a2079693",
+  "plugins/workbuddy/backend/workbuddy_impl/direct.py": "44fc9a4f20b56af4b12ef69b4b3ad10bcfb055034ea0606c8c839cf236ed4572",
   "plugins/workbuddy/backend/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/workbuddy/backend/workbuddy_impl/free_quota.py": "1cfa812b0058170aa0092feddcde90f2de947b16e83a70a91f06b729c2117abd",
   "plugins/workbuddy/backend/workbuddy_impl/growth.py": "f371f17cd7912521444c32b3b2562ee9a7be9d5ee140aacc5eaddbbc028892ce",
@@ -176,6 +176,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T16:08:20Z",
+ "generatedAt": "2026-12-31T16:19:31Z",
  "version": "0.2.6"
 }
