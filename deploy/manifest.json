@@ -6,7 +6,7 @@
   "backend_py/app/account_login.py": "42842ba1ef6ea9744a71aba35e82fc26aa4cabddaf9f88ce3966a6de8046f4b0",
   "backend_py/app/account_probe.py": "5d2a083d0af878fbb68bf7e69b149efa13e29b423434b9f24aa188c41456ad6e",
   "backend_py/app/accounts.py": "c850e4f80adb76a47516222ae37c720854e187adea46688d5647294b007897f2",
-  "backend_py/app/api.py": "9e6a709b82dfb65db2c17d57bda8f856410ffa5b1e90dedfdddbaf0d2e1486ba",
+  "backend_py/app/api.py": "a8e4230ae49877f12005a8b3ea6540271f7ba4c0106cdada428f2f1b10218424",
   "backend_py/app/api_deps.py": "e06f4f46695e1169259ac6446d57394279431ee5d48c348e6a54fbe580a504b9",
   "backend_py/app/audio.py": "af0ea845c04605d1818b7d27f98bbce5e9ee3e32ccc010fc10e2caba346df111",
   "backend_py/app/availability.py": "e5d17711c3038ccbefbc112c8d789cc9f43c17d8665954708f1902545e0130ff",
@@ -60,7 +60,7 @@
   "frontend/Dockerfile": "9eb05891ca728a7a215632e230b5b775f692aae8b0ffcdc13ea7ac62bc45dd3b",
   "frontend/console.html": "5946bb16dc4fb486d0041f2b54d3c26f6819d86c5472dc6486ce7707c0b97c44",
   "frontend/server.py": "8c92a2019b6586eb4d6b7dd71e8ba63101dd796476838b1b949075132b97e5ce",
-  "plugins/README.md": "ba4120e7799b9788284d353dfd0fbf63acbdb21cba192900f250b28e108eaeeb",
+  "plugins/README.md": "862095f08b06cb2d9a6cccfcf98f68c507cd6cebb314c26aa8479bc72d0d5a30",
   "plugins/py/__init__.py": "d7163e9e453c75afa63a933b4110fc555b1133ddbf1285a876472a140a8fa4e8",
   "plugins/py/account_rotation.py": "2e0eeaaece1a9d92331069336f071ad5d4018529c47a8fa2c7db8837a817e848",
   "plugins/py/analytics.py": "aafd2d4dbd22565b82316db48a71b93caf519f34f3c9bbd2926f828234b801ae",
@@ -137,8 +137,8 @@
   "scripts/guard.sh": "d7b997f9963c5118aae0c2f9b8585621586ab4f6d8a230267190922714d227c4",
   "scripts/install.sh": "268620add90a638a09fbc1ad28cf7d38f7efd99b943d91d12aaba3dd250c4b06",
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
-  "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
+  "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T01:31:32Z",
+ "generatedAt": "2026-12-31T01:43:01Z",
  "version": "0.2.6"
 }
