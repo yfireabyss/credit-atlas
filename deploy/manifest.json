@@ -28,7 +28,7 @@
   "backend_py/app/plugin_manager.py": "49249c79626dd8ae795f8fb39bdde3595b8ee684e158c54aa22b3282065a9a56",
   "backend_py/app/plugin_runtime.py": "7b82c1b2ad320fd184cd2db7555fc24e984242a63de83fbe8ace841a7e99c62d",
   "backend_py/app/protocols.py": "9f3652753bbe1767b646f7822e1d05eaff1101d86eaf3de9945fec304c2bf333",
-  "backend_py/app/provider_hub.py": "5b7472555b6bfb43dedbee875b7882f965cf6067f67dce6deeb0e0f2133f20a4",
+  "backend_py/app/provider_hub.py": "7a7b62d7daa70738e491b7671c6a9b991242335d5a9e667cbf351339e823822b",
   "backend_py/app/provider_state.py": "13b272bcf8039120488da74cd71484db3ce5f4ca82c7fb0a37115488efa99d85",
   "backend_py/app/rate_refresh.py": "3af55e0555fe40c07e622742ac46244b9db6b08fa1e8e36731e03d6c5825af0d",
   "backend_py/app/refresh_scheduler.py": "70d52b806cc8839ff5d1e3845d1a0e774b8990241904307c1ecac61b2039c45f",
@@ -70,7 +70,7 @@
   "plugins/py/deepseek_web_assets/sha3_wasm_bg.7b9ca65ddd.wasm": "b3fca8cc072c1defbd60c02266a8e48bd307a1804aaff4314900aea720e72f7d",
   "plugins/py/deepseek_web_impl/__init__.py": "804eb37e524098471265a39fd28ba94ead30ff7502b10a5204bb6755e6f2eef4",
   "plugins/py/deepseek_web_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
-  "plugins/py/deepseek_web_impl/direct.py": "83c7bab4bf2744228dd54b5de5f0b36aa246c8d24203c815fb37979f44850105",
+  "plugins/py/deepseek_web_impl/direct.py": "d8ba8bdd2849d41891f964aab01e146786b6e7eea002e98af7bf6ec85f994f4c",
   "plugins/py/deepseek_web_impl/login.py": "52669840e34a7b1c4f90ec184d61a721a82c8dd3d2b750108dd41dcb096c034d",
   "plugins/py/deepseek_web_impl/relay.py": "5661bc69b4dabc633a5ca8741702af3c17e4179b9cf9a0f0796dc159a40ca7a6",
   "plugins/py/framework.py": "88dcd27c5fe5d3b45e2974ea34eb5b40f3fe171964e79db20d93b5341adc8d16",
@@ -120,7 +120,7 @@
   "plugins/py/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/py/workbuddy_impl/free_quota.py": "1cfa812b0058170aa0092feddcde90f2de947b16e83a70a91f06b729c2117abd",
   "plugins/py/workbuddy_impl/growth.py": "11fe2323c2ccae849e6910da12fa8989a2b14d2410f1a22234222f39361b797e",
-  "plugins/py/workbuddy_impl/headers.py": "3c4ea209c5b58022fac897e424af34f0f46e624a59b8354ccdd51625ec4698bb",
+  "plugins/py/workbuddy_impl/headers.py": "8612e1bf663d5a021fca508560e8a57d982fe4de9ac87f14b53e73bf0597fc7e",
   "plugins/py/workbuddy_impl/login.py": "3f3b37e9685920362df78340ee8184826b1c741e4c0c99b3fd3f4e0b15ecd2bf",
   "plugins/py/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
   "plugins/py/workbuddy_impl/probe.py": "b848623fbaa18d09acab68b9618d588f6ea25832e320cc59e31d06ab5b4296a7",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T04:44:31Z",
+ "generatedAt": "2026-12-31T06:10:40Z",
  "version": "0.2.6"
 }

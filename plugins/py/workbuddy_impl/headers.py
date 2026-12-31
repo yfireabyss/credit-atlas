@@ -147,27 +147,13 @@ def derive_device_id(uid: str, purpose: str, salt: str) -> str:
     ).hexdigest()[:36]
 
 
-def device_headers(doc: dict, salt: str = "") -> dict:
-    """虚拟设备身份对（X-Machine-ID / X-Session-ID），逐账号派生。
-
-    方案取自 WB 插件的 device-id.ts / upstream.ts：每个账号按自己的 uid 与
-    本机盐派生一套独立设备码，互不共享；盐缺失时整对不发（不造临时盐）。
-
-    Node 与 Python 对这个 sha256 输入逐字节一致（已实测同值）。
-    """
-    if not salt:
-        return {}
-    uid = str((doc.get("account") or {}).get("uid") or "")
-    if not uid:
-        return {}
-    out: dict = {}
-    machine = derive_device_id(uid, "machine", salt)
-    session = derive_device_id(uid, "session", salt)
-    if machine:
-        out["X-Machine-ID"] = machine
-    if session:
-        out["X-Session-ID"] = session
-    return out
+#: 官方客户端**从不发送**的设备类请求头。任何出站路径都不得再注入它们。
+#: 依据：office 主机 `/opt/apps/workbuddy/resources/app.asar` 全文计数 ——
+#: `X-Machine-ID` 0 次、`X-Session-ID` 0 次、`X-Root-Request-ID` 0 次；
+#: 官方 `buildVlmGatewayHeaders()` + `applyGatewayHeaders()` 的字段清单里也没有。
+#: 我方曾按账号 uid 哈希造出一对同形 36 位 hex 塞进对话/计费头，等于在「自称官方桌面端」
+#: 的同时附带一个官方从不声明的维度 —— 2026-12-31 两个重授权账号秒回 `code=11140` 的直接嫌疑。
+FORBIDDEN_DEVICE_HEADERS = ("X-Machine-ID", "X-Session-ID", "X-Root-Request-ID")
 
 
 def device_identity_pair(uid: str, salt: str) -> dict:
@@ -176,16 +162,6 @@ def device_identity_pair(uid: str, salt: str) -> dict:
         return {}
     return {"machineId": derive_device_id(str(uid), "machine", salt),
             "sessionId": derive_device_id(str(uid), "session", salt)}
-
-
-def _settings_salt() -> str:
-    """从 settings 取本机设备盐（首次自动生成一次；读不懂返回空串）。"""
-    try:
-        from ._core import core
-        st = core("config").settings
-        return ensure_salt(getattr(st, "cred_dir", "") or "", getattr(st, "data_dir", "") or "")
-    except Exception:
-        return ""
 
 
 # ── 身份头（官方 buildVlmGatewayHeaders）─────────────────────────────────────
@@ -242,8 +218,8 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
     与我们此前那份的关键差异（都在这里改掉了）：
     - UA 从 `CLI/2.63.2 CodeBuddy/2.63.2` 改成官方的 `WorkBuddy/<v> WorkBuddy/<v> CLI/<cli>`。
     - `X-Product` 从 `WorkBuddy` 改成官方默认的 `SaaS`。
-    - **去掉** `X-Machine-ID` / `X-Session-ID`（官方客户端从不发这两个）。
-    - **去掉** `X-Root-Request-ID`（官方没有这个头）。
+    - **硬剔除** `X-Machine-ID` / `X-Session-ID` / `X-Root-Request-ID`（见 FORBIDDEN_DEVICE_HEADERS，
+      官方 asar 全文计数各 0 次）。不是「不主动加」，而是出口统一过滤，防止任何路径再注入。
     - **去掉** `Origin` / `Referer`（官方这条路径不发）。
     - 对话 id 从 32 位 hex uuidv7 改成官方的**连字符 uuid v4**（randomUUID）。
     - 补上 `acp-connection-id`、`X-Agent-Intent: craft` 与 trace 家族。
@@ -263,8 +239,8 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
     headers["X-Agent-Purpose"] = "conversation"
     headers["x-codebuddy-request"] = "1"
     headers.update(trace_headers())
-    headers.update(device_headers(doc, salt))
-    return {k: v for k, v in headers.items() if v not in ("", None)}
+    return {k: v for k, v in headers.items()
+            if v not in ("", None) and k not in FORBIDDEN_DEVICE_HEADERS}
 
 
 # ── 账号/计费头（官方 renderer 的 axios 层 + 账号拦截器）────────────────────
@@ -311,8 +287,8 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
         headers["X-Device-Token"] = token
     elif str(ident.get("xDeviceTokenError") or ""):
         headers["X-Device-Token-Error"] = str(ident["xDeviceTokenError"])
-    headers.update(device_headers(doc, salt or _settings_salt()))
-    return {k: v for k, v in headers.items() if v not in ("", None)}
+    return {k: v for k, v in headers.items()
+            if v not in ("", None) and k not in FORBIDDEN_DEVICE_HEADERS}
 
 
 def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> dict:

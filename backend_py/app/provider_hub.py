@@ -72,12 +72,28 @@ def display_name(platform: str) -> str:
 
 
 async def tick_loop() -> None:
-    """后台通用调度：每分钟调用一次各供应商插件注册的 tick（如免费配额窗口重激活）。"""
+    """后台通用调度：每分钟调用一次各供应商插件注册的 tick（如免费配额窗口重激活）。
+
+    ⚠️ 插件的 tick **可能真发上游请求**（如 WorkBuddy 的 `free_quota_tick`：免费窗口到点时
+    发一次最小对话请求重新计时）。因此这里必须有显式总闸：`providerTickEnabled=false`
+    时整个循环不再调用任何 tick —— 「紧急停掉一切自动出站」不能只关别处的开关。
+    """
     try:
         await asyncio.sleep(20)
     except asyncio.CancelledError:
         return
     while True:
+        try:
+            from . import platform_state as _ps
+            st = _ps.get_platform().get("settings") or {}
+            if st.get("providerTickEnabled") is False:
+                try:
+                    await asyncio.sleep(60)
+                    continue
+                except asyncio.CancelledError:
+                    return
+        except Exception:
+            pass
         for hook in list(_HOOKS.values()):
             fn = hook.get("tick")
             if callable(fn):
