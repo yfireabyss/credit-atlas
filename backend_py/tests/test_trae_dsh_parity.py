@@ -159,6 +159,28 @@ def test_trim_single_oversized_message_keeps_head_and_tail():
     assert len(out.encode("utf-8")) <= 1024 + 200
 
 
+def test_user_input_bytes_independent_of_history_length():
+    """历史在 variables 里，user_input 只放本轮 → 字节数与历史长度无关。
+
+    这是「1M 上下文可用」的关键不变量：上游只校验 user_input 字段的字节数，
+    历史走 variables 通道就不占这个额度（实测 9 MB body / 379988 prompt_tokens 仍 200）。
+    """
+    import asyncio
+    d = _direct()
+    cred = {"userId": "u"}
+    sizes = []
+    for hist in (1000, 100000, 1000000):
+        payload = {"messages": [
+            {"role": "user", "content": "h" * hist},
+            {"role": "assistant", "content": "a"},
+            {"role": "user", "content": "本轮"},
+        ]}
+        body = d.build_body(payload, "m", cred, "dev")
+        sizes.append(d.user_input_bytes(body))
+        assert body["user_input"]["messages"][0]["text_content"] == "本轮"
+    assert max(sizes) - min(sizes) < 64, sizes
+
+
 def test_build_body_degrades_instead_of_raising():
     """超限时降级（裁剪 + 省略提示），不直接抛 TRAE_PROMPT_TOO_LARGE。"""
     import asyncio
