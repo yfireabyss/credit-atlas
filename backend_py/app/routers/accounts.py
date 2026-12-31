@@ -14,7 +14,6 @@ from ..config import settings
 from ..platform_state import get_platform, save_platform, update_platform
 from .. import provider_hub
 from .. import accounts as _accounts_mod
-from .. import device as _device
 from .. import checkins as _checkins
 from .. import account_probe as _account_probe
 from ..account_probe import _run_model_probe_once as _run_model_probe_once
@@ -26,7 +25,6 @@ from ..accounts import (
     _decorate_accounts, _load_phone_map, _account_phone,
 )
 from ..refresh_scheduler import refresh_due_accounts, _refresh_settings
-from ..device import _device_salt, _derive_device_identity, _numeric_device_id, _apply_device
 
 router = APIRouter()
 
@@ -145,8 +143,8 @@ async def api_platform_account_import(request: Request):
             return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
         if isinstance(res, dict) and res.get("ok") is False:
             return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
-    # 新账号没有设备身份时：供应商插件有 device_identity hook 就用插件机制派生
-    # （WorkBuddy 是「本机盐 + 按 uid 派生」），否则退回核心通用派生。
+    # 新账号没有设备身份时：设备身份机制由各平台插件自有（device_identity hook）。
+    # 不同上游机制不同，核心不提供「通用派生」。
     try:
         target_acc = _find_account(data, aid)
         if target_acc is not None and not target_acc.get("device"):
@@ -155,8 +153,6 @@ async def api_platform_account_import(request: Request):
                 target_acc["device"] = {"mode": "derived", **ident,
                                         "sessionMode": "stable", "sessionSeed": "",
                                         "generation": 0}
-            else:
-                _apply_device(target_acc, data)
     except Exception:
         pass
     save_platform(data)
@@ -250,20 +246,10 @@ async def api_platform_account_device(account_id: str, request: Request):
         dev.pop("machineId", None)
         dev.pop("sessionId", None)
         ident = _provider_device_identity(acc)
-        if ident:
-            # 插件自有机制（WorkBuddy：本机盐 + uid 派生）
-            dev["machineId"] = ident["machineId"]
-            dev["sessionId"] = ident["sessionId"]
-        else:
-            data_salt = _device_salt(data)
-            derived = _derive_device_identity(str(acc.get("platform") or ""),
-                                              str(acc.get("accountId") or acc.get("id") or ""),
-                                              data_salt, dev)
-            if str(acc.get("platform") or "").lower() == "trae":
-                derived["sessionId"] = _numeric_device_id(
-                    f"trae-checkin\0{derived['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
-            dev["machineId"] = derived["machineId"]
-            dev["sessionId"] = derived["sessionId"]
+        if not ident:
+            return _err("该平台插件未提供设备身份派生机制", 400)
+        dev["machineId"] = ident["machineId"]
+        dev["sessionId"] = ident["sessionId"]
     acc["device"] = dev
     acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     save_platform(data)
@@ -330,21 +316,12 @@ async def api_platform_account_device_rotate(account_id: str, request: Request):
     dev["sessionMode"] = "rotate"
     dev["sessionSeed"] = _secrets.token_hex(32)
     dev["generation"] = int(dev.get("generation") or 0) + 1
-    if dev.get("mode") == "custom" and dev.get("customMachineId"):
-        dev["machineId"] = dev["customMachineId"]
-    else:
-        derived = _derive_device_identity(str(acc.get("platform") or ""),
-                                          str(acc.get("accountId") or acc.get("id") or ""),
-                                          _device_salt(data), dev)
-        dev["machineId"] = derived["machineId"]
-    derived_id = _derive_device_identity(str(acc.get("platform") or ""),
-                                         str(acc.get("accountId") or acc.get("id") or ""),
-                                         _device_salt(data), dev)
-    if str(acc.get("platform") or "").lower() == "trae":
-        dev["sessionId"] = _numeric_device_id(
-            f"trae-checkin\0{dev['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
-    else:
-        dev["sessionId"] = derived_id["sessionId"]
+    ident = _provider_device_identity(acc)
+    if not ident:
+        return _err("该平台插件未提供设备身份派生机制", 400)
+    dev["machineId"] = (dev.get("customMachineId") if dev.get("mode") == "custom" and dev.get("customMachineId")
+                        else ident["machineId"])
+    dev["sessionId"] = ident["sessionId"]
     acc["device"] = dev
     acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     save_platform(data)
