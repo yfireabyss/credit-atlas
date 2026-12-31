@@ -72,7 +72,7 @@ def accept_language_of(doc: dict) -> str:
 
 # ── 设备身份（保留读盐能力，但**官方客户端不发设备对**，故默认不启用）────────────
 def read_salt(cred_dir: str, data_dir: str) -> str:
-    """读设备盐——**唯一权威是 `DATA_DIR/device-salt.json`**，不搞优先链。
+    """读设备盐——**唯一权威是 `DATA_DIR/.workbuddy-device.json`**，不搞优先链。
 
     规则同 DSH 插件 device-salt.ts：文件在且合法（version == 1、64 位小写 hex）就用；
     文件不存在返回空串；文件在但读不懂返回空串且**绝不重新生成**。
@@ -94,6 +94,42 @@ def read_salt(cred_dir: str, data_dir: str) -> str:
     return ""
 
 
+def ensure_salt(cred_dir: str, data_dir: str) -> str:
+    """读设备盐；首次（文件不存在）按 WB 插件 ensureDeviceSalt 同口径生成一次。
+
+    规则（与 dsh-connect-workbuddy `device-salt.ts` 一致）：
+      - 文件存在且合法 → 用它，永不改写；
+      - 文件不存在 → `secrets.token_hex(32)` 生成 64 位小写 hex 并落盘
+        （`.workbuddy-device.json`，version=1，0600）；
+      - 文件存在但读不懂 → 返回空串，**不重新生成**（那等于静默换设备）。
+
+    盐是**每台机器一个**（不是每个账号一个）；账号级隔离由 uid 进入哈希输入实现。
+    """
+    salt = read_salt(cred_dir, data_dir)
+    if salt:
+        return salt
+    path = os.path.join(data_dir or "", ".workbuddy-device.json")
+    if not data_dir or os.path.exists(path):
+        return ""
+    import secrets as _secrets
+    import time as _time
+    salt = _secrets.token_hex(32)
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+        tmp = path + f".tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "salt": salt,
+                       "createdAt": _time.strftime("%Y-%m-%dT%H:%M:%S.000Z", _time.gmtime())}, f)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        return ""
+    return salt
+
+
 def derive_device_id(uid: str, purpose: str, salt: str) -> str:
     """按 WB 插件（dsh-connect-workbuddy device-id.ts）逐字节同式派生虚拟设备码。
 
@@ -102,7 +138,7 @@ def derive_device_id(uid: str, purpose: str, salt: str) -> str:
 
     - 每个账号（uid）独立一个设备码：同 uid + 同 salt + 同 purpose 恒同，异 uid 互异；
     - 结果 36 位小写 hex，与官方 36 字符 UUID 去连字符同形；
-    - 盐为 64 位 hex 本机盐（见 read_salt / device-salt.json），只生成一次。
+    - 盐为 64 位 hex 本机盐（见 read_salt / .workbuddy-device.json），只生成一次。
     """
     if not uid or not salt:
         return ""
@@ -135,11 +171,11 @@ def device_headers(doc: dict, salt: str = "") -> dict:
 
 
 def _settings_salt() -> str:
-    """从 settings 取本机设备盐（读不到返回空串）。"""
+    """从 settings 取本机设备盐（首次自动生成一次；读不懂返回空串）。"""
     try:
         from ._core import core
         st = core("config").settings
-        return read_salt(getattr(st, "cred_dir", "") or "", getattr(st, "data_dir", "") or "")
+        return ensure_salt(getattr(st, "cred_dir", "") or "", getattr(st, "data_dir", "") or "")
     except Exception:
         return ""
 
