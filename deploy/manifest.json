@@ -5,11 +5,11 @@
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "42842ba1ef6ea9744a71aba35e82fc26aa4cabddaf9f88ce3966a6de8046f4b0",
   "backend_py/app/account_probe.py": "18daccc6582f4cb59d6a3968000a246cec751fcc9e8d1be662b94513a3fa253f",
-  "backend_py/app/accounts.py": "312e9477224581660eb8f44232bfdc5b1b47bc515a9fae1aaa771720afce0f0e",
+  "backend_py/app/accounts.py": "65fa3b94f1f659442127d4e51f3511ccf11c9ddb77d65881b60abc7ab972bb1d",
   "backend_py/app/api.py": "a8e4230ae49877f12005a8b3ea6540271f7ba4c0106cdada428f2f1b10218424",
   "backend_py/app/api_deps.py": "e06f4f46695e1169259ac6446d57394279431ee5d48c348e6a54fbe580a504b9",
   "backend_py/app/audio.py": "af0ea845c04605d1818b7d27f98bbce5e9ee3e32ccc010fc10e2caba346df111",
-  "backend_py/app/availability.py": "a337442ae2606220f37a5acf53a51d06257eb2666200c70379b32e30a4b2d5d5",
+  "backend_py/app/availability.py": "f03bd28e270620c79e61b0fde6bb34909d756ac9e1a35b814c8a3d2c4dd4cb4c",
   "backend_py/app/cache_store.py": "f0309254b17efc89c39124f4817a40823d1086be4d8b8eec04ad60dcd7b749bb",
   "backend_py/app/checkins.py": "9813220c5f25e19bcb5a4aef24f7221252d1a72d1aa607a94a346baad15bda8c",
   "backend_py/app/collectors.py": "a920d71f39a097af85c4f2180f09280748b3b86f872df90aefd2bcf9dc3a4850",
@@ -17,7 +17,7 @@
   "backend_py/app/data_paths.py": "f8923f37125879b8affee80bfb32ca2271e71c294fcc05e614cf4efc05f7bb5b",
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
-  "backend_py/app/gateway.py": "bd7a63db82e7f5f8f1ea522e899f267afbcff3ca9d239cdd81dcc80791d1ee1f",
+  "backend_py/app/gateway.py": "a7e5553c65a9e73220502cafcb7809e665457cb84fef98b06cdef7f5ce25bcba",
   "backend_py/app/keepalive.py": "08cce504bda3e8480502662ec16385c6912aef3c0ef5ff3db9a22a79caa24ba1",
   "backend_py/app/local_gateway.py": "14acb45d252c7e27ae180bb5123a5662360b576643b3e8e8aab6404710b7e106",
   "backend_py/app/main.py": "7c2b35acc73aad2de23a0d40fa2e1acc22f50c8980f12bd636d14d30a2423a38",
@@ -139,6 +139,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T03:04:33Z",
+ "generatedAt": "2026-12-31T03:33:58Z",
  "version": "0.2.6"
 }

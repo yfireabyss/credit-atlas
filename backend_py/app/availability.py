@@ -504,10 +504,11 @@ def auth_is_account_scope(msg: str) -> bool:
     if "401 authorization required" in lower or (
             "<html" in lower and ("401" in lower or "authorization required" in lower)):
         return True
-    return any(k in lower for k in ("invalid token", "invalid access token", "unauthorized",
-                                   "invalid_grant", "invalid api key", "authentication failed",
-                                   "not able to authenticate", "code=1001",
-                                   "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+    return any(k in lower for k in ("invalid token", "invalid_token", "invalid access token",
+                                   "unauthorized", "invalid_grant", "invalid api key",
+                                   "authentication failed", "not able to authenticate",
+                                   "code=1001", "token 已失效", "登录失效", "凭据失效", "未登录",
+                                   "please login"))
 
 
 _RESTRICTED_MARKERS = ("账号存在异常行为", "帳號存在異常行為", "restricted due to unusual activity")

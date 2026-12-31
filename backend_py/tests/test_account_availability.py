@@ -268,14 +268,25 @@ def test_account_health_ignores_model_level_records(tmp_path, monkeypatch):
 
 
 def test_account_health_marks_account_unhealthy_on_account_level_record(tmp_path, monkeypatch):
-    """账号级记录（积分用尽 balance / 凭据失效 auth / 禁言）才让账号不健康。"""
+    """账号级封控（凭据失效 auth / 禁言）才让账号不健康。"""
     _setup(tmp_path, monkeypatch)
     from app import accounts as acc_mod
     a = {"id": "a1", "platform": "workbuddy", "account": "acc-a1", "healthy": True,
          "status": "active", "lastProbeAt": "2026-12-31T01:00:00.000Z"}
-    av.mark_unavailable(a, None, "balance", "insufficient balance", int(time.time() * 1000) + 3600000, scope="account")
+    av.mark_unavailable(a, None, "auth", "HTTP 401 Unauthorized invalid token", 0, scope="account")
     h = acc_mod.account_health(a, {"accountAvailability": av.availability_map()})
     assert h["state"] == "invalid" and h["healthy"] is False
+
+
+def test_account_health_balance_is_not_unhealthy(tmp_path, monkeypatch):
+    """积分用尽（balance）只进不可用清单，不是账号被上游封控：健康度仍为健康。"""
+    _setup(tmp_path, monkeypatch)
+    from app import accounts as acc_mod
+    a = {"id": "a1", "platform": "minimax", "account": "acc-a1", "healthy": True,
+         "status": "active", "lastProbeAt": "2026-12-31T01:00:00.000Z"}
+    av.mark_unavailable(a, None, "balance", "insufficient balance (1008)", int(time.time() * 1000) + 3600000, scope="account")
+    h = acc_mod.account_health(a, {"accountAvailability": av.availability_map()})
+    assert h["healthy"] is True and h["state"] == "healthy"
 
 
 def test_account_health_failure_cooldown_is_not_unhealthy(tmp_path, monkeypatch):
@@ -318,3 +329,20 @@ def test_free_model_quota_text_not_account_balance():
     assert av.classify_failure(msg) == "balance"   # 14018 明确是账号积分用尽
     # 但只有「额度已用尽」没有 14018 的免费模型场景按 rate_limit（模型级）
     assert av.classify_failure("模型额度已用尽") == "rate_limit"
+
+
+def test_model_level_failure_not_counted_for_account_rotation():
+    """模型级失败（限流/免费额度/套餐门禁）不计入账号级连续失败，避免整账号被冷却。"""
+    free_entry = {"binding": {"creditMultiplier": 0}}
+    paid_entry = {"binding": {"creditMultiplier": 1}}
+    assert gateway._failure_counts_for_account(
+        'WorkBuddy HTTP 429 · {"error":{"data":{"code":14018,"msg":"额度已用尽"}}}', free_entry) is False
+    assert gateway._failure_counts_for_account(
+        'Trae agent-v3 流内错误：{"code": 1005, "message": ""}', free_entry) is False
+    assert gateway._failure_counts_for_account("HTTP 429 Too Many Requests", paid_entry) is False
+    assert gateway._failure_counts_for_account("模型「Hy4.1 flash」当前暂不可用：服务额度或资源暂时耗尽", paid_entry) is False
+    # 账号级失败要计数
+    assert gateway._failure_counts_for_account("WorkBuddy HTTP 401 · 401 Authorization Required", paid_entry) is True
+    assert gateway._failure_counts_for_account("账号已被禁言", paid_entry) is True
+    assert gateway._failure_counts_for_account(
+        'MiniMax HTTP 402 · insufficient balance (1008)', paid_entry) is True
