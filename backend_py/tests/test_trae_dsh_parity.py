@@ -163,7 +163,8 @@ def test_build_body_degrades_instead_of_raising():
     """超限时降级（裁剪 + 省略提示），不直接抛 TRAE_PROMPT_TOO_LARGE。"""
     import asyncio
     d = _direct()
-    payload = {"messages": [{"role": "user", "content": "x" * 300000}]}
+    # 超过 1 MiB 上限的单条消息（user_input 里是本轮原文）
+    payload = {"messages": [{"role": "user", "content": "x" * 1200000}]}
     cred = {"userId": "u"}
 
     async def _run():
