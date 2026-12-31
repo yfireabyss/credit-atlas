@@ -1,37 +1,37 @@
-"""WorkBuddy 出站请求头：与**官方 WorkBuddy 桌面客户端 5.11.6 + CLI 2.176.0** 逐字段对齐。
+"""WorkBuddy 出站请求头：按 **DSH 同款「插件身份」** 出站（明确不是官方桌面端）。
 
-**唯一出处**。WB 插件的所有出口（chat / billing / catalog / busy / refresh）都必须从这里取头，
-任何模块不得就地拼头。
+## 为什么改成这样（2026-12-31 复盘）
 
-对齐依据（逆向自 office 主机）：
+此前本模块把 WB 出站头「逐字段对齐官方桌面端 5.11.6 + CLI 2.176.0」（官方 UA、
+`X-Agent-Intent/Runtime/Type`、trace 家族、UUIDv7 32hex 会话 id 等）。复盘结论：
+**官方默许的是「明说自己不是官方」的插件客户端**（DSH 的 `dsh-connect-workbuddy`），
+不是把请求伪装成官方桌面端——两个重授权账号首条对话即被 `code=11140` 风控。
+本模块因此改为与 DSH 插件（5.40.3，balanced 默认档）同形的**插件身份**：
 
-- `/opt/apps/workbuddy/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`
-  —— 桌面端真正发模型请求的是随附 CLI（日志 pid 实测 `Sending request … url=https://www.workbuddy.cn/v2/chat/completions`）。
-  头构造在 `axiosToFetchAdapter()`：
-    `Q[CONVERSATION_ID_HEADER]=Z.id`（会话 id，UUID v4 带连字符，整会话恒定）
-    `Q[CONVERSATION_REQUEST_ID_HEADER]=es`（`generateConversationRequestId()` = UUIDv7 去连字符，32 位小写 hex）
-    `Q[CONVERSATION_MESSAGE_ID_HEADER]=Z.messageId`、`Q[REQUEST_ID_HEADER]=Z.messageId`（**同一个值**，UUIDv7 去连字符）
-    `Q[AGENT_INTENT]=Z.meta["codebuddy.ai/mode"] ?? "craft"`
-    `Q[AGENT_RUNTIME]=resolveSessionAgentRuntime(Z)`（`local-agent`/`cloud-agent`/`agent-agent`/`other`，缺省 `other`）
-    `Q[AGENT_PURPOSE]=purpose`（主对话 `conversation`）
-    `Q[AGENT_TYPE_HEADER]=resolveModelCallAgentType(Z)`（主会话 `main`）
-    `X-Request-ID == X-Conversation-Message-ID`；`X-Conversation-Request-ID` 是另一个 UUIDv7 hex。
-  trace 头由 `injectOtelSpanHeaders` 注入：
-    `traceparent = 00-{traceId}-{spanId}-{01|00}`，`b3 = {traceId}-{spanId}-{1|0}[-{parentSpanId}]`，
-    `X-B3-ParentSpanId` **只在有 parentSpanId 时**才设。
-  官方 CLI 的模型请求**不设** `acp-connection-id`、`x-codebuddy-request`（它们只用于本地 ACP/代理通道）。
-  `X-Machine-ID`/`X-Session-ID` 只有常量定义，**没有任何写入点**。
-- `/opt/apps/workbuddy/resources/app.asar` 主进程 → `buildVlmGatewayHeaders()` + `applyGatewayHeaders()` + `applyTraceHeaders()`
-  —— 主进程 VLM 桥的口径（身份头、X-Product/X-IDE-*）；`main/account.js` → `getCheckinRequestHeaders()`（签到 X-Device-Token）。
-- 官方实测日志（`~/.workbuddy/logs/…/2026-12-31-13-59-14__*.log`）：
-  `user-agent: WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0`、`x-domain: www.workbuddy.cn`、`x-product: SaaS`。
+- UA：chat / refresh / 授权链路用 CLI 通道 UA `CLI/2.63.2 CodeBuddy/2.63.2`
+  （**不是**官方桌面 UA `WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0`）；
+  目录/计费/搜索等产品路径用 `WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`。
+- chat 头：legacyCommon（`Accept` / `X-Requested-With` / `Origin` / `Referer` / UA）
+  + `X-CodeBuddy-Request: 1` + `Accept-Language` + `X-Private-Data`
+  + 用户/企业/域三连（缺失时用 `X-No-User-Id` / `X-No-Enterprise-Id` / `X-No-Department-Info: 1` 占位）
+  + 归属头（`X-Agent-Purpose: conversation`、`X-IDE-Name/Type: WorkBuddy`、
+  `X-IDE-Version: 5.8.3`、`X-Product: WorkBuddy`）
+  + 设备头（派生 `X-Machine-ID` / `X-Session-ID`；有真凭据才带 `X-Device-Token`）
+  + 会话 id 家族（`X-Conversation-ID` / `X-Conversation-Request-ID` / `X-Root-Request-ID` /
+  `X-Conversation-Message-ID`，全部随机 UUID v4）。
+- **不发**官方桌面端专属的：`X-Agent-Intent` / `X-Agent-Runtime` / `X-Agent-Type`、
+  trace 家族（`traceparent` / `b3` / `X-B3-*` / `X-Trace-ID`）、
+  `X-Request-ID`（DSH 默认 `usageIdentity=false`）、`X-Conversation-Message-ID` 的 UUIDv7 32hex 形状。
+- 对话基址：`https://copilot.tencent.com`（DSH `CN_CHAT_BASE`）。
+- 登录/刷新：`auth/state`、`auth/token` 轮询只带 `Content-Type` / `Accept` / UA；
+  刷新带 `X-Auth-Refresh-Source: workbuddy`。
 
-**判据只有一条：官方客户端发什么我们就发什么，官方不发的一律不发。**
+参考：office 主机 `~/.dsh/profiles/web/node_modules/dsh-connect-workbuddy@5.40.3`
+（`lib/host-heartbeat-*.js` 的 `chatHeaders` / `refreshHeaders` / `billingHeaders`）。
 
-模块间共享的两条纪律：
-
-1. 一个出口只对应一种身份形状（chat 与 billing 不再互相矛盾）。
-2. 官方没有的头，我们也不加（尤其 `X-Machine-ID` / `X-Session-ID`）。
+模块间纪律：
+1. 所有出口都从本模块取头，一个出口只对应一种客户端身份（不再自相矛盾）。
+2. 不再加官方客户端专属的伪装头。
 """
 from __future__ import annotations
 
@@ -42,14 +42,31 @@ import secrets
 import time
 import uuid
 
-# ── UUID 工具（官方算法）────────────────────────────────────────────────────────
-#: 官方 `uuidv7()` = uuid v7：48 位毫秒时间戳 + 版本位 0111 + 变体位 10 + 其余随机；
-#: 拼头时 `.replace(/-/g,"")` → 32 位小写 hex。
-#: `conversationRequestId` 另有断言：`must be a lowercase UUIDv7 encoded as 32 hexadecimal characters`。
+# ── 常量（DSH 插件 5.40.3 同款）──────────────────────────────────────────────
+#: 产品/目录/计费路径的 UA（DSH `PRODUCT_UA`）
+PRODUCT_UA = "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0"
+#: 从 PRODUCT_UA 解析出的应用版本（`X-IDE-Version`）
+APP_VERSION = "5.8.3"
+#: chat / refresh / 授权链路的 CLI 通道 UA（DSH `CLIENT_UA`）
+CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+CLI_VERSION = "2.63.2"
+
+#: CN 对话基址（DSH `CN_CHAT_BASE`）
+CN_CHAT_BASE = "https://copilot.tencent.com"
+#: CN billing/授权基址（DSH `CN_BILLING_BASE`）
+CN_BILLING_BASE = "https://www.codebuddy.cn"
+
+DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
+ATTRIBUTION_CLIENT_NAME = "WorkBuddy"
+AGENT_PURPOSE_DEFAULT = "conversation"
+
+#: 旧官方口径的 axios UA，保留常量仅作兼容（出站不再用它）
+AXIOS_UA = "axios/1.16.1"
 
 
+# ── UUID 工具 ─────────────────────────────────────────────────────────────────
 def uuid7_hex(now_ms: int | None = None) -> str:
-    """生成官方同形态的 UUIDv7（32 位小写 hex，无连字符）。"""
+    """UUIDv7（32 位小写 hex，无连字符）。DSH 默认 `usageIdentity=false` 时不用于出站，保留工具函数。"""
     ms = int(now_ms if now_ms is not None else time.time() * 1000) & 0xFFFFFFFFFFFF
     b = bytearray(os.urandom(16))
     b[0] = (ms >> 40) & 0xFF
@@ -64,30 +81,8 @@ def uuid7_hex(now_ms: int | None = None) -> str:
 
 
 def uuid4_dash() -> str:
-    """生成官方会话 id 同形态的 UUID v4（带连字符 36 字符，小写）。"""
+    """UUID v4（带连字符 36 字符，小写）——DSH 插件默认的会话 id 形状。"""
     return str(uuid.uuid4())
-
-
-#: 官方 model request 的 agent 头默认值（主会话）
-AGENT_INTENT_DEFAULT = "craft"
-AGENT_RUNTIME_DEFAULT = "other"
-AGENT_TYPE_DEFAULT = "main"
-AGENT_PURPOSE_DEFAULT = "conversation"
-
-# ── 版本（取自 office 上安装的官方桌面客户端 package.json：@genie/workbuddy-desktop 5.11.6）──
-APP_VERSION = "5.11.6"
-#: 官方桌面客户端的 UA 形态是 `WorkBuddy/<app> WorkBuddy/<app> CLI/<cli>`；
-#: cli 段在官方代码里是可选的（`platformVersion` 缺失时整段省略）。
-CLI_VERSION = "2.176.0"
-
-CN_CHAT_BASE = "https://www.workbuddy.cn"
-CN_BILLING_BASE = "https://www.codebuddy.cn"
-
-DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
-ATTRIBUTION_CLIENT_NAME = "WorkBuddy"
-
-#: 官方客户端的 http 层用 axios，账号/计费请求默认带这个 UA。
-AXIOS_UA = "axios/1.16.1"
 
 
 # ── 区域与基址 ────────────────────────────────────────────────────────────────
@@ -100,7 +95,7 @@ def chat_base(doc: dict) -> str:
 
 
 def billing_base(doc: dict) -> str:
-    """官方 billing 主机：CN 固定 www.codebuddy.cn，国际版走账号自己的域。"""
+    """CN 固定 www.codebuddy.cn，国际版走账号自己的域。"""
     return "https://www.workbuddy.ai" if region_of((doc.get("auth") or {}).get("domain")) == "global" else CN_BILLING_BASE
 
 
@@ -108,13 +103,12 @@ def accept_language_of(doc: dict) -> str:
     return "en-US" if region_of((doc.get("auth") or {}).get("domain")) == "global" else "zh-CN"
 
 
-# ── 设备身份（保留读盐能力，但**官方客户端不发设备对**，故默认不启用）────────────
+# ── 设备身份（DSH 插件 device-id.ts 同式）────────────────────────────────────
 def read_salt(cred_dir: str, data_dir: str) -> str:
     """读设备盐——**唯一权威是 `DATA_DIR/.workbuddy-device.json`**，不搞优先链。
 
     规则同 DSH 插件 device-salt.ts：文件在且合法（version == 1、64 位小写 hex）就用；
     文件不存在返回空串；文件在但读不懂返回空串且**绝不重新生成**。
-
     盐变了 = 换设备 = device hopping。宁可这一轮不发设备头，也不能换盐。
     """
     path = os.path.join(data_dir or "", ".workbuddy-device.json")
@@ -133,16 +127,7 @@ def read_salt(cred_dir: str, data_dir: str) -> str:
 
 
 def ensure_salt(cred_dir: str, data_dir: str) -> str:
-    """读设备盐；首次（文件不存在）按 WB 插件 ensureDeviceSalt 同口径生成一次。
-
-    规则（与 dsh-connect-workbuddy `device-salt.ts` 一致）：
-      - 文件存在且合法 → 用它，永不改写；
-      - 文件不存在 → `secrets.token_hex(32)` 生成 64 位小写 hex 并落盘
-        （`.workbuddy-device.json`，version=1，0600）；
-      - 文件存在但读不懂 → 返回空串，**不重新生成**（那等于静默换设备）。
-
-    盐是**每台机器一个**（不是每个账号一个）；账号级隔离由 uid 进入哈希输入实现。
-    """
+    """读设备盐；首次（文件不存在）按 DSH 插件 ensureDeviceSalt 同口径生成一次。"""
     salt = read_salt(cred_dir, data_dir)
     if salt:
         return salt
@@ -169,14 +154,10 @@ def ensure_salt(cred_dir: str, data_dir: str) -> str:
 
 
 def derive_device_id(uid: str, purpose: str, salt: str) -> str:
-    """按 WB 插件（dsh-connect-workbuddy device-id.ts）逐字节同式派生虚拟设备码。
+    """按 DSH 插件（dsh-connect-workbuddy device-id.ts）逐字节同式派生虚拟设备码。
 
         sha256( "dsh-connect-workbuddy/device/v1" + "\0" + salt + "\0" + purpose + "\0" + uid )
         .hexdigest()[:36]
-
-    - 每个账号（uid）独立一个设备码：同 uid + 同 salt + 同 purpose 恒同，异 uid 互异；
-    - 结果 36 位小写 hex，与官方 36 字符 UUID 去连字符同形；
-    - 盐为 64 位 hex 本机盐（见 read_salt / .workbuddy-device.json），只生成一次。
     """
     if not uid or not salt:
         return ""
@@ -185,14 +166,8 @@ def derive_device_id(uid: str, purpose: str, salt: str) -> str:
     ).hexdigest()[:36]
 
 
-#: 官方客户端**从不发送**的设备类请求头。任何出站路径都不得再注入它们。
-#: 依据：office 主机官方 CLI 源码 —— `X-Machine-ID`/`X-Session-ID` 只有常量定义、无写入点；
-#: 主进程 `buildVlmGatewayHeaders()` 字段清单里也没有。
-#: 我方曾按账号 uid 哈希造出一对同形 36 位 hex 塞进对话/计费头，等于在「自称官方桌面端」
-#: 的同时附带一个官方从不声明的维度。
-#: 注：官方 CLI **有** `X-Root-Request-ID`（`meta.rootRequestId` 存在时才发，主会话一般没有），
-#: 因此它不在禁头列表里，改为 chat_headers 的可选参数。
-FORBIDDEN_DEVICE_HEADERS = ("X-Machine-ID", "X-Session-ID")
+#: 保留名字以兼容旧引用；DSH 同款插件身份下不再有「官方禁头」过滤。
+FORBIDDEN_DEVICE_HEADERS: tuple[str, ...] = ()
 
 
 def device_identity_pair(uid: str, salt: str) -> dict:
@@ -203,44 +178,69 @@ def device_identity_pair(uid: str, salt: str) -> dict:
             "sessionId": derive_device_id(str(uid), "session", salt)}
 
 
-# ── 身份头（官方 buildVlmGatewayHeaders）─────────────────────────────────────
-def identity_headers(doc: dict) -> dict:
-    """官方 buildVlmGatewayHeaders 的那一份：账号身份 + 客户端自称。
+def _device_headers(doc: dict, salt: str, device_token: str = "") -> dict:
+    """DSH `deviceHeaders` 虚拟档：派生设备对；有真设备令牌才带 `X-Device-Token`。"""
+    ident = doc.get("deviceIdentity") or {}
+    h: dict = {}
+    token = device_token or str(ident.get("xDeviceToken") or "")
+    if token:
+        h["X-Device-Token"] = token
+    uid = str((doc.get("account") or {}).get("uid") or "")
+    pair = device_identity_pair(uid, salt) if uid and salt else {}
+    if pair:
+        h["X-Machine-ID"] = pair["machineId"]
+        h["X-Session-ID"] = pair["sessionId"]
+    return h
 
-    - `X-Product` 官方取 `deploymentType || 'SaaS'`，我们没有该部署形态，用默认 'SaaS'。
-    - `X-Private-Data` 官方固定 'true'（体验优化计划关闭 = 这段对话不用于改进模型）。
-    """
+
+def _account_three(doc: dict, missing_placeholders: bool = True) -> dict:
+    """用户/企业/域三连；DSH chat 在缺失时发 `X-No-*: 1` 占位。"""
     auth = doc.get("auth") or {}
     acct = doc.get("account") or {}
     uid = str(acct.get("uid") or "")
     enterprise = str(acct.get("enterpriseId") or "")
     domain = str(auth.get("domain") or "")
-    headers: dict = {}
+    h: dict = {}
     if uid:
-        headers["X-User-Id"] = uid
+        h["X-User-Id"] = uid
+    elif missing_placeholders:
+        h["X-No-User-Id"] = "1"
     if enterprise:
-        headers["X-Enterprise-Id"] = enterprise
-        headers["X-Tenant-Id"] = enterprise
+        h["X-Enterprise-Id"] = enterprise
+        h["X-Tenant-Id"] = enterprise
+    elif missing_placeholders:
+        h["X-No-Enterprise-Id"] = "1"
     if domain:
-        headers["X-Domain"] = domain
-    headers["X-Product"] = "SaaS"
-    headers["X-IDE-Type"] = ATTRIBUTION_CLIENT_NAME
-    headers["X-IDE-Name"] = ATTRIBUTION_CLIENT_NAME
-    headers["X-IDE-Version"] = APP_VERSION
-    headers["X-Private-Data"] = "true"
-    headers["User-Agent"] = (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
-                             + (f" CLI/{CLI_VERSION}" if CLI_VERSION else ""))
-    return headers
+        h["X-Domain"] = domain
+    elif missing_placeholders:
+        h["X-No-Department-Info"] = "1"
+    return h
 
 
-# ── 追踪头（官方 injectOtelSpanHeaders）──────────────────────────────────────
+def _attribution_headers() -> dict:
+    """DSH `attributionHeaders`（balanced 档）：归属头统一说自己是谁（WorkBuddy 插件）。"""
+    return {
+        "X-Agent-Purpose": AGENT_PURPOSE_DEFAULT,
+        "X-IDE-Name": ATTRIBUTION_CLIENT_NAME,
+        "X-IDE-Type": ATTRIBUTION_CLIENT_NAME,
+        "X-IDE-Version": APP_VERSION,
+        "X-Product": ATTRIBUTION_CLIENT_NAME,
+    }
+
+
+# ── 身份头（供 busy/growth 等辅助路径复用）────────────────────────────────────
+def identity_headers(doc: dict) -> dict:
+    """账号身份 + 归属头（DSH balanced 档口径）。"""
+    h = _account_three(doc, missing_placeholders=False)
+    h.update(_attribution_headers())
+    h["X-Private-Data"] = "true"
+    h["User-Agent"] = CLIENT_UA
+    return h
+
+
+# ── 追踪头（仅保留函数；DSH 同款插件身份**不发** trace 家族）────────────────────
 def trace_headers(parent_span_id: str | None = None, sampled: bool = True) -> dict:
-    """官方 injectOtelSpanHeaders：traceparent / b3 / X-B3-* / X-Trace-ID。
-
-    - `traceparent = 00-{traceId}-{spanId}-{01|00}`（traceId 32 位 hex，spanId 16 位 hex）
-    - `b3 = {traceId}-{spanId}-{1|0}`，有 parentSpanId 时再拼 `-{parentSpanId}`
-    - `X-B3-ParentSpanId` **只在有 parentSpanId 时**才设
-    """
+    """生成 traceparent / b3 / X-B3-* / X-Trace-ID（工具函数，出站默认不调用）。"""
     trace_id = secrets.token_hex(16)
     span_id = secrets.token_hex(8)
     flag = "01" if sampled else "00"
@@ -260,7 +260,7 @@ def trace_headers(parent_span_id: str | None = None, sampled: bool = True) -> di
     return out
 
 
-# ── 对话头（官方 CLI axiosToFetchAdapter 那一份）───────────────────────────────
+# ── 对话头（DSH `chatHeaders`，balanced 默认档）───────────────────────────────
 def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None = None,
                  *, conversation_id: str | None = None, message_id: str | None = None,
                  request_id: str | None = None,
@@ -269,71 +269,68 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
                  root_request_id: str | None = None,
                  parent_conversation_id: str | None = None,
                  compaction: str | None = None, context_compacted: str | None = None) -> dict:
-    """官方打 `https://www.workbuddy.cn/v2/chat/completions` 的那一份，逐字段复刻。
+    """DSH `chatHeaders` 同形的对话请求头（插件身份，非官方桌面端伪装）。
 
-    本地生成字段（算法与官方一致，见模块头注释）：
-    - `X-Conversation-ID` = 会话 id（UUID v4，带连字符），整会话恒定；
-    - `X-Conversation-Request-ID` = UUIDv7 去连字符（32 位小写 hex），每轮换；
-    - `X-Conversation-Message-ID` = UUIDv7 去连字符，每请求换；
-    - `X-Request-ID` = **与 `X-Conversation-Message-ID` 同一个值**（官方 `Z.messageId`）。
-
-    头集合：官方 CLI 模型请求**不设** `acp-connection-id` / `x-codebuddy-request`，所以这里也不设。
-    `X-Root-Request-ID` / `X-Parent-Conversation-ID` / `X-Compaction` / `X-Context-Compacted` 只在传值时发。
+    会话 id 家族（DSH 默认 `usageIdentity=false`）：
+    - `X-Conversation-ID` = 会话 UUID v4（本地映射表整会话恒定，或调用方传入）
+    - `X-Conversation-Request-ID` = 随机 UUID v4（每轮）
+    - `X-Root-Request-ID` = 同 `X-Conversation-Request-ID`（balanced 档恒发）
+    - `X-Conversation-Message-ID` = 随机 UUID v4（每请求）
+    - **不发** `X-Request-ID`（DSH 仅 `usageIdentity=true` 时发）
+    官方专属的 `X-Agent-Intent/Runtime/Type` 与 trace 家族一律不发。
     """
     auth = doc.get("auth") or {}
-    headers = dict(identity_headers(doc))
-    headers["Authorization"] = f"Bearer {auth.get('accessToken') or ''}"
-    headers["Accept"] = "application/json"
-    headers["Content-Type"] = "application/json"
-    headers["x-requested-with"] = "XMLHttpRequest"
+    origin = billing_base(doc)
+    headers: dict = {
+        "Accept": "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": origin,
+        "Referer": origin + "/",
+        "User-Agent": CLIENT_UA,
+        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
+        "X-CodeBuddy-Request": "1",
+        "Accept-Language": accept_language_of(doc),
+        "Content-Type": "application/json",
+        "X-Private-Data": "true",
+    }
+    headers.update(_account_three(doc, missing_placeholders=True))
+    attribution = _attribution_headers()
+    if agent_purpose:
+        attribution["X-Agent-Purpose"] = agent_purpose
+    headers.update(attribution)
+    headers.update(_device_headers(doc, salt))
     conv_id = conversation_id or stable_conversation_id or uuid4_dash()
-    msg_id = message_id or uuid7_hex()
-    req_id = request_id or uuid7_hex()
+    msg_id = message_id or uuid4_dash()
+    req_id = request_id or uuid4_dash()
     headers["X-Conversation-ID"] = conv_id
     headers["X-Conversation-Request-ID"] = req_id
+    headers["X-Root-Request-ID"] = root_request_id or req_id
     headers["X-Conversation-Message-ID"] = msg_id
-    headers["X-Request-ID"] = msg_id
-    headers["X-Agent-Intent"] = agent_intent or AGENT_INTENT_DEFAULT
-    headers["X-Agent-Runtime"] = agent_runtime or AGENT_RUNTIME_DEFAULT
-    headers["X-Agent-Type"] = agent_type or AGENT_TYPE_DEFAULT
-    headers["X-Agent-Purpose"] = agent_purpose or AGENT_PURPOSE_DEFAULT
-    if root_request_id:
-        headers["X-Root-Request-ID"] = root_request_id
-    if parent_conversation_id:
-        headers["X-Parent-Conversation-ID"] = parent_conversation_id
-    if compaction:
-        headers["X-Compaction"] = compaction
-    if context_compacted:
-        headers["X-Context-Compacted"] = context_compacted
-    headers.update(trace_headers())
-    return {k: v for k, v in headers.items()
-            if v not in ("", None) and k not in FORBIDDEN_DEVICE_HEADERS}
+    return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
-# ── 账号/计费头（官方 renderer 的 axios 层 + 账号拦截器）────────────────────
+# ── 账号/计费头（DSH `billingHeaders`，balanced 默认档）──────────────────────
 def billing_headers(doc: dict, device_token: str = "", accept_language: bool = True, salt: str = "") -> dict:
-    """官方签到/额度/套餐查询用的那一份。
-
-    官方桌面客户端这条路径走 axios：
-    - 实例默认 `Content-Type: application/json`、`Accept: application/json`；
-    - 请求拦截器注入 `Authorization`、`x-request-id`；
-    - 账号拦截器注入 `X-User-Id` / `X-Enterprise-Id` / `X-Tenant-Id`；
-    - UA 走 axios 默认 `axios/1.16.1`；
-    - 签到额外带 `X-Device-Token`（Turing 风控设备令牌，取不到就不带）；
-    - 额度/套餐查询额外带 `Accept-Language`。
-    """
+    """计费/签到/额度查询用的那一份（DSH `billingHeaders` 形状）。"""
     auth = doc.get("auth") or {}
-    acct = doc.get("account") or {}
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
+    origin = billing_base(doc)
+    headers: dict = {
         "Authorization": f"Bearer {auth.get('accessToken') or ''}",
-        "x-request-id": str(uuid.uuid4()),
-        "User-Agent": AXIOS_UA,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": f"WorkBuddy/{APP_VERSION}",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CodeBuddy-Request": "1",
+        "Accept-Language": accept_language_of(doc),
+        "Origin": origin,
+        "Referer": origin + "/",
     }
+    if not accept_language:
+        headers.pop("Accept-Language", None)
+    acct = doc.get("account") or {}
     uid = str(acct.get("uid") or "")
     enterprise = str(acct.get("enterpriseId") or "")
-    domain = str(auth.get("domain") or "")
+    domain = str((doc.get("auth") or {}).get("domain") or "")
     if uid:
         headers["X-User-Id"] = uid
     if enterprise:
@@ -341,29 +338,16 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
         headers["X-Tenant-Id"] = enterprise
     if domain:
         headers["X-Domain"] = domain
-    if accept_language:
-        headers["Accept-Language"] = accept_language_of(doc)
-    # 官方签到路径：DesktopAccountRepo.getCheckinRequestHeaders()
-    #   const r = await getTuringDeviceTokenResult?.()
-    #   if (r?.token) return { "X-Device-Token": r.token }
-    #   if (r?.error) return { "X-Device-Token-Error": r.error }
-    # 设备令牌存账号库（doc.deviceIdentity），由官方客户端/采集端写一次、之后复用。
-    ident = doc.get("deviceIdentity") or {}
-    token = device_token or str(ident.get("xDeviceToken") or "")
-    if token:
-        headers["X-Device-Token"] = token
-    elif str(ident.get("xDeviceTokenError") or ""):
-        headers["X-Device-Token-Error"] = str(ident["xDeviceTokenError"])
-    return {k: v for k, v in headers.items()
-            if v not in ("", None) and k not in FORBIDDEN_DEVICE_HEADERS}
+    headers.update(_attribution_headers())
+    headers.update(_device_headers(doc, salt, device_token))
+    return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
 def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> dict:
-    """授权链路（账号资料等带 Authorization 的请求）的唯一请求头入口。"""
+    """授权链路带 Authorization 的请求（账号资料等）的唯一请求头入口。"""
     h = {
         "Accept": "application/json",
         "User-Agent": CLIENT_UA,
-        "Accept-Language": accept_language_of({"auth": {"domain": domain}}),
     }
     if json_body:
         h["Content-Type"] = "application/json"
@@ -371,45 +355,25 @@ def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> 
         h["Authorization"] = f"Bearer {token}"
     if domain:
         h["X-Domain"] = domain
-    h.update(trace_headers())
-    return h
-
-
-#: 官方授权链路（state / token 轮询）显式声明的「无身份」头：告诉网关这段请求不携带账号身份。
-AUTH_STATE_NO_HEADERS = {
-    "X-No-Authorization": "true",
-    "X-No-User-Id": "true",
-    "X-No-Enterprise-Id": "true",
-    "X-No-Department-Info": "true",
-}
+    return {k: v for k, v in h.items() if v not in ("", None)}
 
 
 def auth_state_headers(domain: str = "", json_body: bool = False,
                        device_token: str = "", qimei36: str = "") -> dict:
-    """官方 `auth/state` 与 `auth/token` 轮询用的请求头。
+    """`auth/state` 与 `auth/token` 轮询用的请求头（DSH `oauthStart` / `oauthPoll` 同款极简头）。
 
-    官方 `fetchAuthState` / `loopGetToken`：`enterpriseHeaders()`（X-Domain 取端点 host）+
-    `authStateHeaderComposer.compose()`（`X-Custom-Channel-Id: unknown`；有 Turing 设备令牌就带
-    `X-Device-Token`；有 qimei36 就带 `X-Device-Id-List: {"qimei36": "..."}`）+ trace 头 +
-    `X-No-Authorization` / `X-No-User-Id` / `X-No-Enterprise-Id` / `X-No-Department-Info` = true。
+    DSH 的 oauthStart 只发 `Content-Type: application/json` + `Accept: application/json`
+    （POST body `{}`）；auth/token 轮询只发 `Accept: application/json`。不带 X-No-*、
+    不带 X-Custom-Channel-Id、不带 trace（那些是官方桌面端专属伪装）。
+    `device_token` / `qimei36` 参数保留仅为兼容旧调用，不再注入。
     """
     h = {
         "Accept": "application/json",
         "User-Agent": CLIENT_UA,
-        "Accept-Language": accept_language_of({"auth": {"domain": domain}}),
-        "X-Custom-Channel-Id": "unknown",
     }
     if json_body:
         h["Content-Type"] = "application/json"
-    if domain:
-        h["X-Domain"] = domain
-    if device_token:
-        h["X-Device-Token"] = device_token
-    if qimei36:
-        h["X-Device-Id-List"] = json.dumps({"qimei36": str(qimei36)}, ensure_ascii=False)
-    h.update(AUTH_STATE_NO_HEADERS)
-    h.update(trace_headers())
-    return {k: v for k, v in h.items() if v not in ("", None)}
+    return h
 
 
 def search_headers(doc: dict, agentic: bool = False) -> dict:
@@ -419,49 +383,39 @@ def search_headers(doc: dict, agentic: bool = False) -> dict:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {auth.get('accessToken') or ''}",
         "Accept": "text/event-stream" if agentic else "application/json",
-        "User-Agent": (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
-                       + (f" CLI/{CLI_VERSION}" if CLI_VERSION else "")),
+        "User-Agent": PRODUCT_UA,
     }
 
 
 def refresh_headers(doc: dict, refresh_token: str) -> dict:
-    """刷新登录态用的那一份（官方 `refreshSession`）：X-Domain + X-Refresh-Token +
-    `X-Auth-Refresh-Source: plugin` + trace 头。"""
-    auth = doc.get("auth") or {}
-    domain = str(auth.get("domain") or "")
-    if not domain:
-        domain = billing_base(doc).split("//", 1)[-1]
+    """刷新登录态用的那一份（DSH `refreshHeaders`）：legacyCommon + X-Refresh-Token +
+    `X-Auth-Refresh-Source: workbuddy` + X-Enterprise-Id。"""
+    origin = billing_base(doc)
     headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
+        "Accept": "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": origin,
+        "Referer": origin + "/",
         "User-Agent": CLIENT_UA,
         "X-Refresh-Token": refresh_token,
-        "X-Auth-Refresh-Source": "plugin",
-        "X-Domain": domain,
+        "X-Auth-Refresh-Source": "workbuddy",
     }
-    headers.update(trace_headers())
+    enterprise = str((doc.get("account") or {}).get("enterpriseId") or "")
+    if enterprise:
+        headers["X-Enterprise-Id"] = enterprise
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
-#: 官方桌面端/CLI 的统一 UA（WorkBuddy 三段式）。
-CLIENT_UA = (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
-             + (f" CLI/{CLI_VERSION}" if CLI_VERSION else ""))
-
-
-# ── 模型目录头（官方 /v3/config 走同一个 axios 层）──────────────────────────
+# ── 模型目录头（/v3/config 走产品路径）──────────────────────────────────────
 def catalog_headers(doc: dict) -> dict:
-    """官方读产品配置用的那一份：axios 底座 + 账号身份头。"""
+    """读产品配置用的那一份：计费底座 + 账号身份头。"""
     headers = billing_headers(doc, accept_language=False)
     headers["Accept"] = "application/json"
     return headers
 
 
-# ── 模型负载探针头（官方客户端无此端点，沿用其身份 + legacy 读取形态）────────
+# ── 模型负载探针头（插件侧端点，沿用同一身份）────────────────────────────────
 def busy_headers(doc: dict) -> dict:
-    """`/v2/chat/busy` 是插件侧探针端点，官方客户端不发这个请求。
-
-    这里给的是「与其它路径同一身份」的读取形态：官方身份头 + Accept 宽格式。
-    """
     auth = doc.get("auth") or {}
     headers = dict(identity_headers(doc))
     headers["Authorization"] = f"Bearer {auth.get('accessToken') or ''}"
@@ -472,9 +426,8 @@ def busy_headers(doc: dict) -> dict:
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
-# ── 成长中心（官方桌面客户端不走这些端点，沿用同一身份以免两条路径自称不同客户端）──
+# ── 成长中心（沿用同一身份以免多条路径自称不同客户端）──────────────────────────
 def growth_desktop_headers(doc: dict) -> dict:
-    """成长中心「桌面」族：官方身份头 + 桌面 UA + 账号身份。"""
     auth = doc.get("auth") or {}
     acct = doc.get("account") or {}
     headers = dict(identity_headers(doc))
@@ -483,7 +436,7 @@ def growth_desktop_headers(doc: dict) -> dict:
     headers["Accept"] = "application/json"
     headers["x-requested-with"] = "XMLHttpRequest"
     headers["x-request-id"] = str(uuid.uuid4())
-    headers["X-Domain"] = "copilot.tencent.com"
+    headers["X-Domain"] = CN_CHAT_BASE.split("//", 1)[-1]
     uid = str(acct.get("uid") or "")
     if uid:
         headers["X-User-Id"] = uid
@@ -491,7 +444,6 @@ def growth_desktop_headers(doc: dict) -> dict:
 
 
 def growth_web_headers(doc: dict) -> dict:
-    """成长中心「网页端」族：浏览器形状 + x-client-platform: web（官网前端口径）。"""
     auth = doc.get("auth") or {}
     acct = doc.get("account") or {}
     base = "https://www.workbuddy.ai" if region_of(auth.get("domain")) == "global" else "https://www.workbuddy.cn"

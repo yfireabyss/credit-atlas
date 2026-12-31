@@ -34,7 +34,7 @@ def test_desktop_and_web_header_families():
            "account": {"uid": "u1"}}
     dh = g._desktop_headers(doc)
     wh = g._web_headers(doc)
-    assert dh["X-Product"] == "SaaS" and dh["X-User-Id"] == "u1"
+    assert dh["X-Product"] == "WorkBuddy" and dh["X-User-Id"] == "u1"
     assert dh["Authorization"] == "Bearer tok"
     assert wh["x-client-platform"] == "web"
     assert g._bases(doc)[0] == g.CHAT_BASE_CN

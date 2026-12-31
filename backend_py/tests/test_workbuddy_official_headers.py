@@ -1,10 +1,13 @@
-"""WorkBuddy 出站头必须与官方桌面客户端 5.11.6 + CLI 2.176.0 逐字段一致。
+"""WorkBuddy 出站头必须保持 DSH 同款「插件身份」（明确不是官方桌面端）。
 
-依据：office 主机官方 CLI 源码 `codebuddy-lite-wb.mjs` + 官方运行日志
-- `axiosToFetchAdapter()`：本地生成字段（conversation id / request id / message id）
-- `injectOtelSpanHeaders()`：trace 家族
-- 官方日志实测：UA `WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0`，
-  url `https://www.workbuddy.cn/v2/chat/completions`
+2026-12-31 复盘：模仿官方桌面端 UA / X-Agent-* / trace / UUIDv7 32hex 会话 id 的请求
+在两个重授权账号上首条即 `code=11140`；官方默许的是明说自己不是官方的插件客户端
+（dsh-connect-workbuddy 5.40.3）。因此出站头按 DSH `chatHeaders` / `refreshHeaders` /
+`billingHeaders` 的 balanced 默认档出站：
+
+- UA = `CLI/2.63.2 CodeBuddy/2.63.2`（chat/refresh/授权），产品路径 = `WorkBuddy/5.8.3 ...`
+- chat 头带 legacyCommon + X-CodeBuddy-Request + 归属头 + 设备派生对 + UUIDv4 会话 id 家族
+- **不发** X-Agent-Intent/Runtime/Type、trace 家族、X-Request-ID
 """
 import os
 import re
@@ -15,135 +18,123 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
 from workbuddy_impl import headers as wbh
 
+SALT = "a" * 64
 DOC = {
     "account": {"uid": "04d37153-c6ac-44a0-8466-b3bf59625bf9"},
     "auth": {"accessToken": "tok", "domain": "www.codebuddy.cn"},
 }
-
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 
-def test_chat_headers_match_official_cli_request():
-    h = wbh.chat_headers(DOC)
-    # 官方 UA 形态：WorkBuddy/<app> WorkBuddy/<app> CLI/<cli>
-    assert h["User-Agent"] == "WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0"
-    assert h["X-Product"] == "SaaS"
+def _is_uuid4_dash(v: str) -> bool:
+    if len(v) != 36 or v.count("-") != 4:
+        return False
+    try:
+        uuid.UUID(v)
+    except Exception:
+        return False
+    return v[14] == "4" and v[19] in "89ab"
+
+
+def test_chat_headers_match_dsh_plugin_identity():
+    h = wbh.chat_headers(DOC, SALT)
+    assert h["User-Agent"] == "CLI/2.63.2 CodeBuddy/2.63.2"
+    assert h["X-Product"] == "WorkBuddy"
     assert h["X-IDE-Type"] == "WorkBuddy" and h["X-IDE-Name"] == "WorkBuddy"
-    assert h["X-IDE-Version"] == wbh.APP_VERSION
+    assert h["X-IDE-Version"] == "5.8.3"
     assert h["X-Private-Data"] == "true"
     assert h["X-Agent-Purpose"] == "conversation"
-    assert h["X-Agent-Intent"] == "craft"
-    assert h["X-Agent-Runtime"] == "other"   # 官方缺省（meta/env 未设）
-    assert h["X-Agent-Type"] == "main"
+    assert h["X-CodeBuddy-Request"] == "1"
+    assert h["Accept-Language"] == "zh-CN"
+    assert h["Origin"] == "https://www.codebuddy.cn"
+    assert h["Referer"] == "https://www.codebuddy.cn/"
+    assert h["Accept"] == "application/json, text/plain, */*"
+    assert h["Content-Type"] == "application/json"
     assert h["X-User-Id"] == DOC["account"]["uid"]
     assert h["X-Domain"] == "www.codebuddy.cn"
-    assert h["Accept"] == "application/json"
-    assert h["Content-Type"] == "application/json"
 
 
-def test_chat_headers_local_generated_ids_follow_official_algorithm():
-    h = wbh.chat_headers(DOC, conversation_id="6c9a7dfe-a19e-4a07-987b-957998cc45de",
-                         message_id="01a2caae9f6a71ddb8243c48fcc9d13a",
-                         request_id="01a2caae8f6f7c3288f8e5ae69e1d234")
-    # 官方：X-Request-ID 与 X-Conversation-Message-ID 同值（都取 Z.messageId）
-    assert h["X-Request-ID"] == h["X-Conversation-Message-ID"] == "01a2caae9f6a71ddb8243c48fcc9d13a"
-    # conversationRequestId 另值，也是 32 位小写 hex（UUIDv7 去连字符）
-    assert h["X-Conversation-Request-ID"] == "01a2caae8f6f7c3288f8e5ae69e1d234"
-    # conversation id 是带连字符的 UUID v4
-    assert h["X-Conversation-ID"] == "6c9a7dfe-a19e-4a07-987b-957998cc45de"
-    uuid.UUID(h["X-Conversation-ID"])
-
-
-def test_chat_headers_generated_ids_by_default():
+def test_chat_headers_ids_are_uuid4_default():
     h = wbh.chat_headers(DOC)
-    assert HEX32.match(h["X-Conversation-Request-ID"]), h["X-Conversation-Request-ID"]
-    assert HEX32.match(h["X-Conversation-Message-ID"]), h["X-Conversation-Message-ID"]
-    assert h["X-Request-ID"] == h["X-Conversation-Message-ID"]
-    assert HEX32.match(h["X-Conversation-ID"].replace("-", ""))
-    assert len(h["X-Conversation-ID"]) == 36
-    uuid.UUID(h["X-Conversation-ID"])
-
-
-def test_chat_headers_absent_official_unused_headers():
-    h = wbh.chat_headers(DOC)
-    # 官方 CLI 模型请求不设这些（只在本地 ACP/代理通道出现）
-    for absent in ("acp-connection-id", "x-codebuddy-request",
-                   "X-Machine-ID", "X-Session-ID",
-                   "X-Root-Request-ID", "X-Parent-Conversation-ID",
-                   "X-Compaction", "X-Context-Compacted",
-                   "Origin", "Referer"):
+    for k in ("X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID", "X-Root-Request-ID"):
+        assert _is_uuid4_dash(h[k]), (k, h[k])
+    # balanced 档：X-Root-Request-ID 恒等于 Conversation-Request-ID
+    assert h["X-Root-Request-ID"] == h["X-Conversation-Request-ID"]
+    # DSH 默认 usageIdentity=false：不发 X-Request-ID；官方专属头一律不发
+    for absent in ("X-Request-ID", "X-Agent-Intent", "X-Agent-Runtime", "X-Agent-Type",
+                   "traceparent", "b3", "X-B3-TraceId", "X-B3-SpanId", "X-B3-Sampled", "X-Trace-ID",
+                   "acp-connection-id", "x-codebuddy-request", "X-Parent-Conversation-ID",
+                   "X-Compaction", "X-Context-Compacted"):
         assert absent not in h, absent
 
 
-def test_chat_headers_optional_headers_only_when_provided():
-    h = wbh.chat_headers(DOC, root_request_id="r1", parent_conversation_id="p1",
-                         compaction="compaction", context_compacted="true")
-    assert h["X-Root-Request-ID"] == "r1"
-    assert h["X-Parent-Conversation-ID"] == "p1"
-    assert h["X-Compaction"] == "compaction"
-    assert h["X-Context-Compacted"] == "true"
+def test_chat_headers_callers_can_override_ids():
+    cid = "11111111-1111-4111-8111-111111111111"
+    mid = "22222222-2222-4222-8222-222222222222"
+    rid = "33333333-3333-4333-8333-333333333333"
+    h = wbh.chat_headers(DOC, conversation_id=cid, message_id=mid, request_id=rid)
+    assert h["X-Conversation-ID"] == cid
+    assert h["X-Conversation-Message-ID"] == mid
+    assert h["X-Conversation-Request-ID"] == rid
+    assert h["X-Root-Request-ID"] == rid
 
 
-def test_chat_headers_trace_family_matches_official_otel_injection():
-    h = wbh.chat_headers(DOC)
-    for k in ("traceparent", "b3", "X-B3-TraceId", "X-B3-SpanId", "X-B3-Sampled", "X-Trace-ID"):
-        assert k in h, k
-    m = re.match(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-(01|00)$", h["traceparent"])
-    assert m, h["traceparent"]
-    # 无 parentSpanId 时：b3 三段、且不发 X-B3-ParentSpanId
-    assert h["b3"] == f"{m.group(1)}-{m.group(2)}-1"
-    assert "X-B3-ParentSpanId" not in h
-    assert h["X-B3-TraceId"] == h["X-Trace-ID"] == m.group(1)
-    assert h["X-B3-SpanId"] == m.group(2)
-    assert h["X-B3-Sampled"] == "1"
+def test_chat_headers_derived_device_pair_requires_salt():
+    h = wbh.chat_headers(DOC, SALT)
+    assert h["X-Machine-ID"] == wbh.derive_device_id(DOC["account"]["uid"], "machine", SALT)
+    assert h["X-Session-ID"] == wbh.derive_device_id(DOC["account"]["uid"], "session", SALT)
+    h2 = wbh.chat_headers(DOC)
+    assert "X-Machine-ID" not in h2 and "X-Session-ID" not in h2
 
 
-def test_chat_base_cn_is_official_endpoint():
-    assert wbh.CN_CHAT_BASE == "https://www.workbuddy.cn"
-    assert wbh.chat_base(DOC) == "https://www.workbuddy.cn"
+def test_chat_headers_missing_identity_uses_no_placeholders():
+    doc = {"account": {}, "auth": {"accessToken": "tok", "domain": ""}}
+    h = wbh.chat_headers(doc)
+    assert h["X-No-User-Id"] == "1"
+    assert h["X-No-Enterprise-Id"] == "1"
+    assert h["X-No-Department-Info"] == "1"
+    assert "X-User-Id" not in h and "X-Enterprise-Id" not in h and "X-Domain" not in h
+
+
+def test_chat_base_is_dsh_cn_base():
+    assert wbh.CN_CHAT_BASE == "https://copilot.tencent.com"
+    assert wbh.chat_base(DOC) == "https://copilot.tencent.com"
     assert wbh.chat_base({"auth": {"domain": "www.workbuddy.ai"}}) == "https://www.workbuddy.ai"
+    assert wbh.CN_BILLING_BASE == "https://www.codebuddy.cn"
 
 
-def test_billing_headers_match_official_axios_layer():
-    h = wbh.billing_headers(DOC)
+def test_refresh_headers_match_dsh_refresh():
+    h = wbh.refresh_headers(DOC, "rt-123")
+    assert h["X-Refresh-Token"] == "rt-123"
+    assert h["X-Auth-Refresh-Source"] == "workbuddy"
+    assert h["User-Agent"] == "CLI/2.63.2 CodeBuddy/2.63.2"
+    assert h["Origin"] == "https://www.codebuddy.cn"
+    assert h["Referer"] == "https://www.codebuddy.cn/"
+    assert h["X-Requested-With"] == "XMLHttpRequest"
+    assert "traceparent" not in h and "X-Domain" not in h
+
+
+def test_auth_state_headers_match_dsh_oauth_once():
+    h = wbh.auth_state_headers(json_body=True)
+    assert h == {"Accept": "application/json", "User-Agent": "CLI/2.63.2 CodeBuddy/2.63.2",
+                 "Content-Type": "application/json"}
+    h2 = wbh.auth_state_headers()
+    assert h2 == {"Accept": "application/json", "User-Agent": "CLI/2.63.2 CodeBuddy/2.63.2"}
+
+
+def test_billing_headers_match_dsh_billing():
+    h = wbh.billing_headers(DOC, salt=SALT)
     assert h["Authorization"] == "Bearer tok"
     assert h["Content-Type"] == "application/json"
     assert h["Accept"] == "application/json"
-    assert h["User-Agent"] == wbh.AXIOS_UA
-    assert "x-request-id" in h
+    assert h["User-Agent"] == "WorkBuddy/5.8.3"
+    assert h["X-Requested-With"] == "XMLHttpRequest"
+    assert h["X-CodeBuddy-Request"] == "1"
+    assert h["Accept-Language"] == "zh-CN"
+    assert h["Origin"] == "https://www.codebuddy.cn"
+    assert h["Referer"] == "https://www.codebuddy.cn/"
     assert h["X-User-Id"] == DOC["account"]["uid"]
     assert h["X-Domain"] == "www.codebuddy.cn"
-    assert h["Accept-Language"] == "zh-CN"
-    for absent in ("X-Product", "X-IDE-Name", "X-Agent-Purpose", "X-Machine-ID", "X-Session-ID"):
-        assert absent not in h, absent
-
-
-def test_billing_headers_include_device_token_when_available():
-    h = wbh.billing_headers(DOC, device_token="tok-turing")
-    assert h["X-Device-Token"] == "tok-turing"
-
-
-def test_refresh_headers_carry_auth_refresh_source():
-    h = wbh.refresh_headers(DOC, "rt-123")
-    assert h["X-Refresh-Token"] == "rt-123"
-    # 官方 refreshSession 用的是 plugin
-    assert h["X-Auth-Refresh-Source"] == "plugin"
-    assert h["X-Domain"] == "www.codebuddy.cn"
-    assert "traceparent" in h
-
-
-def test_auth_state_headers_match_official_external_link_flow():
-    h = wbh.auth_state_headers(domain="www.workbuddy.cn", json_body=True)
-    assert h["X-No-Authorization"] == "true"
-    assert h["X-No-User-Id"] == "true"
-    assert h["X-No-Enterprise-Id"] == "true"
-    assert h["X-No-Department-Info"] == "true"
-    assert h["X-Custom-Channel-Id"] == "unknown"
-    assert h["X-Domain"] == "www.workbuddy.cn"
-    assert h["Content-Type"] == "application/json"
-    assert h["User-Agent"] == "WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0"
-    assert "traceparent" in h
-    # 有设备令牌/qimei36 才带
-    h2 = wbh.auth_state_headers(device_token="dt-1", qimei36="q-1")
-    assert h2["X-Device-Token"] == "dt-1"
-    assert h2["X-Device-Id-List"] == '{"qimei36": "q-1"}'
+    assert h["X-Agent-Purpose"] == "conversation"
+    assert h["X-Product"] == "WorkBuddy"
+    assert h["X-Machine-ID"] == wbh.derive_device_id(DOC["account"]["uid"], "machine", SALT)

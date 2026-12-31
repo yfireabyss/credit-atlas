@@ -116,16 +116,16 @@
   "plugins/py/workbuddy_impl/checkin.py": "5a11db8b6373c54314da0af3280e5252736aefd367edba35559754713999060f",
   "plugins/py/workbuddy_impl/collect.py": "2e9010d0de26d3d9f67b957dfdab00c40ec9c483fcea826fbe4e6a56337d61b9",
   "plugins/py/workbuddy_impl/credential.py": "7a4667c8b2db4281e6985a4eb9b71d1183d774986e8841565944e37f1654c861",
-  "plugins/py/workbuddy_impl/direct.py": "10331f7ee3ea6d6e5b924824fac88655d82af9f01f6dbc886814528ed36e6966",
+  "plugins/py/workbuddy_impl/direct.py": "e1462a3283fd52768a144618800fe56d8ec32c3092ff07cf1faa7529322fa155",
   "plugins/py/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/py/workbuddy_impl/free_quota.py": "1cfa812b0058170aa0092feddcde90f2de947b16e83a70a91f06b729c2117abd",
   "plugins/py/workbuddy_impl/growth.py": "f371f17cd7912521444c32b3b2562ee9a7be9d5ee140aacc5eaddbbc028892ce",
-  "plugins/py/workbuddy_impl/headers.py": "899c96eb1df0426c92c007870afebbd338884df7bf98b991c8b1b50e4ac04b64",
-  "plugins/py/workbuddy_impl/login.py": "2a60df8ddd36897d2a999122b908fe024ab251b502c7c972aa8b243435bddc14",
+  "plugins/py/workbuddy_impl/headers.py": "7c6cc5e8919cb5309f2a82100d9090354b8c58c75be27605242012b7d532fff0",
+  "plugins/py/workbuddy_impl/login.py": "baaa875ff4a9904e51e9857c331af5b16cf3a168b4d0af45f8bc3e5b1bd4f07d",
   "plugins/py/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
   "plugins/py/workbuddy_impl/probe.py": "b848623fbaa18d09acab68b9618d588f6ea25832e320cc59e31d06ab5b4296a7",
   "plugins/py/workbuddy_impl/rates.py": "5bbed40fe4a9cd049e62aedb4d5299e5e0c296bb6ceee5521ae99e00e9cf694a",
-  "plugins/py/workbuddy_impl/refresh.py": "0595408085825d470223d7145dd1587efadb683175499de0f3a28dc5b64236fa",
+  "plugins/py/workbuddy_impl/refresh.py": "2093d7378dbd013081ef9ec18d12c8c9ceaf62252e2a294ef7b7f5c019c0a13d",
   "plugins/py/workbuddy_impl/relay.py": "01dc99fa163379e06f7a290d40b1c38720ed8324d96f2300858a0dd3c3bb6858",
   "plugins/py/workbuddy_impl/search.py": "b71901491e7aeffe277370fb2fddb42fb244f1f10075c62a415a075cf6596f8a",
   "plugins/py/workbuddy_impl/token_store.py": "f580f235d0ed248e5a6d8143a7f53912c7d32c2ca6d18bb23ab536a65c1c955d",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T07:09:18Z",
+ "generatedAt": "2026-12-31T07:39:56Z",
  "version": "0.2.6"
 }

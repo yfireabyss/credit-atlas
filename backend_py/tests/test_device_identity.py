@@ -1,18 +1,14 @@
-"""设备身份：账号级派生仍在，但**绝不进任何出站请求头**。
+"""设备身份：DSH 同款插件身份（虚拟档）——派生设备对随 chat/billing 发出。
 
-派生公式（src/device-id.ts）：
+派生公式（DSH src/device-id.ts）：
   sha256("dsh-connect-workbuddy/device/v1" + "\0" + salt + "\0" + purpose + "\0" + uid)[:36]
 同一 uid + 同一盐 → 恒同；不同 uid → 互异。
 
-出站纪律：官方桌面客户端 asar 全文计数 `X-Machine-ID` / `X-Session-ID` /
-`X-Root-Request-ID` 各 0 次，`buildVlmGatewayHeaders()` + `applyGatewayHeaders()`
-的字段清单里也没有。我方曾把这对自造设备码塞进对话/计费头，等于在「自称官方桌面端」
-的同时附带官方从不声明的维度（2026-12-31 两个重授权账号秒回 code=11140 的嫌疑）。
-现在 chat/billing 出口统一按 FORBIDDEN_DEVICE_HEADERS 过滤，派生只服务账号行展示。
-
-Node 与 Python 对这个 sha256 输入逐字节一致（test_vector_matches_node）。
+出站口径（对齐 dsh-connect-workbuddy 5.40.3 balanced 默认档的 deviceHeaders 虚拟档）：
+- 盐来自 DATA_DIR/.workbuddy-device.json（每机一个，生成一次后固定）；
+- 有 uid + salt 时发 `X-Machine-ID` / `X-Session-ID`；无盐则整对不发（不造半个设备）；
+- 有真设备令牌（vault deviceIdentity.xDeviceToken）才带 `X-Device-Token`，不造假 token。
 """
-import hashlib
 import os
 import sys
 
@@ -54,35 +50,28 @@ def test_device_identity_pair_requires_salt_and_uid():
                     "sessionId": wb_headers.derive_device_id(UID, "session", SALT)}
 
 
-def test_chat_headers_never_carry_device_pair():
+def test_chat_headers_carry_derived_device_pair_when_salt():
     h = wb_headers.chat_headers(_doc(), SALT)
-    for absent in wb_headers.FORBIDDEN_DEVICE_HEADERS:
-        assert absent not in h, absent
+    assert h["X-Machine-ID"] == wb_headers.derive_device_id(UID, "machine", SALT)
+    assert h["X-Session-ID"] == wb_headers.derive_device_id(UID, "session", SALT)
 
 
-def test_billing_headers_never_carry_device_pair():
+def test_chat_headers_without_salt_have_no_device_pair():
+    h = wb_headers.chat_headers(_doc())
+    assert "X-Machine-ID" not in h and "X-Session-ID" not in h
+
+
+def test_chat_headers_carry_stored_device_token():
+    h = wb_headers.chat_headers(_doc(xDeviceToken="dt-abc123"), SALT)
+    assert h["X-Device-Token"] == "dt-abc123"
+
+
+def test_billing_headers_carry_derived_device_pair_when_salt():
     h = wb_headers.billing_headers(_doc(), salt=SALT)
-    for absent in wb_headers.FORBIDDEN_DEVICE_HEADERS:
-        assert absent not in h, absent
-
-
-def test_forbidden_headers_are_stripped_even_if_injected():
-    """任何路径把禁头塞进来，出口过滤都要摘掉（防回归）。"""
-    doc = _doc()
-    doc["deviceIdentity"] = {"X-Machine-ID": "deadbeef", "X-Session-ID": "cafebabe"}
-    for fn in (lambda: wb_headers.chat_headers(doc, SALT),
-               lambda: wb_headers.billing_headers(doc, salt=SALT)):
-        h = fn()
-        for absent in wb_headers.FORBIDDEN_DEVICE_HEADERS:
-            assert absent not in h, absent
+    assert h["X-Machine-ID"] == wb_headers.derive_device_id(UID, "machine", SALT)
+    assert h["X-Session-ID"] == wb_headers.derive_device_id(UID, "session", SALT)
 
 
 def test_billing_headers_carries_stored_device_token():
     h = wb_headers.billing_headers(_doc(xDeviceToken="dt-abc123"), salt=SALT)
     assert h.get("X-Device-Token") == "dt-abc123"
-
-
-def test_billing_headers_carries_device_token_error():
-    h = wb_headers.billing_headers(_doc(xDeviceTokenError="unsupported platform linux"), salt=SALT)
-    assert "X-Device-Token" not in h
-    assert "X-Device-Token-Error" in h

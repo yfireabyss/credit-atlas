@@ -326,8 +326,8 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
     prepared = prepare_body(parsed_body, model_id)
     body_json = json.dumps({**prepared, "model": model_id}, ensure_ascii=False)
     conv_id = _conversation_id(doc, model_id, prepared)
-    msg_id = headers.uuid7_hex()
-    req_id = headers.uuid7_hex()
+    msg_id = headers.uuid4_dash()
+    req_id = headers.uuid4_dash()
     hdrs = build_headers(doc, salt, conversation_id=conv_id, message_id=msg_id, request_id=req_id)
     url = headers.chat_base(doc) + "/v2/chat/completions"
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
