@@ -40,7 +40,14 @@ def parse_trae_rate(display_contact_config) -> float | None:
 
 
 def parse_trae_context_window(raw) -> dict:
-    """上游模型目录的上下文窗口：{"dev": N, "max": M}（N 为默认档，M 为 max 档上限）。"""
+    """上游模型目录的上下文窗口：{"dev": N, "max": M}（N 为默认档，M 为 max 档上限）。
+
+    ⚠️ 这个字段**不是**上游实际服务的窗口。真实窗口是
+    ``model_detail_list[].prompt_max_tokens``（DSH 原生 solo.ts 同口径：
+    「窗口就是 prompt_max_tokens，或顶层的 context_window_tokens.dev」）。
+    实测 deepseek-v4.1-flash 的 prompt_max_tokens=872000、max_tokens=128000，
+    合计正好 1M；而 context_window_tokens 写的是 {dev:350000, max:1000000}。
+    """
     if not isinstance(raw, dict):
         return {}
     out: dict = {}
@@ -48,6 +55,28 @@ def parse_trae_context_window(raw) -> dict:
         v = raw.get(k)
         if isinstance(v, (int, float)) and v > 0:
             out[k] = int(v)
+    return out
+
+
+def parse_trae_prompt_window(row: dict) -> dict:
+    """真实服务窗口：model_detail_list 里各档的 prompt_max_tokens / max_tokens。
+
+    返回 {"dev": prompt 上限, "max": prompt 上限, "output": 输出上限}。
+    DSH 原生按 model_detail_list[0] 取（该 config 的第一个档位，通常是 __dev）。
+    """
+    out: dict = {}
+    details = row.get("model_detail_list") if isinstance(row, dict) else None
+    if not isinstance(details, list):
+        return out
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        prompt = detail.get("prompt_max_tokens")
+        output = detail.get("max_tokens")
+        if isinstance(prompt, (int, float)) and prompt > 0:
+            out["dev"] = max(int(out.get("dev") or 0), int(prompt))
+        if isinstance(output, (int, float)) and output > 0:
+            out["output"] = max(int(out.get("output") or 0), int(output))
     return out
 
 
@@ -82,11 +111,17 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                     for row in (j.get("config_info_list") or []):
                         mid = row.get("config_name")
                         if not isinstance(mid, str) or not mid: continue
+                        # 只收真正可调用的模型行（DSH 原生 solo.ts 同口径）：
+                        # usage 是 chat_completion 才是模型，其余是 IDE 自己的工具配置。
+                        usage = row.get("usage")
+                        if usage not in (None, "", "chat_completion"):
+                            continue
                         rate = parse_trae_rate(row.get("display_contact_config"))
                         if rate is not None and mid not in merged:
                             merged[mid] = rate
                         cw = parse_trae_context_window(row.get("context_window_tokens"))
-                        if cw:
+                        pw = parse_trae_prompt_window(row)
+                        if cw or pw:
                             # 同一模型在不同 function 下返回的档位不同（solo_work_remote 200000、
                             # solo_agent_remote/chat_v3 350000/1000000）：逐档取最大值合并。
                             # max 档只在 display_config.max_mode=true 时有效（否则 max 与 dev 相同或不存在）。
@@ -97,6 +132,23 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                             if dc.get("max_mode") is True and cw.get("max"):
                                 cur["max"] = max(int(cur.get("max") or 0), int(cw["max"]))
                                 cur["maxMode"] = True
+                            # 真实服务窗口（prompt_max_tokens）：比 context_window_tokens 权威
+                            if pw.get("dev"):
+                                cur["prompt"] = max(int(cur.get("prompt") or 0), int(pw["dev"]))
+                            if pw.get("output"):
+                                cur["output"] = max(int(cur.get("output") or 0), int(pw["output"]))
+                        # reasoning 能力：只认上游明确列出的档位（DSH 原生 parseReasoningCapability）
+                        rc = row.get("reasoning_effort_config")
+                        if isinstance(rc, dict):
+                            from .direct import parse_reasoning_capability
+                            cap = parse_reasoning_capability(rc)
+                            if cap:
+                                cur_cap = contexts.setdefault(mid, {}).setdefault("reasoning", {})
+                                for eff in cap.get("supported", []):
+                                    if eff not in cur_cap.get("supported", []):
+                                        cur_cap.setdefault("supported", []).append(eff)
+                                if cap.get("default"):
+                                    cur_cap["default"] = cap["default"]
                 except Exception as exc:
                     failed = str(exc)[:160]
             if any_ok and (merged or contexts):

@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import struct
+import urllib.parse
 import uuid
 
 try:
@@ -85,7 +86,11 @@ def canonical_device_center_entry(storage: dict):
 
 
 def read_trae_identity(storage_path: str, edition: str = "cn") -> dict | None:
-    """读桌面 storage.json 得到身份（失败返回 None）。"""
+    """读桌面 storage.json 得到身份（失败返回 None）。
+
+    除了 machineId/deviceId，还读出**注册设备密钥对**（DSH 原生 deviceKeyPairOf 同口径）：
+    它与登录注册设备时用的公钥同源，是续期「当前契约」能签出 DeviceProof 的前提。
+    """
     storage = _read_json(storage_path)
     if not isinstance(storage, dict):
         return None
@@ -104,6 +109,9 @@ def read_trae_identity(storage_path: str, edition: str = "cn") -> dict | None:
         device_id = dev_device
     if not device_id:
         device_id = hashlib.sha256(machine_id.encode("utf-8")).hexdigest()[:32]
+    from . import storage_crypto
+    key_pair = storage_crypto.device_key_pair(
+        storage, {"key": dc["key"], "deviceId": dc["deviceId"]} if dc else None)
     return {
         "machineId": machine_id,
         "deviceId": device_id,
@@ -111,7 +119,64 @@ def read_trae_identity(storage_path: str, edition: str = "cn") -> dict | None:
         "source": "desktop",
         "storagePath": storage_path,
         "buildVersion": _nonempty(storage.get("iCubeLastVersion")),
+        "deviceKeyPair": key_pair,
     }
+
+
+def device_key_pair_of(identity: dict) -> dict:
+    """身份里的注册设备密钥对 {privateKeyPEM, publicKeyPEM}；没有则空 dict。
+
+    它必须与提供 x-device-id 的**同一条** `iCubeAuthInfo://icube-dc:` 记录对应：
+    续期请求体里 DeviceInfo.DeviceID 与 DevicePublicKey 是配套的，上游会用别的设备的
+    密钥签出的 proof 拒绝（20403 Token device not match）。
+    """
+    kp = (identity or {}).get("deviceKeyPair")
+    return kp if isinstance(kp, dict) else {}
+
+
+def device_brand_of(identity: dict) -> str:
+    """x-device-brand（DSH 原生 deviceBrandOf 同口径）：真实值优先，否则 'All Series'。"""
+    brand = _nonempty((identity or {}).get("deviceBrand"))
+    if brand:
+        return brand
+    return "All Series"
+
+
+def _cpu_model() -> str:
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.lower().startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def device_cpu_of(identity: dict) -> str:
+    """x-device-cpu（DSH 原生 deviceCpuOf 同口径）：真实 CPU 型号归成 Intel/AMD。"""
+    model = _nonempty((identity or {}).get("deviceCpu")) or _cpu_model()
+    low = model.lower()
+    if "intel" in low:
+        return "Intel"
+    if "amd" in low:
+        return "AMD"
+    return "Intel"
+
+
+def os_version_of(identity: dict) -> str:
+    """x-os-version（DSH 原生 osVersionOf 同口径）：真实系统版本优先。"""
+    version = _nonempty((identity or {}).get("osVersion"))
+    if version:
+        return version
+    try:
+        with open("/etc/os-release", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "Linux"
 
 
 def _hostname() -> str:
@@ -282,6 +347,33 @@ TRAE_IDE_VERSION = "0.1.52"
 TRAE_UA = "VSCode 1.107.1 (TRAE SOLO CN)"
 TRAE_MARKET_CLIENT = "VSCode 1.107.1"
 
+# 官方客户端把「版本号」和「构建号」分开：`x-app-version` 是可读版本（3.4.38），
+# `x-app-version-code` 是纯数字构建号。DSH 原生（protocol.ts::normalizeTraeVersionCode）
+# 的口径是：只用**纯数字**的构建号，非数字则按版本/路由回退到实测值——上游把它绑成数字，
+# 传 "2.3.119685" 这类带点的串会被拒（4001 parameter type does not match binding data）。
+# 实测同一个凭据、只改这个头：20260716→50 configs、20260820→77、20261001→79、
+# 20261123→79、20261124→81；`deepseek-v4.1-flash-1214` 只在 20261124 之后出现。
+TRAE_VERSION_CODE_SG = "20260716"
+_VERSION_CODE_BY_EDITION = {
+    "cn": TRAE_VERSION_CODE,
+    "solo": TRAE_VERSION_CODE,
+    "sg": TRAE_VERSION_CODE_SG,
+    "solo-sg": TRAE_VERSION_CODE_SG,
+}
+
+
+def normalize_trae_version_code(build_version: str | None, edition: str = "cn",
+                                 route: str = "solo") -> str:
+    """版本码归一化（DSH 原生 normalizeTraeVersionCode 同口径）。
+
+    只接受纯数字；非数字/缺失时按「企业版路由 → 版本默认」回退。
+    """
+    fallback = TRAE_VERSION_CODE if route == "enterprise" else \
+        _VERSION_CODE_BY_EDITION.get(edition, TRAE_VERSION_CODE)
+    text = str(build_version or "").strip()
+    if not text:
+        return fallback
+    return text if text.isdigit() else fallback
 
 def trae_account_id(credential: dict) -> str:
     """DSH 原生 traeAccountId：sha256(edition\\0<userId>)[:24]。"""
@@ -327,18 +419,25 @@ def _device_identity(credential: dict) -> tuple[str, str]:
 
 
 def chat_headers(credential: dict, encrypted: dict) -> dict:
-    """对话（agent-v3）请求头（唯一构造处）。"""
+    """对话（agent-v3）请求头（唯一构造处，DSH 原生 buildAgentV3Headers 同口径）。"""
     uid = str((credential or {}).get("userId") or "")
-    machine_id, device_id = _device_identity(credential or {})
+    edition = str((credential or {}).get("edition") or "cn")
+    ident = resolve_trae_identity(edition)
+    machine_id, device_id = machine_id_of(ident), device_id_of(ident)
     req_id = str(uuid.uuid4())
     trace = req_id.replace("-", "")[:32]
     token = (credential or {}).get("accessToken")
+    version_code = normalize_trae_version_code(ident.get("buildVersion"), edition)
     return {
         "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "stable_cn",
         "User-Agent": "TraeClient/TTNet", "x-app-id": TRAE_APP_ID, "Package-Type": "stable_cn",
-        "x-device-cpu": "Intel", "x-device-brand": "All%20Series", "x-os-version": "Linux",
+        # 设备属性用真实值（DSH 原生 deviceCpuOf/deviceBrandOf/osVersionOf 同口径）：
+        # 全池共用一个假品牌/假 CPU 是可聚类的风控特征。
+        "x-device-cpu": device_cpu_of(ident),
+        "x-device-brand": urllib.parse.quote(device_brand_of(ident), safe=""),
+        "x-os-version": urllib.parse.quote(os_version_of(ident), safe=""),
         "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
-        "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
+        "x-app-version-code": version_code, "x-ide-version-code": version_code,
         "x-ide-version-type": "stable", "App-Version": TRAE_VERSION, "X-User-Region": "CN",
         "X-Harness": "1", "X-Bridge-Transport": "aha", "X-Agent-Host-Type": "0", "X-Lgw-Req-Sdk-Type": "3",
         "x-machine-id": machine_id, "x-device-id": device_id, "x-device-type": "linux",
@@ -354,15 +453,17 @@ def chat_headers(credential: dict, encrypted: dict) -> dict:
 def _detail_param_headers(credential: dict, ua: str, accept: str = "application/json") -> dict:
     uid = str((credential or {}).get("userId") or "")
     token = str((credential or {}).get("accessToken") or "")
-    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    edition = str((credential or {}).get("edition") or "cn")
+    ident = resolve_trae_identity(edition)
     req_id = str(uuid.uuid4())
     trace = req_id.replace("-", "")[:32]
+    version_code = normalize_trae_version_code(ident.get("buildVersion"), edition)
     return {
         "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "icube-ai",
         "User-Agent": ua, "x-app-id": TRAE_APP_ID,
         **identity_headers(ident),
         "x-device-type": "linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
-        "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
+        "x-app-version-code": version_code, "x-ide-version-code": version_code,
         "x-ide-version-type": "stable", "x-custom-trace-id": trace,
         "x-flow-traceparent": f"04-{trace}-{trace[:16]}-01", "request-traffic-type": "prod",
         "Content-Type": "application/json", "X-Cloudide-Token": token, "x-uid": uid,

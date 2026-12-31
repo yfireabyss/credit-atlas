@@ -1,6 +1,6 @@
 """Trae agent-v3 直连客户端（Python 版）：AES-256-GCM 加密请求体 + SSE 解析。"""
 from __future__ import annotations
-import base64, hashlib, json, os, time, uuid
+import asyncio, base64, hashlib, json, os, time, uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import httpx
@@ -153,7 +153,11 @@ def derive_conversation_id(messages: list, uid: str) -> str:
 
 
 def _tool_specs(payload: dict) -> dict:
+    from . import tool_schema as _ts
     tools = payload.get("tools") if isinstance(payload, dict) else []
+    # 上游对工具 schema 的校验比 JSON Schema draft-4 严格：draft-3 的 required:true
+    # 和「属性映射简写」都会让整批工具 4027/400（DSH 原生 normalizeTraeToolSchema 同口径）。
+    tools = _ts.normalize_tool_schemas(tools)
     names, specs = [], []
     for t in tools or []:
         fn = (t or {}).get("function") or t or {}
@@ -182,19 +186,99 @@ def _tool_specs(payload: dict) -> dict:
 # 上游对 user_input 的真实上限是 256 KiB（实测边界：261964 字节通过、262164 字节起回
 # HTTP 403 code=4011 access_rejected [U002]）。原先按 1 MiB 放行，于是 256 KiB~1 MiB 的
 # 请求全部撞到上游 403，被网关按「限流」记到账号+模型上，把该模型在所有账号上一起冻死。
-TRAE_MAX_USER_INPUT_BYTES = 262_144
+#
+# ⚠️ DSH 原生插件用的是 1 MiB（2026-12-27 实测 1048576→200 / 1048578→403）。两边数据不一致：
+# 极可能是「不同账号/套餐不同限」。这里取**保守值**（实测更小的那个），宁可本地 400 也不
+# 撞上游 403 烧号池；护栏阈值可由 TRAE_MAX_USER_INPUT_BYTES 环境变量按账号调高。
+TRAE_MAX_USER_INPUT_BYTES = int(os.getenv("TRAE_MAX_USER_INPUT_BYTES", "262144"))
+
+# DSH 原生裁剪目标：留出 ~68 KiB 余量，避免卡在硬边界上。
+TRAE_PROMPT_TARGET_BYTES = int(os.getenv("TRAE_PROMPT_TARGET_BYTES", str(max(1, TRAE_MAX_USER_INPUT_BYTES - 68000))))
+# 单次摘要请求的 user_input 预算（低于硬边界并留余量）。
+TRAE_SUMMARY_CHUNK_BYTES = int(os.getenv("TRAE_SUMMARY_CHUNK_BYTES", "800000"))
+# 摘要本身最终保留给模型的最大字节数，避免摘要挤掉近期对话。
+TRAE_SUMMARY_MAX_BYTES = int(os.getenv("TRAE_SUMMARY_MAX_BYTES", "60000"))
+
+# Trae 支持的 reasoning 档位（DSH 原生 TRAE_REASONING_EFFORTS 同口径）。
+TRAE_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+# 上游目录里的档位名 → 对外档位名（DSH 原生 EFFORT_MAP）。
+_TRAE_EFFORT_MAP = {"light": "low", "medium": "medium", "high": "high",
+                    "extra_high": "xhigh", "max": "max"}
 
 
 def user_input_bytes(body: dict) -> int:
-    """Trae agent-v3 网关按「序列化后的 user_input 字节数」判上限（1 MiB 硬边界，实测）。"""
+    """Trae agent-v3 网关按「序列化后的 user_input 字节数」判上限（实测 256 KiB）。"""
     return len(json.dumps(body.get("user_input"), ensure_ascii=False).encode("utf-8"))
 
 
 def check_user_input_size(body: dict) -> None:
-    """超过 256 KiB 先在本端拒绝：否则上游回 403/4011，会被误当成账号限流烧掉整个号池。"""
+    """超过上限先在本端拒绝：否则上游回 403/4011，会被误当成账号限流烧掉整个号池。"""
     n = user_input_bytes(body)
     if n >= TRAE_MAX_USER_INPUT_BYTES:
         raise RuntimeError(f"TRAE_PROMPT_TOO_LARGE {n} >= {TRAE_MAX_USER_INPUT_BYTES}")
+
+
+def normalize_reasoning_effort(effort: str | None) -> str | None:
+    """把上游目录里的档位名归一到对外档位名（DSH 原生 EFFORT_MAP 同口径）。"""
+    text = str(effort or "").strip().lower()
+    if not text:
+        return None
+    return _TRAE_EFFORT_MAP.get(text, text if text in TRAE_REASONING_EFFORTS else None)
+
+
+def parse_reasoning_capability(raw: dict | None) -> dict:
+    """从上游模型行解析 reasoning 能力（DSH 原生 parseReasoningCapability 同口径）。
+
+    只认上游**明确列出**的档位：没列出的档位不编造。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    opts = raw.get("reasoning_effort_options")
+    options = opts if isinstance(opts, list) else []
+    supported: list[str] = []
+    for item in options:
+        mapped = normalize_reasoning_effort(item) if isinstance(item, str) else None
+        if mapped and mapped not in supported:
+            supported.append(mapped)
+    default = normalize_reasoning_effort(raw.get("default_reasoning_effort"))
+    if default and default not in supported:
+        default = None
+    if not supported and not default:
+        return {}
+    return {"supported": supported, **({"default": default} if default else {})}
+
+
+def _message_text(message: dict) -> str:
+    from .direct import _content_text  # noqa: PLC0415 —— 同模块内取，避免循环导入
+    return _content_text(message.get("content"))
+
+
+def trim_single_oversized_message(text: str, limit_bytes: int) -> str:
+    """单条超长消息：头尾截断（DSH 原生 issue「单条超长消息头尾截断」同口径）。
+
+    头部保留指令与问题开头，尾部保留问题的收尾（通常是「请做什么」），中间省略。
+    """
+    data = text.encode("utf-8")
+    if len(data) <= limit_bytes:
+        return text
+    head = limit_bytes * 2 // 3
+    tail = limit_bytes - head
+    head_text = data[:head].decode("utf-8", errors="ignore")
+    tail_text = data[-tail:].decode("utf-8", errors="ignore")
+    dropped = len(data) - len(head_text.encode("utf-8")) - len(tail_text.encode("utf-8"))
+    return f"{head_text}\n\n…（中间省略 {dropped} 字节）…\n\n{tail_text}"
+
+
+def trim_messages_to_budget(messages: list, measure, target_bytes: int) -> tuple[list, list]:
+    """按字节预算裁剪最旧的消息（DSH 原生 trimMessagesToPromptBudget 同口径）。
+
+    返回 (保留的消息, 被裁掉的消息)。裁剪从最旧开始，直到序列化后落在预算内。
+    """
+    kept = list(messages or [])
+    dropped: list = []
+    while kept and measure(kept) >= target_bytes:
+        dropped.insert(0, kept.pop(0))
+    return kept, dropped
 
 
 def build_body(payload: dict, model: str, credential: dict, device_id: str) -> dict:
@@ -252,7 +336,11 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         "raw_rules": ([{"file_path": "SYSTEM_INSTRUCTIONS.md", "content": system_prompt, "rule_type": "always_apply"}] if system_prompt else []),
     }
     if isinstance(payload.get("reasoning_effort"), str) and payload["reasoning_effort"]:
-        body["reasoning_effort_level"] = payload["reasoning_effort"]
+        # reasoning 档位要按上游**声明过的**档位归一（DSH 原生 applyReasoningEffort 同口径）：
+        # 直接原样透传不认识的档位，上游可能拒或静默忽略。
+        effort = normalize_reasoning_effort(payload["reasoning_effort"])
+        if effort:
+            body["reasoning_effort_level"] = effort
     # 客户端通过 context_length 选档：命中 max 档时显式带上 max 模式开关
     # （上游 agent-v3 对模型支持 max_mode 的会返回 __max 详情，max 档 prompt 上限约 872K）
     try:
@@ -341,12 +429,161 @@ def _text_of_event(d: dict) -> tuple[str, str]:
     return t, r
 
 
+async def _summarize_dropped_history(credential: dict, model: str, dropped: list,
+                                    timeout_ms: int = 60000) -> str | None:
+    """把裁掉的旧历史摘要成一段背景（DSH 原生 summarizeDroppedHistory 同口径）。
+
+    分块（每块 TRAE_SUMMARY_CHUNK_BYTES）逐块摘要，合并后超过 TRAE_SUMMARY_MAX_BYTES
+    就再合并一次；任何一步失败都返回 None（调用方退回「已省略」提示，绝不重新越界）。
+    """
+    if not dropped:
+        return None
+    instruction = ("请把下面的对话历史压缩成一段简明的背景说明，保留仍然重要的结论、"
+                   "决定、文件路径、参数与未完成事项，不要编造未出现的信息。")
+    blocks: list[str] = []
+    current: list[dict] = []
+    current_bytes = 0
+    for msg in dropped:
+        text = _message_text(msg)
+        size = len(text.encode("utf-8"))
+        if current and current_bytes + size > TRAE_SUMMARY_CHUNK_BYTES:
+            blocks.append(_flatten_for_summary(current))
+            current, current_bytes = [], 0
+        current.append(msg)
+        current_bytes += size
+    if current:
+        blocks.append(_flatten_for_summary(current))
+
+    parts: list[str] = []
+    for block in blocks:
+        part = await _one_summary_call(credential, model, block, instruction, timeout_ms)
+        if not part:
+            return None
+        parts.append(part)
+    combined = "\n\n".join(parts)
+    if len(combined.encode("utf-8")) > TRAE_SUMMARY_MAX_BYTES:
+        merged = await _one_summary_call(credential, model, combined,
+                                         f"以下多段摘要请合并为一份：\n\n{combined}", timeout_ms)
+        if not merged:
+            return None
+        combined = merged
+    return combined
+
+
+def _flatten_for_summary(messages: list) -> str:
+    lines = []
+    for m in messages:
+        role = str(m.get("role") or "").strip().lower() or "user"
+        lines.append(f"{role}: {m.get('content') or ''}")
+    return "\n\n".join(lines)
+
+
+async def _one_summary_call(credential: dict, model: str, text: str, instruction: str,
+                            timeout_ms: int) -> str:
+    """一次摘要请求（走同一条 agent-v3 通道，模型用便宜的同族模型）。"""
+    from .identity import credential_device_id
+    summary_payload = {"messages": [{"role": "user", "content": f"{text}\n\n{instruction}"}],
+                       "max_tokens": 512}
+    try:
+        device_id = credential_device_id(credential)
+        body_obj = build_body(summary_payload, model, credential, device_id)
+        if user_input_bytes(body_obj) >= TRAE_MAX_USER_INPUT_BYTES:
+            return ""
+        encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
+        headers = build_headers(credential, encrypted)
+        timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(ORIGIN + CREATE_PATH, headers=headers,
+                                     content=encrypted["body"].encode())
+        if resp.status_code >= 400:
+            return ""
+        out = ""
+        for ev in parse_sse_events(resp.text):
+            d = ev["data"] if isinstance(ev["data"], dict) else {}
+            if ev["name"] in ("thought", "output", "message"):
+                out += _text_of_event(d)[0]
+        return out.strip()
+    except Exception as exc:
+        _log_error("trae_summary_call_failed", exc)
+        return ""
+
+
+def _rebuild_with_prefix(payload: dict, model: str, credential: dict, device_id: str,
+                          prefix: list[dict], kept: list | None = None) -> dict:
+    """把前缀（摘要/提示）拼到**裁剪后**的消息前面重建请求体。
+
+    ⚠️ 必须用裁剪后的 kept：带上前缀时若仍用原始 messages，被裁掉的历史会被原样带回去，
+    请求体重新越界，降级就白做了。
+    """
+    messages = list(kept) if kept is not None else list(payload.get("messages") or [])
+    return build_body({**payload, "messages": prefix + messages}, model, credential, device_id)
+
+
+async def build_body_with_degradation(payload: dict, model: str, credential: dict, device_id: str) -> tuple[dict, dict]:
+    """构造请求体；超限时按「裁剪旧历史 → 摘要 → 重建」降级（DSH 原生同口径）。
+
+    返回 (body, info)，info 记录降级情况：
+      {"degraded": bool, "dropped": int, "summarized": bool}
+    """
+    body = build_body(payload, model, credential, device_id)
+    info = {"degraded": False, "dropped": 0, "summarized": False}
+    if user_input_bytes(body) < TRAE_MAX_USER_INPUT_BYTES:
+        return body, info
+
+    def measure(msgs: list) -> int:
+        try:
+            return user_input_bytes(build_body({**payload, "messages": msgs}, model, credential, device_id))
+        except Exception:
+            return TRAE_MAX_USER_INPUT_BYTES
+
+    kept, dropped = trim_messages_to_budget(payload.get("messages") or [], measure,
+                                             TRAE_PROMPT_TARGET_BYTES)
+    if not dropped:
+        # 裁不动（单条消息就超限）→ 头尾截断那条超长消息
+        trimmed_msgs = []
+        for m in kept:
+            text = _message_text(m)
+            limit = max(1024, TRAE_PROMPT_TARGET_BYTES // 2)
+            if len(text.encode("utf-8")) > limit:
+                m = {**m, "content": trim_single_oversized_message(text, limit)}
+            trimmed_msgs.append(m)
+        body = build_body({**payload, "messages": trimmed_msgs}, model, credential, device_id)
+        info["degraded"] = True
+        info["dropped"] = 0
+        return body, info
+
+    # 被裁掉的旧历史 → 摘要 → 作为前缀放回；放不下就退化为简短提示，再不行就不加前缀
+    prefix: list[dict] = []
+    summary = None
+    try:
+        summary = await _summarize_dropped_history(credential, model, dropped)
+    except Exception as exc:
+        _log_error("trae_history_summarize_failed", exc)
+    if summary:
+        prefix = [{"role": "user", "content": f"[更早的 {len(dropped)} 条历史消息已压缩为以下摘要，作为已确立的背景继续使用]\n{summary}"}]
+        info["summarized"] = True
+    else:
+        prefix = [{"role": "user", "content": f"[更早的 {len(dropped)} 条历史消息因服务端请求体上限已省略]"}]
+    candidate = _rebuild_with_prefix(payload, model, credential, device_id, prefix, kept)
+    if user_input_bytes(candidate) >= TRAE_MAX_USER_INPUT_BYTES and prefix:
+        notice = [{"role": "user", "content": f"[更早的 {len(dropped)} 条历史消息因服务端请求体上限已省略]"}]
+        candidate = _rebuild_with_prefix(payload, model, credential, device_id, notice, kept)
+        prefix = notice
+        info["summarized"] = False
+    if user_input_bytes(candidate) >= TRAE_MAX_USER_INPUT_BYTES and prefix:
+        candidate = _rebuild_with_prefix(payload, model, credential, device_id, [], kept)
+        prefix = []
+    info["degraded"] = True
+    info["dropped"] = len(dropped)
+    return candidate, info
+
+
 async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: int = 180000) -> dict:
     # 设备身份的唯一来源：trae_impl/identity.py（桌面 storage.json → CLI 身份），
     # 与 DSH 原生 Trae 插件同一链路。不再有 uid/hash 等第二条派生路径。
     from .identity import credential_device_id
     device_id = credential_device_id(credential)
-    body_obj = build_body(payload, model, credential, device_id)
+    body_obj, _info = await build_body_with_degradation(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
     headers = build_headers(credential, encrypted)
@@ -405,7 +642,7 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
     """
     from .identity import credential_device_id
     device_id = credential_device_id(credential)
-    body_obj = build_body(payload, model, credential, device_id)
+    body_obj, _info = await build_body_with_degradation(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
     headers = build_headers(credential, encrypted)

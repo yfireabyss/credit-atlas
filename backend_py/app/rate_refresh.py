@@ -46,20 +46,23 @@ async def refresh_platform_rates() -> dict:
             if not isinstance(b, dict):
                 continue
             native = b.get("modelId")
-            # 上下文窗口：插件声明（如 Trae 上游 context_window_tokens）→ 写回绑定的
-            # contextWindow（dev 默认档）、contextWindowMax（max 上限）与 contextOptions（可选档位，
-            # 升序去重）。用户在控制台手工改过的值（contextWindowCustom=true）不被自动刷新覆盖。
+            # 上下文窗口：插件声明（Trae 上游的**真实服务窗口** prompt_max_tokens，
+            # 以及 context_window_tokens 的 dev/max 档）→ 写回绑定的 contextWindow、
+            # contextWindowMax（max 上限）与 contextOptions（可选档位，升序去重）。
+            # 用户在控制台手工改过的值（contextWindowCustom=true）不被自动刷新覆盖。
             ctx_map = outcome.get("contexts") or {}
             if isinstance(ctx_map, dict):
                 ctx = ctx_map.get(native) or ctx_map.get(e.get("id"))
                 if isinstance(ctx, dict) and not b.get("contextWindowCustom"):
                     dev = ctx.get("dev")
                     mx = ctx.get("max")
+                    prompt = ctx.get("prompt")     # model_detail_list[].prompt_max_tokens
+                    output = ctx.get("output")    # model_detail_list[].max_tokens
                     changed = False
-                    # 上游 agent-v3 默认就下发 __max 详情（实测 deepseek-v4.1-flash 的
-                    # prompt_max_tokens=872000 + max_tokens=128000 = 1M），所以对外窗口按 max 档
-                    # 公布；dev 档作为可选档位列进 contextOptions。
-                    served = mx if (isinstance(mx, (int, float)) and mx > 0) else dev
+                    # 真实服务窗口以 prompt_max_tokens 为准（DSH 原生 solo.ts 同口径）；
+                    # 没有就退回 context_window_tokens 的 max 档。
+                    served = prompt if (isinstance(prompt, (int, float)) and prompt > 0) else \
+                        (mx if (isinstance(mx, (int, float)) and mx > 0) else dev)
                     if isinstance(served, (int, float)) and served > 0 and b.get("contextWindow") != int(served):
                         b["contextWindow"] = int(served)
                         changed = True
@@ -67,19 +70,28 @@ async def refresh_platform_rates() -> dict:
                         if b.get("contextWindowMax") != int(mx):
                             b["contextWindowMax"] = int(mx)
                             changed = True
-                        opts = sorted({int(dev), int(mx)}) if isinstance(dev, (int, float)) and dev > 0 else [int(mx)]
-                        if b.get("contextOptions") != opts:
-                            b["contextOptions"] = opts
-                            changed = True
-                    elif isinstance(dev, (int, float)) and dev > 0:
-                        if b.get("contextWindowMax") is not None:
-                            b.pop("contextWindowMax", None)
-                            changed = True
-                        if b.get("contextOptions") != [int(dev)]:
-                            b["contextOptions"] = [int(dev)]
-                            changed = True
+                    elif b.get("contextWindowMax") is not None:
+                        b.pop("contextWindowMax", None)
+                        changed = True
+                    opts = sorted({int(v) for v in (dev, mx, prompt)
+                                   if isinstance(v, (int, float)) and int(v) > 0})
+                    if opts and b.get("contextOptions") != opts:
+                        b["contextOptions"] = opts
+                        changed = True
+                    if isinstance(output, (int, float)) and output > 0 and b.get("maxTokens") != int(output):
+                        b["maxTokens"] = int(output)
+                        changed = True
                     if changed:
                         b["contextWindowUpdatedAt"] = _now_iso()
+                # reasoning 能力（上游 reasoning_effort_config 明确列出的档位）
+                if isinstance(ctx, dict):
+                    rcap = ctx.get("reasoning")
+                    if isinstance(rcap, dict) and rcap.get("supported"):
+                        new_rs = {"supportedEfforts": list(rcap.get("supported") or [])}
+                        if rcap.get("default"):
+                            new_rs["defaultEffort"] = rcap["default"]
+                        if b.get("reasoning") != new_rs:
+                            b["reasoning"] = new_rs
             rs_map = outcome.get("reasoning") or {}
             if rs_map:
                 rs = rs_map.get(native) or rs_map.get(e.get("id"))
