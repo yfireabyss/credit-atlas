@@ -82,6 +82,44 @@ async def free_quota_tick() -> dict:
         next_at = float(w.get("nextAt") or 0)
         if not next_at or next_at > now or key in _BUSY:
             continue
+        _ps0 = ps.get_platform()
+        _acc0 = _accounts_mod().find_account_by_any(_ps0, str(w.get("accountId") or ""))
+        # 已被判不可用的账号（停用/失效/账号级 auth 等）不发起上游请求；
+        # 免费模型只受模型级 rate_limit/transient 限制，账号级 balance 不挡免费模型。
+        try:
+            _box = _ps0.get("accountAvailability") if isinstance(_ps0, dict) else None
+            _blk = None
+            if isinstance(_acc0, dict) and isinstance(_box, dict):
+                _plat = str(_acc0.get("platform") or "").lower()
+                _aid = str(_acc0.get("id") or _acc0.get("accountId") or "")
+                _mid = str(w.get("modelId") or "").lower()
+                _now = int(time.time() * 1000)
+                for _key in (f"{_plat}:{_aid}:{_mid}", f"{_plat}:{_aid}:*"):
+                    _rec = _box.get(_key)
+                    if not isinstance(_rec, dict):
+                        continue
+                    _reason = str(_rec.get("reason") or "")
+                    _until = int(_rec.get("recoverAtMs") or 0)
+                    if _reason == "balance":
+                        continue  # 账号级 balance 不挡免费模型
+                    if _until == 0 or _until > _now:
+                        _blk = _rec
+                        break
+            _unusable = (
+                not isinstance(_acc0, dict)
+                or _acc0.get("enabled", True) is False
+                or _acc0.get("present", True) is False
+                or str(_acc0.get("status") or "").lower() in ("invalid", "expired", "disabled")
+                or _acc0.get("healthy") is False
+                or bool(_blk)
+            )
+            if _unusable:
+                w["lastResult"] = "account unavailable skipped"
+                w["nextAt"] = now + 3600_000
+                touched[key] = w
+                continue
+        except Exception:
+            pass
         _BUSY.add(key)
         checked += 1
         try:
@@ -114,6 +152,20 @@ async def free_quota_tick() -> dict:
                 msg = str(exc)
                 w["lastAttemptAt"] = _iso_now()
                 w["lastResult"] = msg[:160]
+                if "11140" in msg or "401 Authorization Required" in msg:
+                    try:
+                        from ._core import core as _core_fn
+                        _av = _core_fn("availability")
+                        if "11140" in msg:
+                            _av.mark_unavailable(acc, None, "auth", msg, 0, scope="account",
+                                                 extra={"source": "chat"})
+                        else:
+                            _av.mark_unavailable(acc, None, "auth", msg, 0, scope="account",
+                                                 extra={"source": "chat"})
+                    except Exception:
+                        pass
+                    w["nextAt"] = now + 24 * 3600 * 1000
+                    continue
                 reset_ts = _parse_reset(msg)
                 w["nextAt"] = (reset_ts + 60_000) if reset_ts else (now + 30 * 60 * 1000)
         except Exception as exc:

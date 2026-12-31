@@ -274,8 +274,16 @@ def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = N
             scope = "account"
             recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountRotationCooldownMs") or 1800000))
         elif kind == "balance":
-            scope = "account"
-            recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
+            if _entry_is_free(entry):
+                # 免费模型的额度用尽只影响「该账号+该模型」，绝不能写成账号级 balance
+                # 把整个账号（其它模型/其它账号轮换）一起踢出可用列表。
+                kind = "rate_limit"
+                scope = "model"
+                recover_ms = _parse_reset_simple(msg) or (
+                    now_ms + int(settings.get("accountModelCooldownMs") or 1800000))
+            else:
+                scope = "account"
+                recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
         elif kind == "auth":
             if _av.auth_is_account_scope(msg):
                 scope, recover_ms = "account", 0
@@ -483,6 +491,11 @@ def _public_upstream_error(last_err: str, entry: dict | None = None) -> tuple[in
     if gate in (4023, 4001):
         return 400, "该模型在当前模式下不可用，请更换模型后重试", "model_unavailable"
     if _is_balance_error(msg):
+        if _entry_is_free(entry):
+            when = _reset_time_cst(msg)
+            if when:
+                return 429, f"该免费模型今日额度已用尽，将于 {when} 重置，或改用其他模型", "free_quota_exhausted"
+            return 429, "该免费模型今日额度已用尽，请改用其他模型或稍后重试", "free_quota_exhausted"
         return 402, "上游账号额度不足，请充值或切换账号", "insufficient_balance"
     if _is_muted_body(msg):
         # 禁言可能是几天后解封，展示到分钟不够：带完整日期（UTC+8）

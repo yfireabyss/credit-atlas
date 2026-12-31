@@ -426,9 +426,8 @@ async def api_platform_accounts_probe(request: Request):
         out["error"] = out.get("error") or ""
         return out
     ordered = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
-    # manualOnly：只允许人工单独操作，批量「一键检测」不得碰到（探活也是真实出站请求）。
-    targets = [a for a in ordered if a.get("manualOnly") is not True]
-    skipped = len(ordered) - len(targets)
+    targets = ordered
+    skipped = 0
     results = []
     sem = asyncio.Semaphore(4)
 

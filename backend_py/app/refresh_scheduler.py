@@ -111,9 +111,6 @@ def _due_account_ids(data: dict, force: bool, only_accounts: set | None = None,
             continue
         if acc.get("refreshable") is False or acc.get("refreshRevoked") is True:
             continue
-        # manualOnly：这个账号被标记为「只允许人工操作」——后台任何自动动作都不碰它
-        if acc.get("manualOnly") is True:
-            continue
         plat = str(acc.get("platform") or "").strip().lower()
         ids = due.setdefault(plat, set())
         keys = {str(acc.get("accountId") or ""), str(acc.get("id") or ""), str(acc.get("account") or "")}

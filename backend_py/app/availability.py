@@ -56,7 +56,7 @@ def list_rows(data: dict | None = None) -> list[dict]:
             continue
         until = int(rec.get("recoverAtMs") or 0)
         reason = str(rec.get("reason") or "")
-        if until and until <= now and reason != "auth":
+        if until and until <= now:
             continue
         row = dict(rec)
         row["key"] = key
@@ -78,8 +78,8 @@ def blocked(data: dict, acc: dict, model_id: str, is_free: bool = False) -> dict
         if reason == "balance" and is_free:
             continue
         until = int(rec.get("recoverAtMs") or 0)
-        if reason == "auth":
-            return rec
+        # recoverAtMs == 0 才是「不自动恢复」（账号级 401 凭据失效）；
+        # 模型级 auth 记录带 recoverAtMs（如单模型 403 只冻结该模型），到期后自动放行。
         if until == 0 or until > now:
             return rec
     return None
