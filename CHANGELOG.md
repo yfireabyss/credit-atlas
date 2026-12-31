@@ -1,5 +1,22 @@
 # 变更记录
 
+## [0.2.6.MMFIX] - 2026-12-31 · 未发布
+
+### 修 MiniMax 新增账号链路（授权后拿不到授权信息、无法写入）+ 账号级「免自动操作」标记
+- 根因：`login_poll` 钩子有两种契约，核心此前只认一种——
+  契约 A（WorkBuddy/Trae）`fn(session)` 返回 `{"done": bool, "account": {...}}`；
+  契约 B（MiniMax）`fn(login_id)` 返回 `{"state": "pending|done|error", "account": {...}, "persisted": {...}}`。
+  2026-12-30 把 MiniMax 授权会话挪进核心会话表后，核心改用契约 A 判定，
+  MiniMax 返回的 `state=done` 不被认 → 授权后一直 pending，表现为「拿不到授权信息、无法写入」。
+- 核心 `poll_login` 现在**归一两种返回形状**（state=done / state=error / done 布尔都认），
+  并把插件的 `persisted` 标记透传给路由。
+- MiniMax 的 `poll_login` 入参**同时接受会话字典与登录 id**；会话补上核心要求的
+  `platform` / `loginId` / `done` / `error` 字段（缺 `platform` 时核心取不到钩子直接报错）。
+- 路由：插件自己已落库（带 `persisted`）时**核心不再落一次库**，避免重复账号行。
+- 新增账号级标记 `manualOnly`：标记后后台巡检、自动签到、刷新续期都不碰这个账号
+  （探活/签到/续期三条自动路径全部识别）；人工调用不受影响。
+- 新增 `test_login_poll_contract.py`（两种契约 + MiniMax 收字典入参）。
+
 ## [0.2.6.STATEDB] - 2026-12-31 · 未发布
 
 ### 账号状态与账号级运行态进 MySQL（行级粒度，支持并发）

@@ -240,6 +240,25 @@ async def poll_login(login_id: str) -> dict[str, Any]:
         result = await fn(session)
     except Exception as exc:
         return {"state": "pending", "pendingMessage": f"检查授权状态时出错，稍后重试：{str(exc)[:80]}"}
+    # 插件的 login_poll 有两种返回形状，核心统一归一：
+    #   契约 A（WorkBuddy/Trae）：{"done": bool, "account": {...}, "error": "..."}
+    #   契约 B（MiniMax）：{"state": "pending|done|error", "account": {...}, "persisted": {...}}
+    # 之前只认 A，MiniMax 明明授权成功也会被判成 pending —— 表现为「授权后拿不到授权信息、无法写入」。
+    if not isinstance(result, dict):
+        return {"state": "pending", "pendingMessage": "等待浏览器完成授权…"}
+    if "done" not in result:
+        st = str(result.get("state") or "")
+        if st == "done":
+            result = {**result, "done": True}
+        elif st == "error":
+            # error 要先于 pending 判定：契约 B 的失败是 state=error，
+            # 归一成 done=False 会被后面的 pending 分支吞掉。
+            err = result.get("error") or "授权失败"
+            session["done"] = True
+            session["error"] = err
+            return {"state": "error", "error": err}
+        else:
+            result = {**result, "done": False}
     if not result.get("done"):
         return {"state": "pending", "pendingMessage": result.get("pendingMessage") or "等待浏览器完成授权…"}
     if result.get("error"):
@@ -247,9 +266,13 @@ async def poll_login(login_id: str) -> dict[str, Any]:
         session["error"] = result["error"]
         return {"state": "error", "error": result["error"]}
     session["done"] = True
-    session["account"] = result["account"]
+    session["account"] = result.get("account")
     _persist_sessions()
-    return {"state": "done", "account": result["account"]}
+    # persisted：插件自己已经落库时带上它，路由据此跳过二次落库（否则会多出重复账号行）。
+    out = {"state": "done", "account": result.get("account")}
+    if isinstance(result.get("persisted"), dict):
+        out["persisted"] = result["persisted"]
+    return out
 
 
 def cancel_login(login_id: str) -> dict[str, Any]:

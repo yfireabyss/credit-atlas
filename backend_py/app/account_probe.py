@@ -250,7 +250,10 @@ async def _run_model_probe_once() -> dict:
                 "checked": 0, "frozen": 0, "recovered": 0}
     started = time.time()
     now_ms = int(started * 1000)
-    accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False and a.get("enabled") is not False]
+    accounts = [a for a in (data.get("accounts") or [])
+                if a.get("present") is not False and a.get("enabled") is not False
+                # manualOnly：标记为「只允许人工操作」的账号，后台巡检不碰
+                and a.get("manualOnly") is not True]
     fm = _freeze_map(data)
     frozen = recovered = unavailable = 0
 

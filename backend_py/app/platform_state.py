@@ -50,10 +50,23 @@ class _FileLock:
             _LOCK.release()
         return False
 
+#: 解析结果缓存：key = 路径，value = (mtime, size, 解析好的文档)。
+#: 状态文件每次请求都要读一遍（网关每个请求都读），而 platform.json 有几百 KB，
+#: 每次重新解析会白吃掉十几毫秒。文件没被改（mtime+size 相同）就直接复用解析结果。
+_JSON_CACHE: dict = {}
+
+
 def _read_json(path: str, default):
     try:
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = _JSON_CACHE.get(path)
+        if hit is not None and hit[0] == stamp:
+            return hit[2]
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            doc = json.load(f)
+        _JSON_CACHE[path] = (stamp, st.st_size, doc)
+        return doc
     except Exception:
         return default
 
@@ -63,6 +76,7 @@ def _write_json(path: str, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+    _JSON_CACHE.pop(path, None)
 
 def platform_path() -> str:
     return os.getenv("PLATFORM_FILE", os.path.join(settings.data_dir, "platform.json"))
@@ -127,7 +141,12 @@ def _get_platform_locked() -> dict:
                 _write_settings(legacy)
             except Exception:
                 pass
-    base["settings"] = settings_doc if settings_doc else (base.get("settings") if isinstance(base.get("settings"), dict) else {})
+    # 顶层与各可变段都要**拷贝**再交出去：解析缓存返回的是同一个对象，
+    # 调用方就地改它会把缓存一起改了——「改前/改后」比的是同一个对象，永远相等，
+    # 于是改动永远不落盘（2026-12-31 实测：设置改完读回来是旧的）。
+    base = dict(base)
+    base["settings"] = dict(settings_doc) if settings_doc else (
+        dict(base.get("settings")) if isinstance(base.get("settings"), dict) else {})
     # 账号行与账号级运行态以 MySQL 为准（行级粒度，多 worker 并发不互相覆盖）。
     # DB 不可用时回落到 platform.json 里的副本（降级但不出错）。
     try:
@@ -138,16 +157,21 @@ def _get_platform_locked() -> dict:
                 # 首次迁移：表是空的、JSON 里有 → 导入一次
                 _ss.write_accounts(base.get("accounts") or [])
                 accounts = base.get("accounts") or []
-            base["accounts"] = accounts
+            base["accounts"] = [dict(r) if isinstance(r, dict) else r for r in (accounts or [])]
+        else:
+            base["accounts"] = [dict(r) if isinstance(r, dict) else r
+                                for r in (base.get("accounts") or [])]
         for section in _ss.ENTRY_SECTIONS:
             entries = _ss.read_entries(section)
             if entries is None:
+                legacy = base.get(section)
+                base[section] = {k: dict(v) if isinstance(v, dict) else v
+                                  for k, v in (legacy.items() if isinstance(legacy, dict) else [])}
                 continue
-            legacy = base.get(section)
-            if not entries and isinstance(legacy, dict) and legacy:
-                _ss.write_entries(section, legacy)
-                entries = legacy
-            base[section] = entries
+            if not entries and isinstance(base.get(section), dict) and base.get(section):
+                _ss.write_entries(section, base.get(section))
+                entries = base.get(section)
+            base[section] = {k: dict(v) if isinstance(v, dict) else v for k, v in (entries or {}).items()}
     except Exception:
         pass
     return base

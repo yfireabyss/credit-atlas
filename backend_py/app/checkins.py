@@ -184,6 +184,9 @@ def _pending_accounts(data: dict, now_ms: int, gap_ms: int) -> list[dict]:
         # 注定失败的请求。手动签到走 run_checkins 的显式分支，不经过这里。
         if acc.get("healthy") is False or str(acc.get("status") or "").lower() in ("invalid", "expired"):
             continue
+        # manualOnly：标记为「只允许人工操作」的账号不参与自动签到
+        if acc.get("manualOnly") is True:
+            continue
         if fails_today.get(str(acc.get("id") or ""), 0) >= _FAIL_DAILY_CAP:
             continue
         if str(acc.get("id") or "") in done_today:

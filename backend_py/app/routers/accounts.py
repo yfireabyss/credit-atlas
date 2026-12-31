@@ -238,6 +238,49 @@ async def api_platform_account_device(account_id: str, request: Request):
     return {"ok": True, "account": acc, "device": acc["device"]}
 
 
+@router.post("/api/platform/accounts/{account_id}/device-identity")
+@router.post("/v1/api/platform/accounts/{account_id}/device-identity")
+async def api_platform_account_device_identity(account_id: str, request: Request):
+    """写入官方客户端的设备身份（X-Device-Token / qimei36 / device-id）。
+
+    官方客户端在签到路径由 Turing Shield SDK 签出 `X-Device-Token`
+    （`DesktopAccountRepo.getCheckinRequestHeaders()`），拿到后存一次、之后每次请求复用。
+    存进账号库（账号行 + vault 文档 deviceIdentity 段），否则每个请求都是「陌生人」。
+    """
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body = await _body(request)
+    data = get_platform()
+    acc = _find_account(data, account_id)
+    if not acc:
+        return _err("账号不存在", 404)
+    if str(acc.get("platform") or "") != "WorkBuddy":
+        return _err("仅 WorkBuddy 账号支持设备身份", 400)
+    ident = {
+        "xDeviceToken": str(body.get("xDeviceToken") or ""),
+        "xDeviceTokenError": str(body.get("xDeviceTokenError") or ""),
+        "qimei36": str(body.get("qimei36") or ""),
+        "deviceId": str(body.get("deviceId") or ""),
+        "capturedAt": int(body.get("capturedAt") or int(time.time() * 1000)),
+        "source": str(body.get("source") or "official-client"),
+    }
+    if not any(ident[k] for k in ("xDeviceToken", "xDeviceTokenError", "qimei36", "deviceId")):
+        return _err("至少填写一项设备身份字段", 400)
+    acc["deviceIdentity"] = ident
+    acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    save_platform(data)
+    saved = False
+    hook = provider_hub.get("WorkBuddy") or {}
+    fn = hook.get("save_device_identity")
+    if callable(fn):
+        try:
+            saved = bool(fn(settings.cred_dir, str(acc.get("accountId") or ""), ident))
+        except Exception as exc:
+            _error_log.error("workbuddy_device_identity_save_failed", exc, account=account_id)
+    return {"ok": True, "deviceIdentity": ident, "saved": saved}
+
+
 @router.post("/api/platform/accounts/{account_id}/device/rotate")
 @router.post("/v1/api/platform/accounts/{account_id}/device/rotate")
 async def api_platform_account_device_rotate(account_id: str, request: Request):

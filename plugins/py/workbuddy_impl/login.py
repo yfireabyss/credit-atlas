@@ -6,6 +6,8 @@ from typing import Any
 from ._core import core
 
 WB_CN_BASE = "https://www.codebuddy.cn"
+#: 授权链路的 UA：与官方桌面客户端同一形状（计费/对话路径也用它）。
+AUTH_UA = "WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.63.2"
 WB_GLOBAL_BASE = "https://www.workbuddy.ai"
 WB_API_PREFIX = "/v2/plugin"
 
@@ -29,7 +31,11 @@ async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
     try:
         status, doc = await al._request_json(
             "POST", f"{base}{WB_API_PREFIX}/auth/state?platform=workbuddy",
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            # 授权请求也要自称官方 WorkBuddy 客户端：httpx 默认发 `User-Agent: python-httpx/x.y.z`，
+            # 那是「一个脚本客户端」的信号，且与我们在计费/对话路径上的自称矛盾
+            # （同一枚 token 两条路径两种身份）。官方桌面版 UA 见 headers.APP_VERSION 一族。
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
             json={},
         )
     except Exception as exc:
@@ -61,7 +67,7 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
     try:
         status, doc = await al._request_json(
             "GET", f"{session['base']}{WB_API_PREFIX}/auth/token?state={session['state']}",
-            headers={"Accept": "application/json"},
+            headers={"Accept": "application/json", "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
         )
     except Exception:
         return {"done": False}
@@ -83,7 +89,8 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
         try:
             _st, j = await al._request_json(
                 "GET", f"{session['base']}{path}",
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json", "X-Domain": domain},
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
+                         "X-Domain": domain, "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
                 timeout=20.0,
             )
             p = j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else {}
@@ -151,7 +158,17 @@ def persist_account(acc: dict) -> dict:
                     "refreshToken": "" if stored else refresh_tok,
                     "expiresAt": exp_sec, "domain": domain},
            "account": {"uid": uid, "nickname": nickname}}
-    with open(os.path.join(vdir, fname), "w", encoding="utf-8") as f:
+    # 重授权时保留已采集的设备身份（deviceIdentity）：它是官方客户端/采集端写进来的
+    # 真值，不是随授权刷新能重新生成的东西；丢了就等于这个账号变成「陌生人」。
+    _vault_file = os.path.join(vdir, fname)
+    if os.path.isfile(_vault_file):
+        try:
+            _old = json.load(open(_vault_file, encoding="utf-8"))
+            if isinstance(_old.get("deviceIdentity"), dict) and _old["deviceIdentity"]:
+                doc["deviceIdentity"] = _old["deviceIdentity"]
+        except Exception as exc:
+            _log_error("workbuddy_login_keep_device_identity_failed", exc, uid=uid)
+    with open(_vault_file, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)
     file_rel = f"workbuddy-vault/cn/{fname}"
     aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()

@@ -96,7 +96,7 @@ async def api_account_login_poll(login_id: str, request: Request):
             from_plugin = True
     if result.get("state") == "done" and result.get("account"):
         acc = result["account"]
-        if not from_plugin:
+        if not from_plugin and not isinstance(result.get("persisted"), dict):
             info = _account_login.get_login(login_id) or {}
             platform = str(info.get("platform") or "")
             try:
@@ -105,8 +105,10 @@ async def api_account_login_poll(login_id: str, request: Request):
             except Exception as exc:
                 return {"state": "error", "error": f"授权成功但保存账号失败：{str(exc)[:120]}"}
         elif isinstance(result.get("persisted"), dict):
-            # 插件自持会话（设备码等）在轮询里已自行落库：把插件返回的真实账号行 id
-            # 并回账号体。否则下面的立即探测按旧 id 定位不到行，账号会停在「待检测」，
+            # 插件自己已经落库（MiniMax 的设备码流程就是这样）：把插件返回的真实账号行 id
+            # 并回账号体。**核心不再落一次库**——重复落库会多出一条同账号的重复行
+            # （MiniMax 曾出现过「授权后多出一条 MiniMax- 占位账号」）。
+            # 否则下面的立即探测按旧 id 定位不到行，账号会停在「待检测」，
             # 直到下一轮后台巡检（默认 10 分钟）才自愈。
             result["account"] = {**acc, **result["persisted"]}
     if result.get("state") == "done" and result.get("account"):
