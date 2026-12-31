@@ -147,6 +147,11 @@ async def free_quota_tick() -> dict:
                 w["startedAt"] = now
                 w["nextAt"] = now + 24 * 3600 * 1000 + 60_000
                 w["activatedCount"] = int(w.get("activatedCount") or 0) + 1
+                # 激活成功 → 该账号该模型的「额度用尽」记录立即解除，轮换重新可用。
+                try:
+                    _clear_model_unavailable(acc, model_id)
+                except Exception:
+                    pass
                 activated += 1
             except Exception as exc:
                 msg = str(exc)
@@ -190,6 +195,36 @@ async def free_quota_tick() -> dict:
 
 def _accounts_mod():
     return core("accounts")
+
+
+def _clear_model_unavailable(acc: dict, model_id: str) -> None:
+    """解除该账号该模型的模型级不可用记录（免费窗口激活成功后调用）。"""
+    try:
+        ps = core("platform_state")
+        acc_id = str(acc.get("id") or acc.get("accountId") or "")
+        plat = str(acc.get("platform") or "workbuddy").lower()
+        mk = str(model_id or "").lower()
+
+        def _mut(data):
+            removed = 0
+            box = data.get("accountAvailability")
+            if isinstance(box, dict):
+                key = f"{plat}:{acc_id}:{mk}"
+                rec = box.get(key)
+                if isinstance(rec, dict) and str(rec.get("reason") or "") in ("rate_limit", "transient"):
+                    box.pop(key, None)
+                    removed += 1
+            fm = data.get("accountModelFreeze")
+            if isinstance(fm, dict):
+                fkey = f"{acc_id}\x00{model_id}"
+                if isinstance(fm.get(fkey), dict):
+                    fm.pop(fkey, None)
+                    removed += 1
+            return removed
+
+        ps.update_platform(_mut)
+    except Exception:
+        pass
 
 
 def _log_error(event: str, exc: BaseException | str | None = None, **context) -> None:
