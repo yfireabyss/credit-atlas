@@ -17,11 +17,11 @@
   "backend_py/app/data_paths.py": "f8923f37125879b8affee80bfb32ca2271e71c294fcc05e614cf4efc05f7bb5b",
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
-  "backend_py/app/gateway.py": "b3d2bb78ec71f88e93386f81118d8770d9ef2a7e01bbd77c953b013946ed3d0c",
+  "backend_py/app/gateway.py": "95363b882696c893b9d10ba67a7789dff4b762c7964ebb7e43ed16809e400d06",
   "backend_py/app/keepalive.py": "08cce504bda3e8480502662ec16385c6912aef3c0ef5ff3db9a22a79caa24ba1",
   "backend_py/app/local_gateway.py": "14acb45d252c7e27ae180bb5123a5662360b576643b3e8e8aab6404710b7e106",
   "backend_py/app/main.py": "7c2b35acc73aad2de23a0d40fa2e1acc22f50c8980f12bd636d14d30a2423a38",
-  "backend_py/app/model_catalog.py": "5900c73a638726c68f9828493465dcd3af7a247f98cb962c7deb74408cd13453",
+  "backend_py/app/model_catalog.py": "18660743fc55ffddfec36ba1d7fe4114cf84af1e95ae40c0e59d23dbf9125f27",
   "backend_py/app/model_sync.py": "b197e43472184ecd5cd7d1a6592ba95aa2b26b7335426c7352fa1b2d690b513e",
   "backend_py/app/platform_state.py": "da2b2f4c3166ae4b58582675c3605611991e083b0a43e0be9d249f3a7ad12245",
   "backend_py/app/plugin_admin.py": "4faf36488bdf8914610acf125e8dc3bd826c8b87ec7ec3a8f6b919537c1ed1d4",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T08:59:34Z",
+ "generatedAt": "2026-12-31T09:22:46Z",
  "version": "0.2.6"
 }

@@ -18,6 +18,42 @@ DEFAULT_INPUT_MODALITIES = ("text", "image")
 DEFAULT_OUTPUT_MODALITIES = ("text",)
 
 
+
+def _promo_active_binding(binding: dict, now_ms: int | None = None) -> bool:
+    """该绑定当前是否处于「限时免费」promo 生效期（discountMultiplier == 0 且时间在窗内）。"""
+    if not isinstance(binding, dict):
+        return False
+    now = int(now_ms if now_ms is not None else __import__("time").time() * 1000)
+    for pr in binding.get("promos") or []:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("discountMultiplier") != 0:
+            continue
+        sched = pr.get("schedule") if isinstance(pr.get("schedule"), dict) else {}
+        vf = sched.get("validFrom")
+        vu = sched.get("validUntil")
+        if isinstance(vf, (int, float)) and now < vf:
+            continue
+        if isinstance(vu, (int, float)) and now >= vu:
+            continue
+        return True
+    return False
+
+
+def is_limited_free(entry: dict, platform: str, now_ms: int | None = None) -> bool:
+    """模型在指定平台上是否为「限时免费」：binding.promos 里有生效中的 discountMultiplier==0。"""
+    b = (entry.get("bindings") or {}).get(platform) if isinstance(entry, dict) else None
+    return _promo_active_binding(b, now_ms)
+
+
+def free_limited_label(entry: dict) -> str:
+    """该条目是否有任一平台的限时免费 promo（用于展示层标注）。"""
+    for p, b in (entry.get("bindings") or {}).items() if isinstance(entry, dict) else []:
+        if _promo_active_binding(b):
+            return "限时免费"
+    return ""
+
+
 def _binding_modalities(b: dict) -> tuple[list[str], list[str]]:
     """绑定声明的输入 / 输出模态（未声明时走默认值）。"""
     inp = b.get("input")
@@ -113,9 +149,18 @@ def _reasoning_fields(entry: dict, platform: str | None = None) -> dict:
 
 def _model_item(entry: dict, platform: str, tag: str) -> dict:
     b = (entry.get("bindings") or {}).get(platform) or {}
-    item = {"id": f"{entry.get('id')}-{tag}", "object": "model", "created": 1700000000,
-            "owned_by": "Credit Atlas", "name": f"[{tag}] {entry.get('name') or entry.get('id')}",
-            "display_name": f"[{tag}] {entry.get('name') or entry.get('id')}", "base_name": entry.get("name") or entry.get("id"),
+    _limited_free = _promo_active_binding(b)
+    # 限时免费模型对外 id 追加 -free（避免与付费同名模型混淆）：{base}-{tag}[ -free]
+    _base_id = str(entry.get("id") or "")
+    _pub_id = f"{_base_id}-{tag}"
+    if _limited_free and not _pub_id.endswith("-free"):
+        _pub_id = f"{_pub_id}-free"
+    _name = entry.get("name") or entry.get("id")
+    if _limited_free and "免费" not in str(_name):
+        _name = f"{_name}（限时免费）"
+    item = {"id": _pub_id, "object": "model", "created": 1700000000,
+            "owned_by": "Credit Atlas", "name": f"[{tag}] {_name}",
+            "display_name": f"[{tag}] {_name}", "base_name": entry.get("name") or entry.get("id"),
             "platforms": [platform], "platform": platform, "available": True}
     if b.get("contextWindow"):
         item["context_length"] = int(b["contextWindow"])

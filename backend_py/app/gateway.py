@@ -1340,6 +1340,16 @@ def _load_catalog() -> dict:
             out[f"{bid}-{tag}"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid, "upstream": bup,
                                    "binding": b, "alias": True, "tag": tag,
                                    "rotation": e.get("rotation") if isinstance(e.get("rotation"), dict) else {}}
+            # 限时免费模型：对外 id 带 -free 后缀（与 _model_item 的公开 id 一致），可被请求直接解析
+            try:
+                from .model_catalog import _promo_active_binding
+                if _promo_active_binding(b):
+                    out[f"{bid}-{tag}-free"] = {"id": bid, "platform": p, "upstreamModel": b.get("modelId") or bid,
+                                                "upstream": bup, "binding": b, "alias": True, "tag": tag,
+                                                "limitedFree": True,
+                                                "rotation": e.get("rotation") if isinstance(e.get("rotation"), dict) else {}}
+            except Exception:
+                pass
     return out
 
 
