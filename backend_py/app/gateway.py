@@ -279,8 +279,7 @@ def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = N
                 # 把整个账号（其它模型/其它账号轮换）一起踢出可用列表。
                 kind = "rate_limit"
                 scope = "model"
-                recover_ms = _parse_reset_simple(msg) or (
-                    now_ms + int(settings.get("accountModelCooldownMs") or 1800000))
+                recover_ms = _free_quota_recover_ms(msg, now_ms)
             else:
                 scope = "account"
                 recover_ms = now_ms + int(settings.get("accountModelCooldownMs") or 1800000)
@@ -466,6 +465,18 @@ def _entry_is_free(entry: dict | None) -> bool:
         return float(b.get("creditMultiplier") or 0) == 0.0
     except Exception:
         return False
+
+
+FREE_QUOTA_COOLDOWN_MS = 24 * 3600 * 1000
+
+
+def _free_quota_recover_ms(msg: str, now_ms: int | None = None) -> int:
+    """免费模型额度耗尽后的恢复时间：优先用上游给的重置时间，否则按 24 小时免费窗口计。"""
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    until = _parse_reset_simple(msg)
+    if until and until > now:
+        return until
+    return now + FREE_QUOTA_COOLDOWN_MS
 
 
 def _reset_time_cst(msg: str) -> str:
@@ -954,7 +965,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     elif _upstream_gate_code(text) is None and not _is_endpoint_reject(text) and (
                             _is_rate_limit_body(text) or "429" in text or "频率" in text or "限流" in text):
                         try:
-                            _freeze_account_model(acc, model_id, "rate_limit", text, _parse_reset_simple(text))
+                            _until = (_free_quota_recover_ms(text) if _entry_is_free(entry)
+                                      else _parse_reset_simple(text))
+                            _freeze_account_model(acc, model_id, "rate_limit", text, _until)
                         except Exception:
                             pass
                     if _upstream_gate_code(text) is not None or _is_balance_error(text):
@@ -1128,7 +1141,9 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 gate_err = msg[:300]
             if not _is_endpoint_reject(msg) and ("429" in msg or _is_rate_limit_body(msg)):
                 try:
-                    _freeze_account_model(acc, model_id, "rate_limit", msg, _parse_reset_simple(msg))
+                    _until = (_free_quota_recover_ms(msg) if _entry_is_free(entry)
+                              else _parse_reset_simple(msg))
+                    _freeze_account_model(acc, model_id, "rate_limit", msg, _until)
                 except Exception:
                     pass
                 try:

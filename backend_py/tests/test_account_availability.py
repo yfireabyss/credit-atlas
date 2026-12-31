@@ -206,3 +206,24 @@ def test_public_error_free_model_balance_is_free_quota_exhausted():
     assert st == 429 and code == "free_quota_exhausted" and "余额不足" not in text
     st2, _, code2 = gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0.03}})
     assert st2 == 402 and code2 == "insufficient_balance"
+
+
+def test_free_model_quota_exhausted_freezes_24h():
+    """免费模型额度用尽：模型级冻结 24 小时（对齐免费窗口）。"""
+    now = int(time.time() * 1000)
+    msg = "WorkBuddy HTTP 429 · 额度已用尽，请购买加量包"
+    until = gateway._free_quota_recover_ms(msg, now)
+    assert until >= now + 23 * 3600 * 1000
+
+
+def test_free_model_freeze_does_not_touch_other_models():
+    """免费模型冻结只针对该账号该模型，同账号其它模型照常可用。"""
+    a = _acc()
+    aid = a["id"]
+    data = {"accountModelFreeze": {
+        f"{aid}\x00hy4.1-flash": {"accountId": aid, "platform": "workbuddy",
+                                 "modelKey": "hy4.1-flash", "reason": "rate_limit",
+                                 "frozenUntil": int(time.time() * 1000) + 3600000},
+    }}
+    assert gateway._model_frozen(data, a, "hy4.1-flash") is True
+    assert gateway._model_frozen(data, a, "deepseek-v4.1-flash") is False
