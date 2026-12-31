@@ -471,15 +471,13 @@ async def search_with_account(doc: dict, query: str, max_results: int = 10, agen
         return {"ok": False, "status": 400, "error": "搜索词 query 不能为空"}
     limit = max(1, min(int(max_results or 10), 20))
     base = search_base(doc)
-    headers = {"Content-Type": "application/json",
-               "Authorization": f"Bearer {(doc.get('auth') or {}).get('accessToken') or ''}",
-               "Accept": "text/event-stream" if agentic else "application/json"}
+    hdrs = headers.search_headers(doc, agentic)
     url = base + ("/agenttool/v1/agentic_search" if agentic else "/agenttool/v1/search")
     payload = {"query": q, "search_mode": 2, "stream": True, "biz_via": "public"} if agentic else {"query": q, "max_results": limit}
     timeout = httpx.Timeout(connect=20.0, read=180.0 if agentic else max(20.0, timeout_ms / 1000.0), write=20.0, pool=20.0)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+            resp = await client.post(url, headers=hdrs, json=payload)
             text = resp.text
     except Exception as exc:
         return {"ok": False, "status": 0, "error": f"连接搜索服务失败：{str(exc)[:160]}"}

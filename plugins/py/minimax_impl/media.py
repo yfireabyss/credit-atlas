@@ -58,6 +58,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 
 import httpx
+from . import identity
 
 from . import pool
 
@@ -80,8 +81,7 @@ def api_host(site: str = "cn") -> str:
 
 
 def _headers(token: str) -> dict:
-    return {"authorization": f"Bearer {token}", "accept": "application/json",
-            "content-type": "application/json"}
+    return identity.media_headers(token)
 
 
 def _err_text(data: Any) -> str:
@@ -628,7 +628,7 @@ async def file_content(token: str, file_id: str, site: str = "cn") -> tuple[int,
     try:
         async with httpx.AsyncClient(timeout=600.0) as client:
             resp = await client.get(f"{api_host(site)}/v1/files/retrieve_content",
-                                    headers={"authorization": f"Bearer {token}"},
+                                    headers=identity.media_headers(token),
                                     params={"file_id": fid})
         return resp.status_code, resp.content, resp.headers.get("content-type", "")
     except Exception as exc:
@@ -995,8 +995,8 @@ async def t2a_websocket(token: str, body: dict, site: str = "cn", timeout: float
     except Exception as exc:
         return {"ok": False, "error": f"当前环境缺少 websockets 库：{exc}"}
     try:
-        async with websockets.connect(_ws_url(site), additional_headers={
-                "Authorization": f"Bearer {token}"}, open_timeout=timeout,
+        async with websockets.connect(_ws_url(site), additional_headers=identity.websocket_headers(token),
+                open_timeout=timeout,
                 max_size=None) as ws:
             await ws.send(__import__("json").dumps(start_msg, ensure_ascii=False))
             first = __import__("json").loads(await ws.recv())
@@ -1053,8 +1053,8 @@ async def t2a_websocket_bidi(token: str, body: dict, site: str = "cn", timeout: 
     chunks: list[str] = []
     sentences: list[dict] = []
     try:
-        async with websockets.connect(url, additional_headers={
-                "Authorization": f"Bearer {token}"}, open_timeout=timeout,
+        async with websockets.connect(url, additional_headers=identity.websocket_headers(token),
+                open_timeout=timeout,
                 max_size=None) as ws:
             await ws.send(_json.dumps(start_msg, ensure_ascii=False))
             # 首条可能是 connected_success 或 task_started，都接受

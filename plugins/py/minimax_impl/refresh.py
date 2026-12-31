@@ -17,6 +17,7 @@ import time
 import httpx
 
 from . import pool
+from . import identity as _identity
 
 AUTH_HOST = "https://account.minimax.cn"
 
@@ -56,7 +57,8 @@ async def _locked_refresh_minimax(force: bool = False, ahead_ms: int | None = No
         }
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(f"{AUTH_HOST}/oauth2/token", data=form)
+                resp = await client.post(f"{AUTH_HOST}/oauth2/token", data=form,
+                                         headers=_identity.oauth_headers())
         except Exception as exc:
             results.append({"platform": "MiniMax", "account": label, "ok": False,
                             "error": f"续期请求失败：{str(exc)[:120]}"})

@@ -17,8 +17,11 @@
 from __future__ import annotations
 
 import httpx
+import urllib.parse
+from . import identity
 
-USERINFO_PATH = "/v1/api/user/info?device_platform=web&biz_id=3"
+_req = identity.profile_request("")
+USERINFO_PATH = _req["path"] + "?" + urllib.parse.urlencode(_req["params"])
 
 AGENT_HOST_CN = "https://agent.minimax.cn"
 AGENT_HOST_GLOBAL = "https://agent.minimax.io"
@@ -47,7 +50,7 @@ async def fetch_user_info(token: str, site: str = "cn") -> dict:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(
                 f"{agent_host(site)}{USERINFO_PATH}",
-                headers={"authorization": f"Bearer {token}", "accept": "application/json"},
+                headers=identity.profile_headers(token),
             )
     except Exception as exc:
         return {"ok": False, "phone": "", "name": "", "userId": "", "error": f"资料查询失败：{str(exc)[:120]}"}

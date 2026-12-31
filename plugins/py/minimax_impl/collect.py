@@ -32,6 +32,7 @@ from datetime import datetime, timezone, timedelta
 import httpx
 
 from . import pool
+from . import identity
 
 _DETAILS_PATH = "/minimax-cloud/api/v1/credit/details"
 _MEMBERSHIP_PATH = "/matrix/api/v1/commerce/get_membership_info"
@@ -62,7 +63,7 @@ async def _details(client: httpx.AsyncClient, token: str, host: str) -> dict:
     resp = await client.get(
         f"{host}{_DETAILS_PATH}",
         params={"page_number": 1, "page_size": 100},
-        headers={"authorization": f"Bearer {token}", "accept": "application/json"},
+        headers=identity.collect_headers(token),
     )
     resp.raise_for_status()
     return resp.json() if resp.content else {}
@@ -71,8 +72,7 @@ async def _details(client: httpx.AsyncClient, token: str, host: str) -> dict:
 async def _membership(client: httpx.AsyncClient, token: str, host: str) -> dict:
     resp = await client.post(
         f"{host}{_MEMBERSHIP_PATH}",
-        headers={"authorization": f"Bearer {token}", "accept": "application/json",
-                 "content-type": "application/json"},
+        headers=identity.collect_headers(token, content_type=True),
         content=b"{}",
     )
     resp.raise_for_status()
@@ -273,7 +273,7 @@ async def fetch_models() -> dict:
             try:
                 resp = await client.get(
                     f"{host}/mavis/api/v1/models",
-                    headers={"authorization": f"Bearer {token}", "accept": "application/json"})
+                    headers=identity.collect_headers(token))
                 if resp.status_code in (401, 403):
                     last_error = f"HTTP {resp.status_code}"
                     continue

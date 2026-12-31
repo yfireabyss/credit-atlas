@@ -230,23 +230,10 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
     return body
 
 
-def build_headers(credential: dict, device_id: str, machine_id: str, encrypted: dict) -> dict:
-    uid = str(credential.get("userId") or "")
-    req_id = str(uuid.uuid4())
-    trace = req_id.replace("-", "")[:32]
-    token = credential.get("accessToken")
-    return {
-        "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "stable_cn", "User-Agent": "TraeClient/TTNet",
-        "x-app-id": TRAE_APP_ID, "Package-Type": "stable_cn", "x-device-cpu": "Intel", "x-device-brand": "All%20Series",
-        "x-os-version": "Linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
-        "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE, "x-ide-version-type": "stable",
-        "App-Version": TRAE_VERSION, "X-User-Region": "CN", "X-Harness": "1", "X-Bridge-Transport": "aha", "X-Agent-Host-Type": "0",
-        "X-Lgw-Req-Sdk-Type": "3", "x-machine-id": machine_id, "x-device-id": device_id, "x-device-type": "linux",
-        "x-custom-trace-id": trace, "x-flow-traceparent": f"04-{trace}-{trace[:16]}-01", "Traceparent": f"00-{trace}-{trace[:16]}-01",
-        "request-traffic-type": "prod", "Content-Type": "application/json", "X-Cloudide-Token": token, "x-uid": uid,
-        "x-request-id": req_id, "x-trae-request-id": req_id, "Accept": "text/event-stream",
-        "X-Request-Pin": encrypted["pin"], "X-Requested-At": encrypted["requestedAt"], "X-Requested-At-Ms": str(int(time.time() * 1000)),
-    }
+def build_headers(credential: dict, encrypted: dict) -> dict:
+    """唯一出处是 trae_impl/identity.py::chat_headers。"""
+    from .identity import chat_headers
+    return chat_headers(credential, encrypted)
 
 
 def parse_sse_events(text: str) -> list[dict]:
@@ -321,17 +308,14 @@ def _text_of_event(d: dict) -> tuple[str, str]:
 
 
 async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: int = 180000) -> dict:
-    uid = str(credential.get("userId") or "")
     # 设备身份的唯一来源：trae_impl/identity.py（桌面 storage.json → CLI 身份），
-    # 与 DSH 原生 Trae 插件同一链路。不再从 uid 派生。
-    from .identity import resolve_trae_identity, device_id_of, machine_id_of
-    _ident = resolve_trae_identity(str(credential.get("edition") or "cn"))
-    device_id = device_id_of(_ident) or uid
-    machine_id = machine_id_of(_ident) or _hex_of(uid, 64)
+    # 与 DSH 原生 Trae 插件同一链路。不再有 uid/hash 等第二条派生路径。
+    from .identity import resolve_trae_identity, device_id_of
+    device_id = device_id_of(resolve_trae_identity(str(credential.get("edition") or "cn")))
     body_obj = build_body(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
-    headers = build_headers(credential, device_id, machine_id, encrypted)
+    headers = build_headers(credential, encrypted)
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(ORIGIN + CREATE_PATH, headers=headers, content=encrypted["body"].encode())
@@ -385,17 +369,12 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
       {"kind": "finish", "finish_reason": str}
     流内 error 事件当场 raise RuntimeError（引擎可在首个 chunk 前发现并轮换账号）。
     """
-    uid = str(credential.get("userId") or "")
-    # 设备身份的唯一来源：trae_impl/identity.py（桌面 storage.json → CLI 身份），
-    # 与 DSH 原生 Trae 插件同一链路。不再从 uid 派生。
-    from .identity import resolve_trae_identity, device_id_of, machine_id_of
-    _ident = resolve_trae_identity(str(credential.get("edition") or "cn"))
-    device_id = device_id_of(_ident) or uid
-    machine_id = machine_id_of(_ident) or _hex_of(uid, 64)
+    from .identity import resolve_trae_identity, device_id_of
+    device_id = device_id_of(resolve_trae_identity(str(credential.get("edition") or "cn")))
     body_obj = build_body(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
-    headers = build_headers(credential, device_id, machine_id, encrypted)
+    headers = build_headers(credential, encrypted)
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
     finish_reason = "stop"
     saw_any = False

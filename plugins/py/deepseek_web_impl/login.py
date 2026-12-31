@@ -220,8 +220,7 @@ async def _fetch_bytes(url: str) -> bytes:
         return b64.encode()
     import httpx
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=10.0)) as client:
-        r = await client.get(url, headers={"user-agent": dsw.HEADERS["user-agent"],
-                                          "referer": dsw.API + "/"})
+        r = await client.get(url, headers=dsw.anonymous_headers({"referer": dsw.API + "/"}))
         r.raise_for_status()
         return r.content
 

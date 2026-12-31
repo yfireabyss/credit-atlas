@@ -338,18 +338,9 @@ def _count_breakpoints(payload: dict) -> int:
 # 上游调用
 # ---------------------------------------------------------------------------
 def _headers(cfg: dict, token: str) -> dict:
-    headers = {"content-type": "application/json", "accept": "application/json"}
-    tok = str(token or "")
-    oauth = tok.startswith("mmoat_") or str(cfg.get("authMode") or "apikey").lower() == "oauth"
-    # MiniMax Code 推理端点只认 Authorization: Bearer；传统 API Key 端点才用 x-api-key。
-    if oauth:
-        headers["authorization"] = f"Bearer {tok}"
-    else:
-        headers["x-api-key"] = tok
-        headers["anthropic-version"] = ANTHROPIC_VERSION
-    if str(_site(cfg).get("id") or "") == "global":
-        headers["X-Forwarded-For"] = "8.8.8.8"
-    return headers
+    from minimax_impl.identity import relay_headers
+    return relay_headers(str(_site(cfg).get("id") or "") == "global",
+                         str(cfg.get("authMode") or "apikey"), str(token or ""), ANTHROPIC_VERSION)
 
 
 def _is_oauth_token(cfg: dict, token: str) -> bool:

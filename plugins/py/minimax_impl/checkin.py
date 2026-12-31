@@ -24,12 +24,15 @@ import time
 import httpx
 
 from . import pool
+from . import identity
 
 SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
 SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
 AGENT_HOST_CN = "https://agent.minimax.cn"
 AGENT_HOST_GLOBAL = "https://agent.minimax.io"
 TIMEZONE_ID = "Asia/Shanghai"
+
+_REAL_USER_ID_CACHE: dict[str, str] = {}
 
 
 def _agent_host(global_site: bool = False) -> str:
@@ -50,12 +53,30 @@ def _base_resp_error(data: dict) -> str:
     return f"{br.get('status_msg') or '业务错误'}（code={code}）"
 
 
+async def _real_user_id(client: httpx.AsyncClient, token: str) -> str:
+    """DSH 原生 fetchSigninRealUserId：签名请求 GET /v1/api/user/info 取 realUserID。"""
+    if token in _REAL_USER_ID_CACHE:
+        return _REAL_USER_ID_CACHE[token]
+    try:
+        req = identity.signin_signed_request("/v1/api/user/info", None, token, "")
+        resp = await client.get(req["url"], params=req["params"], headers=req["headers"])
+        data = resp.json()
+        payload = data.get("data") if isinstance(data, dict) else {}
+        info = (payload.get("userInfo") or payload.get("user_info")
+                or data.get("userInfo") or {}) if isinstance(data, dict) else {}
+        uid = ""
+        if isinstance(info, dict):
+            uid = str(info.get("realUserID") or info.get("real_user_id") or "")
+    except Exception:
+        uid = ""
+    _REAL_USER_ID_CACHE[token] = uid
+    return uid
+
+
 async def _fetch_status(client: httpx.AsyncClient, token: str, host: str) -> tuple[int, dict]:
-    resp = await client.get(
-        f"{host}{SIGNIN_STATUS}",
-        params={"timezone_id": TIMEZONE_ID},
-        headers={"authorization": f"Bearer {token}", "accept": "application/json"},
-    )
+    real_user_id = await _real_user_id(client, token)
+    req = identity.signin_signed_request(SIGNIN_STATUS, None, token, real_user_id)
+    resp = await client.get(req["url"], params=req["params"], headers=req["headers"])
     try:
         data = resp.json()
     except Exception:
@@ -64,13 +85,9 @@ async def _fetch_status(client: httpx.AsyncClient, token: str, host: str) -> tup
 
 
 async def _claim(client: httpx.AsyncClient, token: str, host: str) -> tuple[int, dict]:
-    resp = await client.post(
-        f"{host}{SIGNIN_CLAIM}",
-        params={"timezone_id": TIMEZONE_ID},
-        headers={"authorization": f"Bearer {token}", "accept": "application/json",
-                 "content-type": "application/json"},
-        content=b"{}",
-    )
+    real_user_id = await _real_user_id(client, token)
+    req = identity.signin_signed_request(SIGNIN_CLAIM, "{}", token, real_user_id)
+    resp = await client.post(req["url"], params=req["params"], headers=req["headers"], content=b"{}")
     try:
         data = resp.json()
     except Exception:

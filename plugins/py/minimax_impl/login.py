@@ -30,6 +30,7 @@ import time
 import httpx
 
 from . import pool
+from . import identity as _identity
 from ._core import core
 from .profile import display_name, fetch_user_info as fetch_profile
 
@@ -85,7 +86,8 @@ async def start_login(site: str = "cn") -> dict:
     }
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(f"{account_host(site)}/oauth2/device/code", data=form)
+            resp = await client.post(f"{account_host(site)}/oauth2/device/code", data=form,
+                                     headers=_identity.oauth_headers())
     except Exception as exc:
         return {"ok": False, "error": f"设备码申请失败：{str(exc)[:120]}"}
     if resp.status_code != 200:
@@ -169,7 +171,8 @@ async def poll_login(login_id, site: str = "cn") -> dict:
     }
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(f"{account_host(site)}/oauth2/token", data=form)
+            resp = await client.post(f"{account_host(site)}/oauth2/token", data=form,
+                                     headers=_identity.oauth_headers())
     except Exception as exc:
         return {"state": "pending", "pendingMessage": f"网络抖动，稍后重试：{str(exc)[:80]}"}
     try:
