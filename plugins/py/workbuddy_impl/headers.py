@@ -1,32 +1,37 @@
-"""WorkBuddy 出站请求头：与**官方 WorkBuddy 桌面客户端 5.11.6** 逐字段对齐。
+"""WorkBuddy 出站请求头：与**官方 WorkBuddy 桌面客户端 5.11.6 + CLI 2.176.0** 逐字段对齐。
 
 **唯一出处**。WB 插件的所有出口（chat / billing / catalog / busy / refresh）都必须从这里取头，
 任何模块不得就地拼头。
 
-对齐依据（逆向自 office 主机 /opt/apps/workbuddy/resources/app.asar）：
+对齐依据（逆向自 office 主机）：
 
-- `main/server.js` → `buildVlmGatewayHeaders()` + `applyGatewayHeaders()` + `applyTraceHeaders()`
-  —— 官方打 `copilot.tencent.com/v2/chat/completions` 的那一份，对话路径照它逐字段复刻。
-- `main/account.js` → `DesktopAccountRepo.getCheckinRequestHeaders()`
-  —— 官方签到只带 `X-Device-Token`（Turing 风控设备令牌），其余由通用 http 层给。
-- `renderer/assets/dist-*.js` → `HttpService`（axios 实例）与 `registerHttpInterceptor()`
-  —— 官方的账号/计费请求底座：Content-Type/Accept=application/json、Authorization、
-  `x-request-id`、`X-User-Id`/`X-Enterprise-Id`/`X-Tenant-Id`，UA 走 axios 默认。
+- `/opt/apps/workbuddy/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`
+  —— 桌面端真正发模型请求的是随附 CLI（日志 pid 实测 `Sending request … url=https://www.workbuddy.cn/v2/chat/completions`）。
+  头构造在 `axiosToFetchAdapter()`：
+    `Q[CONVERSATION_ID_HEADER]=Z.id`（会话 id，UUID v4 带连字符，整会话恒定）
+    `Q[CONVERSATION_REQUEST_ID_HEADER]=es`（`generateConversationRequestId()` = UUIDv7 去连字符，32 位小写 hex）
+    `Q[CONVERSATION_MESSAGE_ID_HEADER]=Z.messageId`、`Q[REQUEST_ID_HEADER]=Z.messageId`（**同一个值**，UUIDv7 去连字符）
+    `Q[AGENT_INTENT]=Z.meta["codebuddy.ai/mode"] ?? "craft"`
+    `Q[AGENT_RUNTIME]=resolveSessionAgentRuntime(Z)`（`local-agent`/`cloud-agent`/`agent-agent`/`other`，缺省 `other`）
+    `Q[AGENT_PURPOSE]=purpose`（主对话 `conversation`）
+    `Q[AGENT_TYPE_HEADER]=resolveModelCallAgentType(Z)`（主会话 `main`）
+    `X-Request-ID == X-Conversation-Message-ID`；`X-Conversation-Request-ID` 是另一个 UUIDv7 hex。
+  trace 头由 `injectOtelSpanHeaders` 注入：
+    `traceparent = 00-{traceId}-{spanId}-{01|00}`，`b3 = {traceId}-{spanId}-{1|0}[-{parentSpanId}]`，
+    `X-B3-ParentSpanId` **只在有 parentSpanId 时**才设。
+  官方 CLI 的模型请求**不设** `acp-connection-id`、`x-codebuddy-request`（它们只用于本地 ACP/代理通道）。
+  `X-Machine-ID`/`X-Session-ID` 只有常量定义，**没有任何写入点**。
+- `/opt/apps/workbuddy/resources/app.asar` 主进程 → `buildVlmGatewayHeaders()` + `applyGatewayHeaders()` + `applyTraceHeaders()`
+  —— 主进程 VLM 桥的口径（身份头、X-Product/X-IDE-*）；`main/account.js` → `getCheckinRequestHeaders()`（签到 X-Device-Token）。
+- 官方实测日志（`~/.workbuddy/logs/…/2026-12-31-13-59-14__*.log`）：
+  `user-agent: WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0`、`x-domain: www.workbuddy.cn`、`x-product: SaaS`。
 
-2026-12-30 掉号事故的直接原因就在这些差异里：我们的对话头发的是
-`CLI/2.63.2 CodeBuddy/2.63.2`（CLI 通道身份）、`X-Product: WorkBuddy`、带
-`X-Machine-ID`/`X-Session-ID`（官方客户端**从不**发这两个）、对话 id 用 32 位 hex uuidv7
-（官方是连字符 uuid v4）、缺 `acp-connection-id`/`X-Agent-Intent`/trace 家族；
-而探活/签到又发 `WorkBuddy/<ver>` —— 同一个 token 在两条路径上自称两个客户端。
-
-**判据只有一条：官方客户端发什么我们就发什么，官方不发的一律不发。** 不是「能跑通
-就行」——「形式上跑通」恰恰是这些不一致的温床。设备头就是典型：官方 bundle 里
-`X-Machine-ID`/`X-Session-ID` 出现 0 次，我们发了就是自造了一个官方从不声明的维度。
+**判据只有一条：官方客户端发什么我们就发什么，官方不发的一律不发。**
 
 模块间共享的两条纪律：
 
 1. 一个出口只对应一种身份形状（chat 与 billing 不再互相矛盾）。
-2. 官方没有的头，我们也不加（尤其 `X-Machine-ID` / `X-Session-ID` / `X-Root-Request-ID`）。
+2. 官方没有的头，我们也不加（尤其 `X-Machine-ID` / `X-Session-ID`）。
 """
 from __future__ import annotations
 
@@ -34,15 +39,48 @@ import hashlib
 import json
 import os
 import secrets
+import time
 import uuid
+
+# ── UUID 工具（官方算法）────────────────────────────────────────────────────────
+#: 官方 `uuidv7()` = uuid v7：48 位毫秒时间戳 + 版本位 0111 + 变体位 10 + 其余随机；
+#: 拼头时 `.replace(/-/g,"")` → 32 位小写 hex。
+#: `conversationRequestId` 另有断言：`must be a lowercase UUIDv7 encoded as 32 hexadecimal characters`。
+
+
+def uuid7_hex(now_ms: int | None = None) -> str:
+    """生成官方同形态的 UUIDv7（32 位小写 hex，无连字符）。"""
+    ms = int(now_ms if now_ms is not None else time.time() * 1000) & 0xFFFFFFFFFFFF
+    b = bytearray(os.urandom(16))
+    b[0] = (ms >> 40) & 0xFF
+    b[1] = (ms >> 32) & 0xFF
+    b[2] = (ms >> 24) & 0xFF
+    b[3] = (ms >> 16) & 0xFF
+    b[4] = (ms >> 8) & 0xFF
+    b[5] = ms & 0xFF
+    b[6] = (b[6] & 0x0F) | 0x70
+    b[8] = (b[8] & 0x3F) | 0x80
+    return b.hex()
+
+
+def uuid4_dash() -> str:
+    """生成官方会话 id 同形态的 UUID v4（带连字符 36 字符，小写）。"""
+    return str(uuid.uuid4())
+
+
+#: 官方 model request 的 agent 头默认值（主会话）
+AGENT_INTENT_DEFAULT = "craft"
+AGENT_RUNTIME_DEFAULT = "other"
+AGENT_TYPE_DEFAULT = "main"
+AGENT_PURPOSE_DEFAULT = "conversation"
 
 # ── 版本（取自 office 上安装的官方桌面客户端 package.json：@genie/workbuddy-desktop 5.11.6）──
 APP_VERSION = "5.11.6"
 #: 官方桌面客户端的 UA 形态是 `WorkBuddy/<app> WorkBuddy/<app> CLI/<cli>`；
 #: cli 段在官方代码里是可选的（`platformVersion` 缺失时整段省略）。
-CLI_VERSION = "2.63.2"
+CLI_VERSION = "2.176.0"
 
-CN_CHAT_BASE = "https://copilot.tencent.com"
+CN_CHAT_BASE = "https://www.workbuddy.cn"
 CN_BILLING_BASE = "https://www.codebuddy.cn"
 
 DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
@@ -148,12 +186,13 @@ def derive_device_id(uid: str, purpose: str, salt: str) -> str:
 
 
 #: 官方客户端**从不发送**的设备类请求头。任何出站路径都不得再注入它们。
-#: 依据：office 主机 `/opt/apps/workbuddy/resources/app.asar` 全文计数 ——
-#: `X-Machine-ID` 0 次、`X-Session-ID` 0 次、`X-Root-Request-ID` 0 次；
-#: 官方 `buildVlmGatewayHeaders()` + `applyGatewayHeaders()` 的字段清单里也没有。
+#: 依据：office 主机官方 CLI 源码 —— `X-Machine-ID`/`X-Session-ID` 只有常量定义、无写入点；
+#: 主进程 `buildVlmGatewayHeaders()` 字段清单里也没有。
 #: 我方曾按账号 uid 哈希造出一对同形 36 位 hex 塞进对话/计费头，等于在「自称官方桌面端」
-#: 的同时附带一个官方从不声明的维度 —— 2026-12-31 两个重授权账号秒回 `code=11140` 的直接嫌疑。
-FORBIDDEN_DEVICE_HEADERS = ("X-Machine-ID", "X-Session-ID", "X-Root-Request-ID")
+#: 的同时附带一个官方从不声明的维度。
+#: 注：官方 CLI **有** `X-Root-Request-ID`（`meta.rootRequestId` 存在时才发，主会话一般没有），
+#: 因此它不在禁头列表里，改为 chat_headers 的可选参数。
+FORBIDDEN_DEVICE_HEADERS = ("X-Machine-ID", "X-Session-ID")
 
 
 def device_identity_pair(uid: str, salt: str) -> dict:
@@ -194,35 +233,52 @@ def identity_headers(doc: dict) -> dict:
     return headers
 
 
-# ── 追踪头（官方 applyTraceHeaders）──────────────────────────────────────────
-def trace_headers() -> dict:
-    """官方 applyTraceHeaders：traceparent / b3 / X-B3-* / X-Trace-ID。"""
+# ── 追踪头（官方 injectOtelSpanHeaders）──────────────────────────────────────
+def trace_headers(parent_span_id: str | None = None, sampled: bool = True) -> dict:
+    """官方 injectOtelSpanHeaders：traceparent / b3 / X-B3-* / X-Trace-ID。
+
+    - `traceparent = 00-{traceId}-{spanId}-{01|00}`（traceId 32 位 hex，spanId 16 位 hex）
+    - `b3 = {traceId}-{spanId}-{1|0}`，有 parentSpanId 时再拼 `-{parentSpanId}`
+    - `X-B3-ParentSpanId` **只在有 parentSpanId 时**才设
+    """
     trace_id = secrets.token_hex(16)
     span_id = secrets.token_hex(8)
-    parent_id = secrets.token_hex(8)
-    return {
-        "traceparent": f"00-{trace_id}-{span_id}-01",
-        "b3": f"{trace_id}-{span_id}-1-{parent_id}",
+    flag = "01" if sampled else "00"
+    b3 = f"{trace_id}-{span_id}-{'1' if sampled else '0'}"
+    if parent_span_id:
+        b3 = f"{b3}-{parent_span_id}"
+    out = {
+        "traceparent": f"00-{trace_id}-{span_id}-{flag}",
+        "b3": b3,
         "X-B3-TraceId": trace_id,
-        "X-B3-ParentSpanId": parent_id,
         "X-B3-SpanId": span_id,
-        "X-B3-Sampled": "1",
+        "X-B3-Sampled": "1" if sampled else "0",
         "X-Trace-ID": trace_id,
     }
+    if parent_span_id:
+        out["X-B3-ParentSpanId"] = parent_span_id
+    return out
 
 
-# ── 对话头（官方 applyGatewayHeaders）────────────────────────────────────────
-def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None = None) -> dict:
-    """官方打 /v2/chat/completions 的那一份，逐字段复刻。
+# ── 对话头（官方 CLI axiosToFetchAdapter 那一份）───────────────────────────────
+def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None = None,
+                 *, conversation_id: str | None = None, message_id: str | None = None,
+                 request_id: str | None = None,
+                 agent_intent: str | None = None, agent_runtime: str | None = None,
+                 agent_type: str | None = None, agent_purpose: str | None = None,
+                 root_request_id: str | None = None,
+                 parent_conversation_id: str | None = None,
+                 compaction: str | None = None, context_compacted: str | None = None) -> dict:
+    """官方打 `https://www.workbuddy.cn/v2/chat/completions` 的那一份，逐字段复刻。
 
-    与我们此前那份的关键差异（都在这里改掉了）：
-    - UA 从 `CLI/2.63.2 CodeBuddy/2.63.2` 改成官方的 `WorkBuddy/<v> WorkBuddy/<v> CLI/<cli>`。
-    - `X-Product` 从 `WorkBuddy` 改成官方默认的 `SaaS`。
-    - **硬剔除** `X-Machine-ID` / `X-Session-ID` / `X-Root-Request-ID`（见 FORBIDDEN_DEVICE_HEADERS，
-      官方 asar 全文计数各 0 次）。不是「不主动加」，而是出口统一过滤，防止任何路径再注入。
-    - **去掉** `Origin` / `Referer`（官方这条路径不发）。
-    - 对话 id 从 32 位 hex uuidv7 改成官方的**连字符 uuid v4**（randomUUID）。
-    - 补上 `acp-connection-id`、`X-Agent-Intent: craft` 与 trace 家族。
+    本地生成字段（算法与官方一致，见模块头注释）：
+    - `X-Conversation-ID` = 会话 id（UUID v4，带连字符），整会话恒定；
+    - `X-Conversation-Request-ID` = UUIDv7 去连字符（32 位小写 hex），每轮换；
+    - `X-Conversation-Message-ID` = UUIDv7 去连字符，每请求换；
+    - `X-Request-ID` = **与 `X-Conversation-Message-ID` 同一个值**（官方 `Z.messageId`）。
+
+    头集合：官方 CLI 模型请求**不设** `acp-connection-id` / `x-codebuddy-request`，所以这里也不设。
+    `X-Root-Request-ID` / `X-Parent-Conversation-ID` / `X-Compaction` / `X-Context-Compacted` 只在传值时发。
     """
     auth = doc.get("auth") or {}
     headers = dict(identity_headers(doc))
@@ -230,14 +286,25 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
     headers["Accept"] = "application/json"
     headers["Content-Type"] = "application/json"
     headers["x-requested-with"] = "XMLHttpRequest"
-    headers["X-Conversation-ID"] = stable_conversation_id or str(uuid.uuid4())
-    headers["X-Conversation-Request-ID"] = str(uuid.uuid4())
-    headers["acp-connection-id"] = str(uuid.uuid4())
-    headers["X-Conversation-Message-ID"] = str(uuid.uuid4())
-    headers["X-Request-ID"] = str(uuid.uuid4())
-    headers["X-Agent-Intent"] = "craft"
-    headers["X-Agent-Purpose"] = "conversation"
-    headers["x-codebuddy-request"] = "1"
+    conv_id = conversation_id or stable_conversation_id or uuid4_dash()
+    msg_id = message_id or uuid7_hex()
+    req_id = request_id or uuid7_hex()
+    headers["X-Conversation-ID"] = conv_id
+    headers["X-Conversation-Request-ID"] = req_id
+    headers["X-Conversation-Message-ID"] = msg_id
+    headers["X-Request-ID"] = msg_id
+    headers["X-Agent-Intent"] = agent_intent or AGENT_INTENT_DEFAULT
+    headers["X-Agent-Runtime"] = agent_runtime or AGENT_RUNTIME_DEFAULT
+    headers["X-Agent-Type"] = agent_type or AGENT_TYPE_DEFAULT
+    headers["X-Agent-Purpose"] = agent_purpose or AGENT_PURPOSE_DEFAULT
+    if root_request_id:
+        headers["X-Root-Request-ID"] = root_request_id
+    if parent_conversation_id:
+        headers["X-Parent-Conversation-ID"] = parent_conversation_id
+    if compaction:
+        headers["X-Compaction"] = compaction
+    if context_compacted:
+        headers["X-Context-Compacted"] = context_compacted
     headers.update(trace_headers())
     return {k: v for k, v in headers.items()
             if v not in ("", None) and k not in FORBIDDEN_DEVICE_HEADERS}
@@ -345,7 +412,7 @@ def refresh_headers(doc: dict, refresh_token: str) -> dict:
 
 
 #: refresh 用的 CLI 通道 UA（官方 CLI 客户端自身形态）。
-CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+CLIENT_UA = f"CLI/{CLI_VERSION} CodeBuddy/{CLI_VERSION}"
 
 
 # ── 模型目录头（官方 /v3/config 走同一个 axios 层）──────────────────────────

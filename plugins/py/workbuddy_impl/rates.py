@@ -6,7 +6,7 @@ import httpx
 from ._core import core
 from . import headers as _headers
 
-PRODUCT_UA = "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0"
+PRODUCT_UA = f"WorkBuddy/{_headers.APP_VERSION} WorkBuddy/{_headers.APP_VERSION} CLI/{_headers.CLI_VERSION}"
 EFFORT_LADDER = ["low", "medium", "high", "xhigh", "max"]
 
 

@@ -6,10 +6,10 @@ import httpx
 
 from . import headers
 
-CN_CHAT_BASE = "https://copilot.tencent.com"
-CN_BILLING_BASE = "https://www.codebuddy.cn"
-CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
-APP_VERSION = "5.8.3"
+CN_CHAT_BASE = headers.CN_CHAT_BASE
+CN_BILLING_BASE = headers.CN_BILLING_BASE
+CLIENT_UA = headers.CLIENT_UA
+APP_VERSION = headers.APP_VERSION
 DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
 FALLBACK_SYSTEM_PROMPT = "You are a helpful assistant."
 
@@ -75,7 +75,47 @@ def _neutralize(text: str) -> str:
     return out
 
 
-def prepare_body(parsed_body: dict) -> dict:
+def _model_default_effort(model_id: str) -> str | None:
+    """取该模型在平台模型目录里的 reasoning 默认档（官方 `defaultEffort`）。
+
+    官方 CLI 的 `reasoning_effort` 来自产品配置里该模型的 `reasoning.defaultEffort`
+    （hy4.1-flash → `high`）。取不到返回 None（不补字段，避免猜测）。
+    """
+    if not model_id:
+        return None
+    try:
+        from ._core import core
+        ps = core("platform_state")
+        data = ps.get_platform() or {}
+        entries = (data.get("models") or {}).get("entries") or []
+        for it in entries:
+            if not isinstance(it, dict):
+                continue
+            wb = (it.get("bindings") or {}).get("workbuddy")
+            if not isinstance(wb, dict):
+                continue
+            mid = str(wb.get("modelId") or it.get("id") or "")
+            if str(model_id) not in (mid, str(it.get("id") or "")):
+                continue
+            rs = wb.get("reasoning") if isinstance(wb.get("reasoning"), dict) else {}
+            eff = str(rs.get("defaultEffort") or "").strip()
+            if eff:
+                return eff
+    except Exception as exc:
+        _log_error("workbuddy_default_effort_lookup_failed", exc, modelId=model_id)
+    return None
+
+
+def prepare_body(parsed_body: dict, model_id: str | None = None) -> dict:
+    """构造上游 body：对齐官方 CLI 的 `prepareChatCompletionsBody` 口径。
+
+    - `stream=True`（官方模型请求固定流式）；
+    - `reasoning_effort` 缺省时按模型 `defaultEffort` 补（官方 hy4.1-flash = high）；
+    - `cache_retention` 缺省时补 `long`（官方 `resolveCacheRetention` 默认，`CODEBUDDY_DISABLE_PROMPT_CACHING_1H` 未设时）；
+    - `developer` role 改写为 `system`（上游网关不接受 developer）；
+    - **默认不改写 system/assistant 文本**（官方原样发送）；`_neutralize` 仅在收到 channel gate 400 时回退使用；
+    - 缺失 system 时**不再自动补**（官方不补）。
+    """
     obj = copy.deepcopy(parsed_body or {})
     obj["stream"] = True
     msgs = obj.get("messages")
@@ -83,32 +123,130 @@ def prepare_body(parsed_body: dict) -> dict:
         for m in msgs:
             if isinstance(m, dict) and m.get("role") == "developer":
                 m["role"] = "system"
-        if not msgs or str((msgs[0] or {}).get("role") or "").lower() != "system":
-            msgs.insert(0, {"role": "system", "content": FALLBACK_SYSTEM_PROMPT})
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue
-            if str(m.get("role") or "").lower() in ("system", "assistant"):
-                if isinstance(m.get("content"), str):
-                    m["content"] = _neutralize(m["content"])
-                elif isinstance(m.get("content"), list):
-                    for part in m["content"]:
-                        if isinstance(part, dict) and isinstance(part.get("text"), str):
-                            part["text"] = _neutralize(part["text"])
+    if "reasoning_effort" not in obj:
+        eff = _model_default_effort(str(model_id or ""))
+        if eff:
+            obj["reasoning_effort"] = eff
+    if "cache_retention" not in obj:
+        obj["cache_retention"] = "long"
     obj.pop("model", None)
     return obj
 
 
-def _stable_conversation_id(body_json: str) -> str | None:
+def _neutralize_body(obj: dict) -> dict:
+    """回退路径：仅在渠道网关 400 时把 system/assistant 文本改写为中性文本。"""
+    out = copy.deepcopy(obj)
+    msgs = out.get("messages")
+    if not isinstance(msgs, list):
+        return out
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        if str(m.get("role") or "").lower() in ("system", "assistant"):
+            if isinstance(m.get("content"), str):
+                m["content"] = _neutralize(m["content"])
+            elif isinstance(m.get("content"), list):
+                for part in m["content"]:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        part["text"] = _neutralize(part["text"])
+    return out
+
+
+def _conversation_fingerprint(doc: dict, model_id: str, body: dict) -> str | None:
+    """会话指纹：uid + model + system + 首条 user。**仅作本地映射键，绝不发往上游**。"""
     try:
-        parsed = json.loads(body_json)
+        uid = str((doc.get("account") or {}).get("uid") or "")
+        msgs = body.get("messages") if isinstance(body, dict) else None
+        if not uid or not isinstance(msgs, list):
+            return None
+        system_key = None
+        first_user = None
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            if m.get("role") == "system" and system_key is None:
+                system_key = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
+            if m.get("role") == "user" and first_user is None:
+                text = m.get("content") if isinstance(m.get("content"), str) else str(m.get("content") or "")
+                if text.lstrip().startswith(("Time sampled while preparing turn", "Current runtime context.", "<system-reminder>")):
+                    continue
+                first_user = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
+        if not first_user:
+            return None
+        raw = f"{uid}\0{model_id}\0{system_key or ''}\0{first_user}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
     except Exception as exc:
-        _log_error("workbuddy_stable_conversation_id_failed", exc)
+        _log_error("workbuddy_conversation_fingerprint_failed", exc)
         return None
-    model = parsed.get("model") if isinstance(parsed, dict) else ""
-    msgs = parsed.get("messages") if isinstance(parsed, dict) else None
-    if not model or not isinstance(msgs, list):
+
+
+_CONV_ID_TTL_MS = 12 * 3600 * 1000
+_CONV_ID_MAX = 5000
+
+
+def _conv_id_path() -> str | None:
+    try:
+        env_d = os.environ.get("DATA_DIR") or ""
+        if env_d:
+            return os.path.join(env_d, "wb-conv-id.json")
+        from ._core import core
+        st = core("config").settings
+        d = getattr(st, "data_dir", "") or ""
+        return os.path.join(d, "wb-conv-id.json") if d else None
+    except Exception:
         return None
+
+
+def _conversation_id(doc: dict, model_id: str, body: dict) -> str:
+    """会话级 `X-Conversation-ID`：随机 UUID v4，按本地映射表整会话恒定。
+
+    官方是客户端会话 id（UUID v4，整会话恒定）。我方无状态，故用本地映射表把
+    「账号+模型+system+首条user」映射到一个随机生成的 UUID v4（**不发指纹、不发哈希**）。
+    映射表 `DATA_DIR/wb-conv-id.json`，TTL 12h 上限 5000。
+    """
+    fp = _conversation_fingerprint(doc, model_id, body)
+    if not fp:
+        return headers.uuid4_dash()
+    path = _conv_id_path()
+    if not path:
+        return headers.uuid4_dash()
+    now = int(time.time() * 1000)
+    try:
+        box: dict = {}
+        if os.path.isfile(path):
+            try:
+                box = json.load(open(path, encoding="utf-8")) or {}
+            except Exception:
+                box = {}
+        if not isinstance(box, dict):
+            box = {}
+        items = box.get("items") if isinstance(box.get("items"), dict) else {}
+        rec = items.get(fp)
+        if isinstance(rec, dict) and int(rec.get("exp") or 0) > now:
+            cid = str(rec.get("id") or "")
+            if cid and len(cid) == 36:
+                return cid
+        # 生成新值
+        cid = headers.uuid4_dash()
+        items[fp] = {"id": cid, "exp": now + _CONV_ID_TTL_MS}
+        # 清理过期 + 超上限按 exp 淘汰最旧
+        items = {k: v for k, v in items.items() if isinstance(v, dict) and int(v.get("exp") or 0) > now}
+        if len(items) > _CONV_ID_MAX:
+            ordered = sorted(items.items(), key=lambda kv: int((kv[1] or {}).get("exp") or 0))
+            items = dict(ordered[-_CONV_ID_MAX:])
+        box = {"version": 1, "items": items}
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + f".tmp-{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(box, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as exc:
+            _log_error("workbuddy_conv_id_write_failed", exc)
+        return cid
+    except Exception as exc:
+        _log_error("workbuddy_conv_id_failed", exc)
+        return headers.uuid4_dash()
     system_key = None
     first_user = None
     for m in msgs:
@@ -129,9 +267,10 @@ def _stable_conversation_id(body_json: str) -> str | None:
     return f"{''.join(chars[:8])}-{''.join(chars[8:12])}-{''.join(chars[12:16])}-{''.join(chars[16:20])}-{''.join(chars[20:32])}"
 
 
-def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = None) -> dict:
-    """对话请求头：唯一出处是 headers.chat_headers（与 dsh-connect-workbuddy chatHeaders 同形状）。"""
-    return headers.chat_headers(doc, salt, stable_conversation_id)
+def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = None,
+                  **kwargs) -> dict:
+    """对话请求头：唯一出处是 headers.chat_headers（与官方 CLI 同形状）。"""
+    return headers.chat_headers(doc, salt, stable_conversation_id, **kwargs)
 
 
 def parse_error(text: str) -> dict:
@@ -184,43 +323,64 @@ def _shared_client() -> httpx.AsyncClient:
 
 async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, timeout_ms: int = 120000) -> AsyncIterator[dict]:
     """逐条产出 OpenAI 形态 chunk（含 usage / finish_reason / tool_calls），失败抛出 RuntimeError。"""
-    body_json = json.dumps({**prepare_body(parsed_body), "model": model_id}, ensure_ascii=False)
-    stable_id = _stable_conversation_id(body_json)
-    headers = build_headers(doc, salt, stable_id)
-    url = chat_base(doc) + "/v2/chat/completions"
+    prepared = prepare_body(parsed_body, model_id)
+    body_json = json.dumps({**prepared, "model": model_id}, ensure_ascii=False)
+    conv_id = _conversation_id(doc, model_id, prepared)
+    msg_id = headers.uuid7_hex()
+    req_id = headers.uuid7_hex()
+    hdrs = build_headers(doc, salt, conversation_id=conv_id, message_id=msg_id, request_id=req_id)
+    url = headers.chat_base(doc) + "/v2/chat/completions"
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
     client = _shared_client()
-    async with client.stream("POST", url, headers=headers, content=body_json.encode("utf-8"), timeout=timeout) as resp:
-        if resp.status_code >= 400:
-            text = (await resp.aread()).decode("utf-8", "replace")
-            raise RuntimeError(f"WorkBuddy HTTP {resp.status_code} · {parse_error(text).get('message')}")
-        buffer = ""
-        async for raw in resp.aiter_bytes():
-            buffer += raw.decode("utf-8", "replace")
-            lines = buffer.split("\n")
-            buffer = lines.pop() or ""
-            for line in lines:
-                line = line.strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    chunk = json.loads(payload)
-                except Exception as exc:
-                    _log_error("workbuddy_stream_chunk_parse_failed", exc, modelId=model_id)
-                    continue
-                yield _openai_chunk(chunk, model_id)
-        for line in buffer.split("\n"):
-            line = line.strip()
-            if line.startswith("data:"):
-                payload = line[5:].strip()
-                if payload and payload != "[DONE]":
+
+    async def _stream_once(body_bytes: bytes, allow_channel_retry: bool):
+        async with client.stream("POST", url, headers=hdrs, content=body_bytes, timeout=timeout) as resp:
+            if resp.status_code >= 400:
+                text = (await resp.aread()).decode("utf-8", "replace")
+                if (resp.status_code == 400 and allow_channel_retry
+                        and ("unapproved channel" in text or "Illegal API invocation" in text)):
+                    yield {"retry": True, "text": text}
+                    return
+                raise RuntimeError(f"WorkBuddy HTTP {resp.status_code} · {parse_error(text).get('message')}")
+            buffer = ""
+            async for raw in resp.aiter_bytes():
+                buffer += raw.decode("utf-8", "replace")
+                lines = buffer.split("\n")
+                buffer = lines.pop() or ""
+                for line in lines:
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
                     try:
-                        yield _openai_chunk(json.loads(payload), model_id)
+                        chunk = json.loads(payload)
                     except Exception as exc:
-                        _log_error("workbuddy_tail_chunk_parse_failed", exc, modelId=model_id)
+                        _log_error("workbuddy_stream_chunk_parse_failed", exc, modelId=model_id)
+                        continue
+                    yield _openai_chunk(chunk, model_id)
+            for line in buffer.split("\n"):
+                line = line.strip()
+                if line.startswith("data:"):
+                    payload = line[5:].strip()
+                    if payload and payload != "[DONE]":
+                        try:
+                            yield _openai_chunk(json.loads(payload), model_id)
+                        except Exception as exc:
+                            _log_error("workbuddy_tail_chunk_parse_failed", exc, modelId=model_id)
+
+    first = True
+    async for chunk in _stream_once(body_json.encode("utf-8"), True):
+        if isinstance(chunk, dict) and chunk.get("retry"):
+            # 回退：渠道网关按 system 文本拒绝时才做一次中性化重试
+            retry_prepared = _neutralize_body(prepared)
+            retry_json = json.dumps({**retry_prepared, "model": model_id}, ensure_ascii=False)
+            async for chunk2 in _stream_once(retry_json.encode("utf-8"), False):
+                yield chunk2
+            return
+        first = False
+        yield chunk
 
 
 def _normalize_usage(raw: dict) -> dict:

@@ -25,7 +25,7 @@ CHAT_BASE_CN = "https://copilot.tencent.com"
 WEB_BASE_CN = "https://www.workbuddy.cn"
 CHAT_BASE_INTL = "https://www.workbuddy.ai"
 WEB_BASE_INTL = "https://www.workbuddy.ai"
-UA_DESKTOP = "WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1"
+UA_DESKTOP = f"WorkBuddy/{headers.APP_VERSION} WorkBuddy/{headers.APP_VERSION} CLI/{headers.CLI_VERSION}"
 UA_WEB = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 

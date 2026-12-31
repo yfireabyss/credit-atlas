@@ -116,15 +116,15 @@
   "plugins/py/workbuddy_impl/checkin.py": "5a11db8b6373c54314da0af3280e5252736aefd367edba35559754713999060f",
   "plugins/py/workbuddy_impl/collect.py": "2e9010d0de26d3d9f67b957dfdab00c40ec9c483fcea826fbe4e6a56337d61b9",
   "plugins/py/workbuddy_impl/credential.py": "7a4667c8b2db4281e6985a4eb9b71d1183d774986e8841565944e37f1654c861",
-  "plugins/py/workbuddy_impl/direct.py": "9cd6c54cf6170f6f9589ea591e188024954f7fdecf1fd5e54f62afc697aed8d0",
+  "plugins/py/workbuddy_impl/direct.py": "10331f7ee3ea6d6e5b924824fac88655d82af9f01f6dbc886814528ed36e6966",
   "plugins/py/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/py/workbuddy_impl/free_quota.py": "1cfa812b0058170aa0092feddcde90f2de947b16e83a70a91f06b729c2117abd",
-  "plugins/py/workbuddy_impl/growth.py": "11fe2323c2ccae849e6910da12fa8989a2b14d2410f1a22234222f39361b797e",
-  "plugins/py/workbuddy_impl/headers.py": "8612e1bf663d5a021fca508560e8a57d982fe4de9ac87f14b53e73bf0597fc7e",
+  "plugins/py/workbuddy_impl/growth.py": "f371f17cd7912521444c32b3b2562ee9a7be9d5ee140aacc5eaddbbc028892ce",
+  "plugins/py/workbuddy_impl/headers.py": "0e88e7d05bcc8cd881bb3ac73a22d7b13b8a75b67933cf6df4b80d378dd74d2e",
   "plugins/py/workbuddy_impl/login.py": "3f3b37e9685920362df78340ee8184826b1c741e4c0c99b3fd3f4e0b15ecd2bf",
   "plugins/py/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
   "plugins/py/workbuddy_impl/probe.py": "b848623fbaa18d09acab68b9618d588f6ea25832e320cc59e31d06ab5b4296a7",
-  "plugins/py/workbuddy_impl/rates.py": "a6dd22fc3daecc00729689c9e5c2f5fba9f84b820b90502d080653417b0251be",
+  "plugins/py/workbuddy_impl/rates.py": "5bbed40fe4a9cd049e62aedb4d5299e5e0c296bb6ceee5521ae99e00e9cf694a",
   "plugins/py/workbuddy_impl/refresh.py": "053733d0ca9e009f185f1f94730c8b493ba9261f2bae3cc330c2ff5f47e4d957",
   "plugins/py/workbuddy_impl/relay.py": "01dc99fa163379e06f7a290d40b1c38720ed8324d96f2300858a0dd3c3bb6858",
   "plugins/py/workbuddy_impl/search.py": "b71901491e7aeffe277370fb2fddb42fb244f1f10075c62a415a075cf6596f8a",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T06:12:59Z",
+ "generatedAt": "2026-12-31T06:59:45Z",
  "version": "0.2.6"
 }
