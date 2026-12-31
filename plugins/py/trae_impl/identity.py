@@ -131,6 +131,57 @@ def _username() -> str:
     return "unknown-user"
 
 
+def _cli_state_path() -> str:
+    """Trae CLI 身份持久文件（DATA_DIR/.trae-cli-identity.json）。
+
+    容器里没有桌面客户端，也没有 ~/.trae-cn/argv.json；HOSTNAME 每次容器重建都会变，
+    直接拿运行环境 host/user 当 fallback 会让 deviceId/machineId 每次重建都换一台设备。
+    与官方 CLI 的 argv.json 一样，crash-reporter-id 首次生成后一辈子不变；
+    host/user 也一并冻结在文件里（离线容器里唯一的稳定宿主标识）。
+    """
+    data_dir = ""
+    try:
+        if core is not None:
+            data_dir = str(getattr(core("config").settings, "data_dir", "") or "")
+    except Exception:
+        data_dir = ""
+    if not data_dir:
+        data_dir = os.environ.get("DATA_DIR") or "/app/data"
+    return os.path.join(data_dir, ".trae-cli-identity.json")
+
+
+def _load_or_create_cli_state(host: str, user: str) -> dict:
+    path = _cli_state_path()
+    doc = _read_json(path)
+    if isinstance(doc, dict) and _nonempty(doc.get("crash-reporter-id")):
+        return doc
+    if os.path.exists(path):
+        # 存在但不可解析：绝不静默换设备，退回仅当前进程可用的 fallback。
+        return {}
+    import secrets
+    import time
+    state = {"version": 1, "crash-reporter-id": secrets.token_hex(16),
+             "host": host, "user": user,
+             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + f".tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, path)
+        return state
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        return {}
+
+
 def read_trae_cli_identity(edition: str = "cn") -> dict:
     """CLI 身份（没有桌面 storage 时的兜底，DSH 原生 readTraeCliIdentity 同式）。
 
@@ -146,7 +197,12 @@ def read_trae_cli_identity(edition: str = "cn") -> dict:
     if crash:
         device_id = crash
     else:
-        device_id = hashlib.sha256(f"trae-cli\0{host}\0{user}".encode("utf-8")).hexdigest()[:32]
+        state = _load_or_create_cli_state(host, user)
+        if _nonempty(state.get("crash-reporter-id")):
+            device_id = _nonempty(state.get("crash-reporter-id"))
+            host = _nonempty(state.get("host")) or host
+        else:
+            device_id = hashlib.sha256(f"trae-cli\0{host}\0{user}".encode("utf-8")).hexdigest()[:32]
     machine_id = hashlib.sha256(
         f"trae-cli-machine\0{device_id}\0{host}".encode("utf-8")
     ).hexdigest()
