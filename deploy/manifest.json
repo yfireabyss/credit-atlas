@@ -70,7 +70,7 @@
   "plugins/py/deepseek_web_assets/sha3_wasm_bg.7b9ca65ddd.wasm": "b3fca8cc072c1defbd60c02266a8e48bd307a1804aaff4314900aea720e72f7d",
   "plugins/py/deepseek_web_impl/__init__.py": "804eb37e524098471265a39fd28ba94ead30ff7502b10a5204bb6755e6f2eef4",
   "plugins/py/deepseek_web_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
-  "plugins/py/deepseek_web_impl/direct.py": "d8ba8bdd2849d41891f964aab01e146786b6e7eea002e98af7bf6ec85f994f4c",
+  "plugins/py/deepseek_web_impl/direct.py": "83c7bab4bf2744228dd54b5de5f0b36aa246c8d24203c815fb37979f44850105",
   "plugins/py/deepseek_web_impl/login.py": "52669840e34a7b1c4f90ec184d61a721a82c8dd3d2b750108dd41dcb096c034d",
   "plugins/py/deepseek_web_impl/relay.py": "5661bc69b4dabc633a5ca8741702af3c17e4179b9cf9a0f0796dc159a40ca7a6",
   "plugins/py/framework.py": "88dcd27c5fe5d3b45e2974ea34eb5b40f3fe171964e79db20d93b5341adc8d16",
@@ -146,6 +146,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T09:38:27Z",
+ "generatedAt": "2026-12-31T09:40:50Z",
  "version": "0.2.6"
 }
