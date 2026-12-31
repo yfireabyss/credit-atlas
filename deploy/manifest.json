@@ -29,7 +29,7 @@
   "backend_py/app/protocols.py": "9f3652753bbe1767b646f7822e1d05eaff1101d86eaf3de9945fec304c2bf333",
   "backend_py/app/provider_hub.py": "5b7472555b6bfb43dedbee875b7882f965cf6067f67dce6deeb0e0f2133f20a4",
   "backend_py/app/provider_state.py": "13b272bcf8039120488da74cd71484db3ce5f4ca82c7fb0a37115488efa99d85",
-  "backend_py/app/rate_refresh.py": "ffec8a39c29c47ed4c9bc48125a584bf8b6cce368fc4eacced095cc5ab55fa66",
+  "backend_py/app/rate_refresh.py": "015faf0a555dca1c0408f7a35dca12cb8e88ce08d3da13998330705ef9216a9b",
   "backend_py/app/refresh_scheduler.py": "70d52b806cc8839ff5d1e3845d1a0e774b8990241904307c1ecac61b2039c45f",
   "backend_py/app/rotation_fallback.py": "0b9f3f319a482bc090df384f59eaf2438b5beedbd33708ae4b29e3aa3c75f3e7",
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
@@ -97,11 +97,11 @@
   "plugins/py/trae_impl/_data_paths.py": "dd3600981a161ed1a20d1de07d71b34930cb595b127e83f2f5b685f2eb4bb849",
   "plugins/py/trae_impl/checkin.py": "8c6ec608a6b14c0b1d19844d19c066d6277de207ea2af8f5aa3634dbfbaa82b4",
   "plugins/py/trae_impl/collect.py": "9db6d6340d4661cc35bf0d7eb4b57036cd1553c02608d7993284605f9d8c5563",
-  "plugins/py/trae_impl/direct.py": "23363ca635ff58ade3b6cca902591308f2db2b77aa8be4c1979c0f477a11a748",
+  "plugins/py/trae_impl/direct.py": "04ba3d19d96de7643194dfbf5d71da26cefb6f069cbb848b2b5c4f153eca8d8e",
   "plugins/py/trae_impl/identity.py": "ec9931a03c8bd7bce8aba93c2d3aa341c9bf9d8fe1ad04e0341b2d6123ce2147",
   "plugins/py/trae_impl/login.py": "58bd317682dc564e5388937aa8131bf5944af5b474f75ea048c9f6f179c13b9e",
   "plugins/py/trae_impl/probe.py": "809e6238cabbe0a83346fc64d15ae8ebae12196a35d3d904b3bfeb413a710033",
-  "plugins/py/trae_impl/rates.py": "2c0149509148467cdce88ee5176fac70e4067a362ddc694f6704cdb4f072391e",
+  "plugins/py/trae_impl/rates.py": "ce6dc73ac8e78ce76e3abec22ab0ff0d9856e89fdb4bb69d8e9414d9b525163f",
   "plugins/py/trae_impl/refresh.py": "bee58bca88120546814a9fb3f9ecaededd7dba074e89e24d40677b40030389be",
   "plugins/py/trae_impl/relay.py": "66dac734cbf33a67727564053bf75f66a9979f45e38536b948afc7deb3c66cb2",
   "plugins/py/trae_impl/token_store.py": "6802b2f53105f08f54a8ff88267c94cea432c2e9b926d96f92af585b22852cc1",
@@ -139,6 +139,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T03:33:58Z",
+ "generatedAt": "2026-12-31T03:50:41Z",
  "version": "0.2.6"
 }

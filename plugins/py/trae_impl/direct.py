@@ -211,7 +211,10 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         "agent_type": "solo_agent", "function": "solo_agent", "config_name": model, "model_name": model, "config_source": 1,
         "agent_version": "v3", "mode_type": 2, "is_solo_mode": True, "session_type": "side_chat", "permission_profile_id": "auto_approval",
         "extra": {"auth_token": credential.get("accessToken"), "user_scope": "marscode"}, "query": query,
-        "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": prompt}], "query": query},
+        # user_input 里不再重复塞一份 query（与 messages.text_content 完全相同）：
+        # 上游按「序列化后的 user_input 字节数」限 256 KiB，重复一份会把可用输入直接砍半
+        # （实测 250000 字符：带 query 时 400164+ 字节被 403 拒，不带 query 时 250092 字节通过）。
+        "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": prompt}]},
         "history_id_list": [], "missing_history": None,
         "available_tool_list": tool_info["available"] + [""] * max(0, 16 - len(tool_info["available"])),
         "mcp_tool_list": tool_info["servers"], "mcp_tool_name": tool_info["names"],
@@ -227,6 +230,14 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
     }
     if isinstance(payload.get("reasoning_effort"), str) and payload["reasoning_effort"]:
         body["reasoning_effort_level"] = payload["reasoning_effort"]
+    # 客户端通过 context_length 选档：命中 max 档时显式带上 max 模式开关
+    # （上游 agent-v3 对模型支持 max_mode 的会返回 __max 详情，max 档 prompt 上限约 872K）
+    try:
+        cl = int(payload.get("context_length") or 0)
+    except (TypeError, ValueError):
+        cl = 0
+    if cl >= 500000:
+        body["extra_config"]["v2_max_mode_enabled"] = True
     return body
 
 

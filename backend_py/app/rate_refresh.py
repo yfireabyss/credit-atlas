@@ -47,15 +47,34 @@ async def refresh_platform_rates() -> dict:
                 continue
             native = b.get("modelId")
             # 上下文窗口：插件声明（如 Trae 上游 context_window_tokens）→ 写回绑定的
-            # contextWindow（max 优先、其次 dev）。用户在控制台手工改过的值（contextWindowCustom=true）
-            # 不被自动刷新覆盖——上下文长度是可自定义参数。
+            # contextWindow（dev 默认档）、contextWindowMax（max 上限）与 contextOptions（可选档位，
+            # 升序去重）。用户在控制台手工改过的值（contextWindowCustom=true）不被自动刷新覆盖。
             ctx_map = outcome.get("contexts") or {}
             if isinstance(ctx_map, dict):
                 ctx = ctx_map.get(native) or ctx_map.get(e.get("id"))
                 if isinstance(ctx, dict) and not b.get("contextWindowCustom"):
-                    cw = ctx.get("max") or ctx.get("dev")
-                    if isinstance(cw, (int, float)) and cw > 0 and b.get("contextWindow") != int(cw):
-                        b["contextWindow"] = int(cw)
+                    dev = ctx.get("dev")
+                    mx = ctx.get("max")
+                    changed = False
+                    if isinstance(dev, (int, float)) and dev > 0 and b.get("contextWindow") != int(dev):
+                        b["contextWindow"] = int(dev)
+                        changed = True
+                    if isinstance(mx, (int, float)) and mx > 0 and int(mx) > int(dev or 0):
+                        if b.get("contextWindowMax") != int(mx):
+                            b["contextWindowMax"] = int(mx)
+                            changed = True
+                        opts = sorted({int(dev), int(mx)}) if isinstance(dev, (int, float)) and dev > 0 else [int(mx)]
+                        if b.get("contextOptions") != opts:
+                            b["contextOptions"] = opts
+                            changed = True
+                    elif isinstance(dev, (int, float)) and dev > 0:
+                        if b.get("contextWindowMax") is not None:
+                            b.pop("contextWindowMax", None)
+                            changed = True
+                        if b.get("contextOptions") != [int(dev)]:
+                            b["contextOptions"] = [int(dev)]
+                            changed = True
+                    if changed:
                         b["contextWindowUpdatedAt"] = _now_iso()
             rs_map = outcome.get("reasoning") or {}
             if rs_map:

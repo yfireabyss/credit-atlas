@@ -45,3 +45,20 @@ def test_build_body_keeps_all_client_tools():
     body = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "tools": tools}, "m", {"userId": "u"}, "dev")
     names = [n for n in body["available_tool_list"] if n]
     assert len(names) == 24 and "client_tool_23" in names
+
+
+def test_build_body_strips_duplicate_user_input_query_and_handles_context_length():
+    direct = _load_direct()
+    ctx = {"userId": "u"}
+    # user_input 只保留 messages，不再重复 query（否则 256 KiB 字节上限提前撞死）
+    body = direct.build_body({"messages": [{"role": "user", "content": "x" * 250000}]}, "m", ctx, "dev")
+    assert "query" not in body["user_input"]
+    assert direct.user_input_bytes(body) < direct.TRAE_MAX_USER_INPUT_BYTES
+    direct.check_user_input_size(body)
+    # context_length 命中 max 档时带 v2_max_mode_enabled，dev 档不带
+    mx = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "context_length": 1000000},
+                           "m", ctx, "dev")
+    assert mx["extra_config"].get("v2_max_mode_enabled") is True
+    dev = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "context_length": 350000},
+                            "m", ctx, "dev")
+    assert "v2_max_mode_enabled" not in dev["extra_config"]
