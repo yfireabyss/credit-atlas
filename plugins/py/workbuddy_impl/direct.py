@@ -880,10 +880,10 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
-    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。
+    """按 uid 读取 vault 文档；**只认 DSH 规范格式**（accountId=sha256(workbuddy+uin)[:24]）。
 
-    兼容 DSH 口径：vault 文件 accountId = sha256("workbuddy\0"+uin)[:24]，账号行 accountId 仍是 uid，
-    因此同时按 (uid, account.accountId, uin 的 DSH 哈希) 三键匹配。
+    旧格式文档（无 uin / 无 refreshExpiresAt / accountId 非 uin 哈希 / 文件名非 accountId）不再兼容，
+    已在数据层清理；读到直接跳过。同一账号多份文档时优先未 revoked、最近刷新的那份。
     """
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
     try:
@@ -900,13 +900,13 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         except Exception as exc:
             _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
-        _uid = str((doc.get("account") or {}).get("uid") or "")
-        _uin = str((doc.get("account") or {}).get("uin") or "")
-        _uin_hash = hashlib.sha256(f"workbuddy\0{_uin}".encode()).hexdigest()[:24] if _uin else ""
-        if (_uid != _aid and str(doc.get("accountId") or "") != _aid and _uin_hash != _aid
-                and os.path.splitext(name)[0] != _aid):
-            continue
+        acct = doc.get("account") if isinstance(doc.get("account"), dict) else {}
         au = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
+        if not str(acct.get("uin") or "") or doc.get("accountId") != os.path.splitext(name)[0]:
+            continue
+        _uid = str(acct.get("uid") or "")
+        if _uid != _aid:
+            continue
         score = (0 if au.get("refreshRevoked") is True else 1, int(doc.get("refreshedAtMs") or 0))
         if best is None or score > best_score:
             best = {"doc": doc, "file": os.path.join(directory, name)}
