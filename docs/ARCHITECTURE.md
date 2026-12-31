@@ -274,6 +274,12 @@
 - `_is_balance_error` **不得只看 HTTP 402**（Trae 1005 门禁也返回 402）：先判 `model_gate`，再判余额语义。
 - 模型级 `auth` 记录带 `recoverAtMs`，到期自动放行；只有 `recoverAtMs == 0` 的账号级记录才永久阻塞。
 - `accountModelFreeze`（账号+模型冻结看板）同样按模型粒度，`_model_frozen` 只看 `frozenUntil > now`。
+- 全池候选都被冻结时**不得把候选清空**：`_relay_provider` 把 `_model_frozen` 的账号只降级排序（`fresh + stale`），
+  否则会误报 503「无可轮换账号」并丢掉真实原因（免费模型应为 429 `free_quota_exhausted`）。
+- 模型巡检（`account_probe._probe_models_of_account`）**不能用 `probe_model` 清「额度用尽/用量超限」型记录**：
+  WorkBuddy 的负载探针 `busy_levels` 只看负载不看配额，会误判 ok → 清记录 → 立刻又 429。
+  `_is_quota_exhausted_record`（14018「额度已用尽」、`code=6004`「使用量已超出频率限制」）一律跳过，
+  等到期清理 / 免费窗口重激活。
 
 ### 5.3 数据归属（一类数据只放一处）
 
