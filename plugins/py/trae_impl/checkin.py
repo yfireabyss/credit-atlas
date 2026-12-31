@@ -34,9 +34,25 @@ def _seeded_stream(seed: str, salt: str, nbytes: int) -> bytes:
     return bytes(out[:nbytes])
 
 
-def derive_checkin_device_id(user_id: str) -> str:
-    """15 位数字设备号，salt=devid，同一 user_id 永远相同。"""
-    return "".join(str(b % 10) for b in _seeded_stream(str(user_id), "devid", 15))
+def trae_account_id(credential) -> str:
+    """DSH 原生 traeAccountId：sha256(edition\0<userId>)[:24]。"""
+    edition = str((credential or {}).get("edition") or "cn")
+    fusion = (credential or {}).get("uidFusionInfo") if isinstance((credential or {}).get("uidFusionInfo"), dict) else {}
+    uid = str((fusion or {}).get("newUid") or (fusion or {}).get("businessUid")
+              or (credential or {}).get("userId") or (credential or {}).get("accountName") or "unknown")
+    return hashlib.sha256(f"{edition}\0{uid}".encode("utf-8")).hexdigest()[:24]
+
+
+def derive_checkin_device_id(user_id: str, credential: dict | None = None) -> str:
+    """签到设备号：16 位十进制数字（DSH 原生 checkinDeviceIdOf 同式）。
+
+    种子 = `trae-checkin\0<安装 deviceId>\0<账号id>`；安装 deviceId 走
+    identity.resolve_trae_identity() 的唯一链路（桌面 storage → CLI 身份）。
+    """
+    from .identity import resolve_trae_identity, device_id_of, checkin_device_id_of
+    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    account_id = trae_account_id(credential) if credential else str(user_id)
+    return checkin_device_id_of(device_id_of(ident), account_id)
 
 
 def derive_market_user_id(user_id: str) -> str:
@@ -51,7 +67,7 @@ def derive_session_id(user_id: str) -> str:
     return _seeded_stream(str(user_id), "sess", 32).hex()
 
 
-def build_checkin_headers(user_id: str, access_token: str) -> dict:
+def build_checkin_headers(user_id: str, access_token: str, credential: dict | None = None) -> dict:
     trace = uuid.uuid4().hex
     return {
         "Content-Type": "application/json",
@@ -62,7 +78,7 @@ def build_checkin_headers(user_id: str, access_token: str) -> dict:
         "X-Market-Client-Id": TRAE_MARKET_CLIENT,
         "X-Market-User-Id": derive_market_user_id(user_id),
         "X-User-Region": "CN",
-        "X-Device-Id": derive_checkin_device_id(user_id),
+        "X-Device-Id": derive_checkin_device_id(user_id, credential),
         "X-Lgw-Req-Sdk-Type": "3",
         "Package-Type": "stable_cn",
         "X-Lscbd-Aid": "787976",
@@ -99,7 +115,7 @@ async def checkin_trae(account: dict) -> dict:
         raise RuntimeError("找不到 Trae 账号凭据")
     base = str(credential.get("host") or "https://api.trae.cn").rstrip("/")
     user_id = str(credential.get("userId") or "")
-    headers = build_checkin_headers(user_id, str(credential.get("accessToken") or ""))
+    headers = build_checkin_headers(user_id, str(credential.get("accessToken") or ""), credential)
 
     def _json(resp: httpx.Response):
         try:

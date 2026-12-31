@@ -139,17 +139,23 @@ def on_load(ctx):
         register_route("GET", "/v1/api/platform/trae/callback", trae_callback)
 
     def _trae_device_identity(acc):
-        """Trae 自己的设备身份（机制在插件的 direct.py / checkin.py 里）。
+        """Trae 设备身份：唯一链路 = identity.resolve_trae_identity()。
 
-        - machineId = sha256(uid)[:64]（direct.py 的 `_hex_of(uid, 64)`）
-        - sessionId = derive_checkin_device_id(uid)（15 位数字签到设备号）
+        与 DSH 原生 Trae 插件一致：桌面 storage.json（telemetry.machineId /
+        iCubeAuthInfo://icube-dc:<id>）→ 没有则 CLI 身份（argv.json crash-reporter-id）。
+        sessionId = 每账号签到设备号（16 位数字，DSH checkinDeviceIdOf 同式）。
         """
         try:
             uid = str((acc or {}).get("accountId") or (acc or {}).get("userId") or "")
             if not uid:
                 return {}
-            return {"machineId": _direct._hex_of(uid, 64),
-                    "sessionId": checkin_mod.derive_checkin_device_id(uid)}
+            from trae_impl.identity import resolve_trae_identity, device_id_of, machine_id_of
+            ident = resolve_trae_identity("cn")
+            mid = machine_id_of(ident)
+            if not mid:
+                return {}
+            return {"machineId": mid,
+                    "sessionId": checkin_mod.derive_checkin_device_id(uid, {"userId": uid})}
         except Exception:
             return {}
 

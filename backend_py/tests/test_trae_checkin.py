@@ -16,12 +16,13 @@ def _load():
     return mod
 
 
-def test_checkin_device_id_is_stable_15_digits():
+def test_checkin_device_id_is_stable_16_digits():
+    """签到设备号：16 位数字，种子 = trae-checkin\0<安装 deviceId>\0<账号id>（DSH 原生同式）。"""
     m = _load()
     a = m.derive_checkin_device_id("1000000000000003")
     b = m.derive_checkin_device_id("1000000000000003")
     c = m.derive_checkin_device_id("14712217556919")
-    assert a == b and len(a) == 15 and a.isdigit()
+    assert a == b and len(a) == 16 and a.isdigit()
     assert a != c
     mid = m.derive_market_user_id("1000000000000003")
     assert len(mid) == 36 and mid[14] == "4"
@@ -64,7 +65,7 @@ def test_checkin_claim_success_requires_status_confirm(monkeypatch, tmp_path):
     assert len(calls) == 3
     assert calls[0][0].endswith("/checkin_credits/status")
     assert calls[1][0].endswith("/checkin_credits/claim")
-    assert calls[1][1]["X-Device-Id"] == m.derive_checkin_device_id("1000000000000003")
+    assert calls[1][1]["X-Device-Id"] == m.derive_checkin_device_id("1000000000000003", {"userId": "1000000000000003", "edition": "cn"})
 
 
 def test_checkin_auth_code_not_reported_as_disabled(monkeypatch, tmp_path):

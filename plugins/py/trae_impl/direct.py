@@ -322,8 +322,12 @@ def _text_of_event(d: dict) -> tuple[str, str]:
 
 async def chat_direct(credential: dict, model: str, payload: dict, timeout_ms: int = 180000) -> dict:
     uid = str(credential.get("userId") or "")
-    device_id = _hex_of("trae-device:" + uid, 32)
-    machine_id = _hex_of(uid, 64)
+    # 设备身份的唯一来源：trae_impl/identity.py（桌面 storage.json → CLI 身份），
+    # 与 DSH 原生 Trae 插件同一链路。不再从 uid 派生。
+    from .identity import resolve_trae_identity, device_id_of, machine_id_of
+    _ident = resolve_trae_identity(str(credential.get("edition") or "cn"))
+    device_id = device_id_of(_ident) or uid
+    machine_id = machine_id_of(_ident) or _hex_of(uid, 64)
     body_obj = build_body(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))
@@ -382,8 +386,12 @@ async def chat_stream(credential: dict, model: str, payload: dict, timeout_ms: i
     流内 error 事件当场 raise RuntimeError（引擎可在首个 chunk 前发现并轮换账号）。
     """
     uid = str(credential.get("userId") or "")
-    device_id = _hex_of("trae-device:" + uid, 32)
-    machine_id = _hex_of(uid, 64)
+    # 设备身份的唯一来源：trae_impl/identity.py（桌面 storage.json → CLI 身份），
+    # 与 DSH 原生 Trae 插件同一链路。不再从 uid 派生。
+    from .identity import resolve_trae_identity, device_id_of, machine_id_of
+    _ident = resolve_trae_identity(str(credential.get("edition") or "cn"))
+    device_id = device_id_of(_ident) or uid
+    machine_id = machine_id_of(_ident) or _hex_of(uid, 64)
     body_obj = build_body(payload, model, credential, device_id)
     check_user_input_size(body_obj)
     encrypted = encrypt_body(json.dumps(body_obj, ensure_ascii=False))

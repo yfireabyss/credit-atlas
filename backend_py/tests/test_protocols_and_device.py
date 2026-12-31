@@ -88,7 +88,7 @@ def test_device_route_set_and_rotate(monkeypatch):
         {"id": "acc1", "accountId": "u1", "platform": "Trae", "account": "t1", "enabled": True}]}
     from app.routers import accounts as accounts_router
     from app import provider_hub
-    monkeypatch.setitem(provider_hub._HOOKS, "Trae", {
+    monkeypatch.setitem(provider_hub._HOOKS, "trae", {
         "platform": "Trae",
         "device_identity": lambda acc: {"machineId": "b" * 64, "sessionId": "123456789012345"},
     })

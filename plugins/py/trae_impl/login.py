@@ -91,9 +91,12 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     code_challenge = al._b64url(hashlib.sha256(code_verifier.encode("ascii")).digest())
     login_id = al._new_login_id("trae")
     trace_id = str(uuid.uuid4())
-    # 客户端口径：machine_id 是 64 位 hex、device_id 是 15 位十进制数字（16 位会被风控拒）。
-    machine_id = secrets.token_hex(32)
-    device_id = str(secrets.randbelow(9 * 10 ** 14) + 10 ** 14)
+    # 设备身份只走 identity.resolve_trae_identity()（桌面 storage.json → CLI 身份），
+    # 与 DSH 原生 Trae 插件同一条链路；不再随机生成。
+    from .identity import resolve_trae_identity, device_id_of, machine_id_of
+    _ident = resolve_trae_identity("cn")
+    machine_id = machine_id_of(_ident)
+    device_id = device_id_of(_ident)
     try:
         device_priv, device_pub = _gen_device_key()
     except Exception:  # 无 cryptography 时退化为不带公钥（老流程）

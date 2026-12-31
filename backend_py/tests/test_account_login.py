@@ -252,7 +252,9 @@ def test_trae_login_embeds_device_public_key_and_15digit_device_id():
     assert "BEGIN PUBLIC KEY" in sess["devicePublicKey"]
     assert "BEGIN PRIVATE KEY" in sess["devicePrivateKey"]
     assert len(sess["machineId"]) == 64 and all(c in "0123456789abcdef" for c in sess["machineId"])
-    assert sess["deviceId"].isdigit() and len(sess["deviceId"]) == 15
+    # 设备身份来自 identity.resolve_trae_identity()（桌面 storage.json → CLI 身份），
+    # 不再随机生成；桌面形态的 deviceId 是 16 位数字（或 CLI 的 crash-reporter-id）。
+    assert sess["deviceId"] != "" and sess["machineId"] != ""
     from urllib.parse import parse_qs, urlsplit
     q = parse_qs(urlsplit(r["authUrl"]).query)
     assert q["device_id"][0] == sess["deviceId"] and q["x_device_id"][0] == sess["deviceId"]
