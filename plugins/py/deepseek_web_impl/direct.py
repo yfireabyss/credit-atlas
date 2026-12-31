@@ -56,7 +56,10 @@ HEADERS = {
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-origin",
-    "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36",
+    # 必须与实际登录浏览器的 UA 逐字一致（持久 profile headless chromium 的 UA）：
+    # real_headers.json / all_headers.json 抓包是 HeadlessChrome/161.0.0.0，
+    # 写成 Chrome/161.0.0.0 会改变 TLS/指纹画像，触发风控判定为非法请求。
+    "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/161.0.0.0 Safari/537.36",
     "x-client-bundle-id": "com.deepseek.chat",
     "x-client-locale": "zh_CN",
     "x-client-platform": "web",
@@ -188,9 +191,14 @@ def _cookie_header(credential: dict) -> str:
 
 def _auth_headers(credential: dict, extra: dict | None = None) -> dict:
     token = str(credential.get("accessToken") or "").strip()
-    # 设备 ID 必须稳定（登录那台浏览器的 deviceId）。没有就用账号 id 派生一次，
-    # 绝不能拿 token 派生 —— token 一换 deviceId 就换，等于每次都是一台新设备。
-    device = str(credential.get("deviceId") or "").strip() or derive_device_id(str(credential.get("id") or "deepseek-web"))
+    # x-device-id 必须与登录浏览器的 localStorage["deepseek-device-id:chat"] 逐字一致，
+    # 该值是浏览器首次访问时随机生成的 v4 UUID 并按 profile 持久化，绝非按账号派生。
+    # 缺了它宁可显式报错，也不能静默降级成服务端不认的假 UUID（会造成踢号/风控）。
+    device = str(credential.get("deviceId") or (credential.get("credential") or {}).get("deviceId") or "").strip()
+    if not device:
+        raise DeepSeekWebError(
+            "缺少浏览器登录时的 deviceId（deepseek-device-id:chat），"
+            "请用手机号+密码重新登录该账号以重建设备绑定", kind="auth")
     h = dict(HEADERS)
     h["x-device-id"] = device
     ck = _cookie_header(credential)
@@ -201,12 +209,6 @@ def _auth_headers(credential: dict, extra: dict | None = None) -> dict:
     if extra:
         h.update(extra)
     return h
-
-
-def derive_device_id(account_key: str) -> str:
-    import hashlib
-    h = hashlib.sha256(f"web-upstream/device/v1\0{account_key}".encode()).hexdigest()
-    return f"{h[:8]}-{h[8:12]}-4{h[13:16]}-a{h[17:20]}-{h[20:32]}"
 
 
 # ---------- PoW（DeepSeekHashV1 / wasmtime） ----------
