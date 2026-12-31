@@ -28,8 +28,9 @@ cd credit-atlas
 | [docs/ADMIN.md](docs/ADMIN.md) | 控制台各页面操作手册、接入方式与常见问题 |
 | [docs/API.md](docs/API.md) | 管理 REST API、OpenAI/Anthropic 网关、MCP 与错误码 |
 | [docs/API_SPEC.md](docs/API_SPEC.md) | 接口规范与字段定义 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 进程边界、单写入者、设备身份与网关设计 |
-| [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) | 供应商插件清单、生命周期与钩子约定 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | **最新架构权威文档**：核心/插件边界、调度、数据归属、出站身份归属 |
+| [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) | **插件开发规范**：生命周期、钩子矩阵、四平台统一身份服务 |
+| [API_CONTRACT.md](API_CONTRACT.md) | **前后端 API 契约**：核心接口 vs 插件接口逐条划清 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | 端口、目录、定时任务、备份恢复与排障 |
 | [docs/TESTING.md](docs/TESTING.md) | 测试范围、约定与调试方式 |
 | [docs/UPDATE.md](docs/UPDATE.md) | 部署、手动更新、自动检测与发布流程 |
@@ -42,6 +43,7 @@ cd credit-atlas
 
 ```bash
 bash scripts/guard.sh
+python3 scripts/gen_manifest.py --verify
 docker build -f backend_py/Dockerfile -t credit-atlas-mcp:0.2.1 .
 ```
 

@@ -357,13 +357,18 @@ def test_save_credential_keeps_device_cookies_and_expiry(monkeypatch):
 
 
 def test_auth_headers_keep_stable_device_id():
-    """设备 ID 必须稳定：有 deviceId 用 deviceId，没有也只能用账号 id 派生，绝不能拿 token 派生。"""
+    """设备 ID 必须逐字来自浏览器 localStorage["deepseek-device-id:chat"]，缺了显式报错，绝不伪造。"""
     h1 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A", "deviceId": "dev-fixed"})
     h2 = dsw._auth_headers({"id": "acc-2", "accessToken": "tok-B", "deviceId": "dev-fixed"})
     assert h1["x-device-id"] == h2["x-device-id"] == "dev-fixed"
-    h3 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A"})
-    h4 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-B"})
-    assert h3["x-device-id"] == h4["x-device-id"]  # token 换了 deviceId 不变
+    # 兼容旧凭据把 deviceId 写在嵌套 credential 里的情况
+    h3 = dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A",
+                            "credential": {"deviceId": "dev-fixed"}})
+    assert h3["x-device-id"] == "dev-fixed"
+    # 没有真实浏览器 deviceId 时不允许用哈希派生假 UUID 静默降级
+    import pytest
+    with pytest.raises(dsw.DeepSeekWebError, match="deviceId"):
+        dsw._auth_headers({"id": "acc-1", "accessToken": "tok-A"})
 
 
 def test_identity_keys_extract_phone():

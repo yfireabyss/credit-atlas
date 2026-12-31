@@ -5,14 +5,14 @@
 
 ## 版本号
 
-- 唯一来源：仓库根 `VERSION`（当前 `0.2.1`）。
+- 唯一来源：仓库根 `VERSION`（当前 `0.2.6`；`main` 分支不改版本号，对外开发版标识为 `0.2.6.<提交码>`）。
 - 构建时注入 `APP_VERSION` / `APP_COMMIT` / `APP_BUILD_TIME`（见 `backend_py/Dockerfile` 与 `docker-compose.yml`）。
 - `GET /health` 返回 `version` / `commit` / `buildTime` / `manifestFiles`；`GET /api/system/version` 返回同一组信息。
 - 改代码后必须运行 `python3 scripts/gen_manifest.py` 重新生成 `deploy/manifest.json`，否则指纹校验会失败（这是刻意设计：防止「源码改了但清单是旧的」）。
 
 ## 源码指纹
 
-`deploy/manifest.json` 记录 126 个源码文件的 sha256（`backend_py/app`、`plugins`、`frontend`、`scripts`、`VERSION`）。
+`deploy/manifest.json` 记录当前源码目录的 sha256（`backend_py/app`、`plugins`、`frontend`、`scripts`、`VERSION`；当前 137 个文件）。
 
 ```bash
 python3 scripts/gen_manifest.py            # 生成
