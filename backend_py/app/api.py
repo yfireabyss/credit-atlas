@@ -40,6 +40,7 @@ FREE_QUOTA_TASK: asyncio.Task | None = None
 RATE_REFRESH_TASK: asyncio.Task | None = None
 MODEL_PROBE_TASK: asyncio.Task | None = None
 KEEPALIVE_TASK: asyncio.Task | None = None
+HOT_RELOAD_TASK: asyncio.Task | None = None
 
 # 兼容旧引用：api.PLUGIN_RESULT 与 plugin_runtime.PLUGIN_RESULT 是同一个 dict 对象
 PLUGIN_MANAGER = None
@@ -77,6 +78,30 @@ def _release_scheduler_lock() -> None:
         _SCHED_LOCK_FD = None
 
 
+async def _hot_reload_loop(application: FastAPI) -> None:
+    """每个 worker 各自监看 plugins 目录；文件变化自动 reload，不需要重启容器。"""
+    try:
+        await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        return
+    while True:
+        try:
+            pm = plugin_runtime.PLUGIN_MANAGER
+            if pm is not None and callable(getattr(pm, "needs_reload", None)) and pm.needs_reload():
+                plugin_runtime.reload_plugins(force=False, app=application)
+                plugin_runtime.HOT_RELOAD_STATE["lastReloadAt"] = __import__("time").strftime(
+                    "%Y-%m-%dT%H:%M:%S.000Z", __import__("time").gmtime())
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+        try:
+            interval = float(settings.hot_reload_interval_ms or 60000) / 1000.0
+            await asyncio.sleep(max(2.0, min(interval, 10.0)))
+        except asyncio.CancelledError:
+            return
+
+
 def _install_file_logging() -> None:
     """把后端访问/应用日志持久化到 DATA_DIR/logs/service.log（容器重建后不丢）。"""
     try:
@@ -100,7 +125,7 @@ def _install_file_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK
+    global PLUGIN_MANAGER, CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK, HOT_RELOAD_TASK
     _install_file_logging()
     if PluginManager is not None:
         try:
@@ -149,8 +174,12 @@ async def lifespan(application: FastAPI):
         KEEPALIVE_TASK = asyncio.create_task(_keepalive.keepalive_scheduler_loop()) if _sched_owner else None
     except Exception:
         KEEPALIVE_TASK = None
+    try:
+        HOT_RELOAD_TASK = asyncio.create_task(_hot_reload_loop(application))
+    except Exception:
+        HOT_RELOAD_TASK = None
     yield
-    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK):
+    for _task in (CHECKIN_TASK, PROVIDER_TASK, POLL_TASK, REFRESH_TASK, RATE_REFRESH_TASK, MODEL_PROBE_TASK, KEEPALIVE_TASK, HOT_RELOAD_TASK):
         if _task is not None:
             _task.cancel()
             try:

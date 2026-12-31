@@ -232,13 +232,14 @@ say "已备份当前代码到 $BACKUP（不含 data/）"
 
 # 5) 替换源码（逐项原子替换；data/credentials/.env/MySQL 卷不在范围内）
 replace_dir() {  # $1=相对路径
+  # ⚠️ 绝不能 rm -rf 掉 $ROOT/$rel 本身：plugins/ 与 frontend/ 是容器的 bind mount 挂载点，
+  # 删掉目录会让容器里的挂载变成已删除 inode，容器内目录瞬间为空、插件全灭。
+  # 必须保留目录 inode，只原地替换它下面的一级内容。
   local rel="$1"
   [ -d "$SRC/$rel" ] || return 0
-  local tmp="$ROOT/.update-new-$rel"
-  rm -rf "$tmp"
-  cp -a "$SRC/$rel" "$tmp"
-  rm -rf "$ROOT/$rel"
-  mv "$tmp" "$ROOT/$rel"
+  mkdir -p "$ROOT/$rel"
+  find "$ROOT/$rel" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  cp -a "$SRC/$rel/." "$ROOT/$rel/"
 }
 replace_file() {
   local rel="$1"
@@ -262,22 +263,65 @@ if [ -n "$_tgt_commit" ]; then
   if [ -d "$ROOT/release-src" ]; then printf '%s\n' "$_tgt_commit" > "$ROOT/release-src/COMMIT" || true; fi
 fi
 
-# 6) 重建启动 + 健康闸门；失败自动回滚
+# 6) 按变更范围决定是否重建/重启容器
+# plugins/ 与 frontend/ 是容器的 bind mount；只改这两处（以及 deploy、scripts）时，
+# 调 /api/hot-reload/apply 让插件热加载，前端 server.py 每次请求读盘，无需重启。
+# 只有镜像内 COPY 的内容（backend_py/app、Dockerfile、requirements.txt、VERSION 等）变化时才重建。
 DC="docker compose"
 docker compose version >/dev/null 2>&1 || DC="docker-compose"
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  $DC up -d --build || {
-    say "构建失败，回滚到 $CURRENT"
-    for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
-    for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
-    if [ -f "$BACKUP/COMMIT" ]; then cp -a "$BACKUP/COMMIT" "$ROOT/COMMIT"; fi
-    $DC up -d --build || true
-    die "更新失败，已回滚到 $CURRENT"
-  }
-  # 重建后强制重启一次：部分部署把 frontend 目录 bind mount 进容器，整目录替换后 inode 变了，
-  # 不重启会出现 18080「页面加载失败 [Errno 2]」。restart 幂等、开销很小。
-  $DC restart >/dev/null 2>&1 || true
+restore_dir() {
+  local rel="$1"
+  if [ -d "$BACKUP/$rel" ]; then
+    mkdir -p "$ROOT/$rel"
+    find "$ROOT/$rel" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    cp -a "$BACKUP/$rel/." "$ROOT/$rel/"
+  fi
+}
+NEED_REBUILD=0
+if [ -f "$BACKUP/Dockerfile" ] && ! cmp -s "$ROOT/Dockerfile" "$BACKUP/Dockerfile"; then NEED_REBUILD=1; fi
+if [ -f "$BACKUP/backend_py/Dockerfile" ] && ! cmp -s "$ROOT/backend_py/Dockerfile" "$BACKUP/backend_py/Dockerfile"; then NEED_REBUILD=1; fi
+if [ -f "$BACKUP/backend_py/requirements.txt" ] && ! cmp -s "$ROOT/backend_py/requirements.txt" "$BACKUP/backend_py/requirements.txt"; then NEED_REBUILD=1; fi
+if [ -f "$BACKUP/VERSION" ] && ! cmp -s "$ROOT/VERSION" "$BACKUP/VERSION"; then NEED_REBUILD=1; fi
+if [ -d "$BACKUP/backend_py/app" ] && ! diff -rq "$ROOT/backend_py/app" "$BACKUP/backend_py/app" >/dev/null 2>&1; then NEED_REBUILD=1; fi
+if [ "$NEED_REBUILD" = "1" ]; then
+  say "检测到镜像内代码变化：重建后端镜像并重启服务容器"
+  APP_VERSION="$TARGET" APP_COMMIT="$COMMIT" APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    $DC up -d --build || {
+      say "构建失败，回滚到 $CURRENT"
+      for d in backend_py frontend plugins scripts deploy; do restore_dir "$d"; done
+      for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
+      if [ -f "$BACKUP/COMMIT" ]; then cp -a "$BACKUP/COMMIT" "$ROOT/COMMIT"; fi
+      $DC up -d --build || true
+      die "更新失败，已回滚到 $CURRENT"
+    }
+else
+  say "仅挂载目录/静态资源变化：不重建镜像、不重启容器"
+  python3 - "$HEALTH_URL" "$ROOT" <<'PYEOF' || true
+import json, os, sys, urllib.request
+base, root = sys.argv[1].rsplit("/health", 1)[0], sys.argv[2]
+au = ap = ""
+try:
+    for line in open(os.path.join(root, ".env"), encoding="utf-8"):
+        if line.startswith("ADMIN_USER="): au = line.split("=", 1)[1].strip()
+        if line.startswith("ADMIN_PASS="): ap = line.split("=", 1)[1].strip()
+except Exception:
+    pass
+def post(path, obj, token=""):
+    hdr = {"Content-Type": "application/json"}
+    if token: hdr["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base + path, data=json.dumps(obj).encode(), headers=hdr, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+try:
+    tok = post("/api/login", {"username": au, "password": ap}).get("token", "")
+    if tok:
+        d = post("/api/hot-reload/apply", {}, tok)
+        print("[update] 插件热加载：plugins=%s errors=%s" % (d.get("plugins"), len(d.get("errors") or {})))
+except Exception as e:
+    print("[update] 插件热加载失败：%s" % e)
+PYEOF
+fi
 
 say "等待新版本就绪…"
 OK=0
@@ -300,7 +344,7 @@ for i in $(seq 1 60); do
 done
 if [ "$OK" != "1" ]; then
   say "新版本未就绪，回滚到 $CURRENT"
-  for d in backend_py frontend plugins scripts deploy; do rm -rf "$ROOT/$d"; if [ -d "$BACKUP/$d" ]; then cp -a "$BACKUP/$d" "$ROOT/$d"; fi; done
+  for d in backend_py frontend plugins scripts deploy; do restore_dir "$d"; done
   for f in VERSION Dockerfile docker-compose.yml CHANGELOG.md .env.example; do if [ -f "$BACKUP/$f" ]; then cp -a "$BACKUP/$f" "$ROOT/$f"; fi; done
   if [ -f "$BACKUP/COMMIT" ]; then cp -a "$BACKUP/COMMIT" "$ROOT/COMMIT"; fi
   APP_VERSION="$CURRENT" $DC up -d --build || true
