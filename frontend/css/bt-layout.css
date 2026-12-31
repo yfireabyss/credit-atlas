@@ -12,7 +12,7 @@
 .shell{margin-left:186px}
 .topbar{height:auto;min-height:56px;padding:0 22px;gap:0;flex-wrap:wrap}
 .topbar-title{display:none}
-.bt-tabs{display:flex;align-items:center;gap:2px;position:sticky;top:56px;z-index:24;padding:0 22px;border-bottom:1px solid var(--line);background:rgba(10,13,17,.92);backdrop-filter:blur(14px);min-width:0;overflow-x:auto;scrollbar-width:none}
+.bt-tabs{display:flex;align-items:center;gap:2px;position:sticky;top:56px;z-index:24;padding:0 22px;border-bottom:1px solid var(--line);background:#fafaf8;backdrop-filter:blur(14px);min-width:0;overflow-x:auto;scrollbar-width:none}
 .bt-tabs::-webkit-scrollbar{display:none}
 .bt-tab{border:0;background:transparent;color:var(--muted);font-size:13px;padding:14px 13px;cursor:pointer;white-space:nowrap;position:relative;min-height:56px}
 .bt-tab:hover{color:var(--text)}

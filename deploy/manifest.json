@@ -66,11 +66,11 @@
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "ef5a91a3ecc217bb8f68f828fd8417e6ba2d05d93a2b2388f383f8bcafc820d9",
   "frontend/console.html": "e1bbedd9c7ae46802616f20dbd73071e63eb316828adaa95762d7d5af10a9775",
-  "frontend/css/app.css": "729e9e04525b9bc03f1dd6cdc320cde2715be5e1103dd46a434705b50ad2dfcc",
-  "frontend/css/bt-layout.css": "2de3dcca05ec27c934681fde00aa8a964d83b824402146641b159a0179760148",
+  "frontend/css/app.css": "b06993a61f9d943262ae16afd36440286f456ae5b193e62c8c5ace5ed8b18598",
+  "frontend/css/bt-layout.css": "7e32b899896ee12edcae6eda603bc642ada1549323a32d32b20562da1e89c18c",
   "frontend/dsh-client-shim.js": "c67dc06f397739bf5e088f6d5ce1b56baf16a9f5814a6552e23150cc5e7a0483",
   "frontend/index.html": "2a698fa8bcd297744904a6f0e84bf478efd5e0cfab80932fb5e47e750f707c1a",
-  "frontend/js/app.js": "7c0770bcbe63e68fea851ba3077bbf17c1fb554260a8954b1efdc49c1cf8a2f9",
+  "frontend/js/app.js": "690dd712b716f585f3add49ca2b24a6752d14cb9a684a710f2d85d7279d0b378",
   "frontend/js/nav.js": "d0544edeee9e26341855be96946855a5a3c85a02b63da9153d1de06e9044d0b1",
   "frontend/server.py": "01673683ea192bc133459b84ef1f7d1452fb58444cecef688e6dc0c9adbc6867",
   "frontend/vendor/react-dom.production.min.js": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d",
@@ -175,6 +175,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T14:46:04Z",
+ "generatedAt": "2026-12-31T15:00:30Z",
  "version": "0.2.6"
 }
