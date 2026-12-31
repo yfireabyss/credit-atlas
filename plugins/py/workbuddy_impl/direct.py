@@ -880,10 +880,10 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
-    """按 uid 读取 vault 文档；**只认 DSH 规范格式**（accountId=sha256(workbuddy+uin)[:24]）。
+    """按 uid 读取 vault 文档；**只认 DSH 规范格式**（accountId = 文件名 = sha256(workbuddy+<稳定标识>)[:24]）。
 
-    旧格式文档（无 uin / 无 refreshExpiresAt / accountId 非 uin 哈希 / 文件名非 accountId）不再兼容，
-    已在数据层清理；读到直接跳过。同一账号多份文档时优先未 revoked、最近刷新的那份。
+    旧格式文档（accountId != 文件名，或 auth 段为旧口径）不再兼容，已在数据层清理；读到直接跳过。
+    同一账号多份文档时优先未 revoked、最近刷新的那份。
     """
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
     try:
@@ -902,7 +902,9 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
             continue
         acct = doc.get("account") if isinstance(doc.get("account"), dict) else {}
         au = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
-        if not str(acct.get("uin") or "") or doc.get("accountId") != os.path.splitext(name)[0]:
+        # DSH 规范：accountId 必须等于文件名（sha256(workbuddy+uin/uid/nickname)[:24]）；
+        # uin 不是硬条件（部分号 JWT 无 uin 声明，DSH 的 workbuddyAccountId 也会回退 uid/nickname）。
+        if doc.get("accountId") != os.path.splitext(name)[0]:
             continue
         _uid = str(acct.get("uid") or "")
         if _uid != _aid:
