@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
+import os
 
 from ..api_deps import _require_admin, _require_auth, _body, _err, _json
 from .. import dsh_bundle as _db
@@ -151,16 +152,21 @@ async def _proxy_dsh_plugin_api(plugin_id: str, subpath: str, request: Request):
     url = origin.rstrip("/") + f"/plugins/{plugin_id}/{subpath}"
     if request.url.query:
         url += "?" + request.url.query
-    headers = {}
-    auth = request.headers.get("authorization", "")
-    if auth:
-        headers["Authorization"] = auth
     hdrs = {k: v for k, v in request.headers.items()
-            if k.lower() in ("accept", "content-type")}
-    hdrs.update(headers)
+            if k.lower() in ("accept", "content-type", "cookie", "x-dsh-region", "x-dsh-panel")}
+    web_auth = info.get("webAuth") or ""
+    if web_auth:
+        import base64
+        token = web_auth if web_auth.startswith("Basic ") else "Basic " + base64.b64encode(web_auth.encode("utf-8")).decode("ascii")
+        hdrs["Authorization"] = token
+    else:
+        auth = request.headers.get("authorization", "")
+        if auth:
+            hdrs["Authorization"] = auth
     body = await _body(request) if request.method not in ("GET", "HEAD") else None
+    proxy = os.getenv("DSH_WEB_PROXY", "").strip() or None
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False, proxy=proxy) as client:
             r = await client.request(request.method, url, headers=hdrs, json=body if isinstance(body, (dict, list)) else None,
                                      content=None if isinstance(body, (dict, list)) else (str(body).encode("utf-8") if body is not None else None))
         return Response(content=r.content, status_code=r.status_code,

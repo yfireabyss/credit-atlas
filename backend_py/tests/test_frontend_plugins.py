@@ -44,7 +44,7 @@ def _plugin_files():
 
 def test_python_plugins_import_and_contract():
     files = _plugin_files()
-    assert len(files) == 14
+    assert len(files) == 13
     ids = set()
     for path in files:
         mod = _load_plugin(path)
@@ -60,7 +60,7 @@ def test_python_plugins_import_and_contract():
         assert callable(p.get("on_load")) or callable(p.get("apply")), path.name
     assert ids == {
         "framework-status", "provider-registry", "monitor", "analytics",
-        "user-management", "relay", "hello-ui", "deepseek-web", "workbuddy", "trae",
+        "user-management", "relay", "hello-ui", "workbuddy", "trae",
         "minimax", "availability", "account-rotation", "plugin-manager",
     }
 

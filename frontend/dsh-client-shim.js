@@ -140,24 +140,33 @@
       };
     },
     entries: function (key) { return slotEntries[key] || []; },
-    spec: function () { return { kind: 'slot' }; },
+    spec: function (key) {
+      return { key: key, kind: 'list', seat: 'list', store: {
+        create: function () { return { actions: { openSection: function () {} } }; }
+      } };
+    },
     $mount: function () {}
   };
 
   var localeDict = Object.create(null);
+  function translateKey(ns, key, params) {
+    var d = localeDict[ns] || {};
+    var val = (d.zh && d.zh[key]) || (d.en && d.en[key]);
+    if (typeof val === 'function') { try { return val(params || {}); } catch (e) {} }
+    if (typeof val === 'string') return val;
+    return String(key || '');
+  }
   var localeService = {
     register: function (ns, dict) {
       localeDict[ns] = dict || {};
       return function () { delete localeDict[ns]; };
     },
     bind: function (ns) {
-      return function (key, params) {
-        var d = localeDict[ns] || {};
-        var zh = (d.zh && d.zh[key]) || (d.en && d.en[key]);
-        if (typeof zh === 'function') { try { return zh(params || {}); } catch (e) {} }
-        if (typeof zh === 'string') return zh;
-        return String(key || '');
-      };
+      return function (key, params) { return translateKey(ns, key, params); };
+    },
+    resolveText: function (text) {
+      if (typeof text === 'function') { try { return text(); } catch (e) { return ''; } }
+      return typeof text === 'string' ? text : '';
     },
     t: function (key) { return String(key || ''); },
     translate: function (key) { return String(key || ''); },
@@ -179,7 +188,21 @@
       },
       on: function () { return function () {}; },
       logger: { info: function () {}, warn: function () {}, error: function () {} },
-      get: function () { return undefined; },
+      remoteAccess: {
+        whenAccess: function (key, cb) {
+          if (typeof cb === 'function') cb({ allowed: true, role: 'admin' });
+          return function () {};
+        }
+      },
+      fiber: { entry: function (name, fn) { if (typeof fn === 'function') fn(); return function () {}; } },
+      get: function (name) {
+        if (!name) return undefined;
+        if (String(name).indexOf('settings') >= 0) {
+          return { create: function () { return { actions: { openSection: function () {} } }; },
+                   entries: function () { return []; } };
+        }
+        return undefined;
+      },
       set: function () { return function () {}; },
       pluginId: pluginId,
       dispose: function () { while (disposers.length) { try { disposers.pop()(); } catch (e) {} } }

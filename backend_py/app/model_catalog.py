@@ -232,7 +232,7 @@ def platform_catalog() -> dict:
     return {"entries": entries, "summary": catalog_summary(entries)}
 
 
-DEFAULT_PROVIDER_ORDER = ("workbuddy", "trae", "minimax", "deepseek-web")
+DEFAULT_PROVIDER_ORDER = ("workbuddy", "trae", "minimax")
 
 
 def provider_order(data: dict | None = None) -> list[str]:

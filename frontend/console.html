@@ -2046,9 +2046,10 @@ async function loadDshPluginUi(id){
 function renderDshPluginUi(id){
   var host=document.getElementById('dsh-plugin-ui-root');if(!host)return;
   var shim=window.DshClientShim;if(!shim){host.innerHTML='<p class="muted">前端兼容层不可用</p>';return}
-  var html='<div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08)"><h4>前端 Slot 显示 · '+esc(id)+'</h4><div id="dsh-slot-main"></div><div id="dsh-slot-composer"></div><div id="dsh-slot-notice"></div></div>';
+  var html='<div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08)"><h4>前端 Slot 显示 · '+esc(id)+'</h4><div id="dsh-slot-main"></div><div id="dsh-slot-settings"></div><div id="dsh-slot-composer"></div><div id="dsh-slot-notice"></div></div>';
   host.innerHTML=html;
   var m=document.getElementById('dsh-slot-main');if(m)m.innerHTML=shim.renderSlotReact('main',id)||'<span class="muted">该插件未注册主面板 slot（或需要 DSH Web 桥接提供数据）。</span>';
+  var sess=document.getElementById('dsh-slot-settings');if(sess)sess.innerHTML=shim.renderSlotReact('settings.section')||'';
   var c=document.getElementById('dsh-slot-composer');if(c)c.innerHTML=shim.renderSlotReact('conversation.composer.dock')||shim.renderSlotReact('conversation.input.right')||'';
   var n=document.getElementById('dsh-slot-notice');if(n)n.innerHTML=shim.renderSlotReact('shell.quota-notice')||'';
 }

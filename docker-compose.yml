@@ -18,7 +18,7 @@ services:
         soft: 4096
         hard: 4096
     # 以宿主用户身份运行：写入凭据后文件属主不变，宿主仍可读写
-    user: "${PUID:-0}:${PGID:-0}"
+    user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       # 默认只监听本机；需要内网/公网访问时在 .env 设 MCP_BIND_ADDR（如 0.0.0.0）
       - "${MCP_BIND_ADDR:-127.0.0.1}:${MCP_PORT:-3100}:3100"
@@ -64,9 +64,12 @@ services:
       AUDIO_QUEUE_URL: ${AUDIO_QUEUE_URL:-}
       # DSH 模型供应插件桥接（不部署 DSH）：默认 off 只读；按需挂载宿主 profile 目录或配置 SSH
       DSH_PROFILE_DIR: ${DSH_PROFILE_DIR:-}
+      DSH_PROFILE_HOST_DIR: ${DSH_PROFILE_HOST_DIR:-}
       DSH_SSH_ALIAS: ${DSH_SSH_ALIAS:-}
       DSH_VERSION: ${DSH_VERSION:-0.3.0-rc.3}
-      DSH_WEB_ORIGIN: ${DSH_WEB_ORIGIN:-}
+      DSH_WEB_ORIGIN: http://127.0.0.1:3080
+      DSH_WEB_PROXY: http://172.21.0.1:3081
+      DSH_WEB_AUTH: ${DSH_WEB_AUTH:-}
       # 可选：如仍想用 外部聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
       # EXTERNAL_GATEWAY_URL: ${EXTERNAL_GATEWAY_URL:-}
       # EXTERNAL_GATEWAY_KEY_FILE: ${EXTERNAL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
@@ -76,6 +79,8 @@ services:
       # 容器以 root 运行以便可写挂载的凭据文件；如需降权可设 PUID/PGID
       PUID: ${PUID:-0}
       PGID: ${PGID:-0}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - credit-atlas-mysql
     # 可选：接入外部音频队列网络（通过 AUDIO_NETWORK 指定），默认只用 compose 内部网络
@@ -84,31 +89,11 @@ services:
       - ./release-src:/app/release-src:ro
       - ./plugins:/app/plugins:ro
       - ./data/plugins:/app/data/plugins:rw
+      - ${DSH_PROFILE_HOST_DIR:-/dev/null}:/host-dsh-profile:rw
+      - ${DSH_PLUGINS_HOST_DIR:-/home/fireabyss/31-Projects}:/home/fireabyss/31-Projects:ro
+      - ./frontend:/app/frontend:ro
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）
       # 注意：单个文件 bind mount 无法 rename（EBUSY），因此挂载目录
-  credit-atlas-frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    image: credit-atlas-frontend:0.2.1
-    container_name: credit-atlas-frontend
-    restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-      PORT: "8080"
-      API_TARGET: http://credit-atlas-mcp:3100
-      FRONTEND_LOG: /var/log/credit-atlas/frontend.log
-      # 页面同源 /api、/v1 由前端容器反代到后端容器，容器间按 Compose 服务名 DNS 寻址，不硬编码 IP
-    ports:
-      - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-18080}:8080"
-    volumes:
-      # 整个 /app 来自宿主 frontend/ 目录（内含 server.py + console.html）：
-      # 改宿主 frontend/console.html 即刻生效（server.py 每次请求都 read_bytes()），
-      # 不重建镜像、不重启容器。挂目录而非单文件，避免宿主替换 inode 后容器读到旧文件。
-      - ./frontend:/app:ro
-      - ./data/logs/frontend:/var/log/credit-atlas:rw
-    depends_on:
-      - credit-atlas-mcp
   credit-atlas-mysql:
     image: mysql:8.4.4
     container_name: credit-atlas-mysql

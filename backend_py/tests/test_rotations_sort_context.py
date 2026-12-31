@@ -213,7 +213,7 @@ def test_provider_order_from_config_and_defaults(monkeypatch):
     assert model_catalog.provider_order(store3)[:2] == ["trae", "workbuddy"]
     # 默认顺序覆盖全部平台：WorkBuddy → Trae → MiniMax → DeepSeek web
     store4 = {"settings": {}, "models": {"entries": []}}
-    assert model_catalog.provider_order(store4)[:4] == ["workbuddy", "trae", "minimax", "deepseek-web"]
+    assert model_catalog.provider_order(store4)[:4] == ["workbuddy", "trae", "minimax"]
 
 
 def test_same_name_sorted_by_version():

@@ -70,12 +70,16 @@ def bridge_info() -> dict:
         mode = "off"
     return {"bridgeMode": mode, "writable": mode != "off",
             "profileDir": pdir, "sshAlias": alias, "dsVersion": version,
-            "webOrigin": web_origin}
+            "webOrigin": web_origin, "webAuth": os.getenv("DSH_WEB_AUTH", "").strip()}
 
 
 def _local_root(profile_dir: str) -> Path:
     p = Path(profile_dir).expanduser()
     if not p.is_dir():
+        # 容器把宿主 profile 挂到 /host-dsh-profile；Dockerfile 默认 DSH_PROFILE_DIR 指向宿主路径
+        alt = Path("/host-dsh-profile")
+        if (os.getenv("DSH_PROFILE_HOST_DIR") or "").strip() and alt.is_dir() and (alt / "package.json").is_file():
+            return alt
         raise DshBridgeError("DSH_PROFILE_DIR 目录不存在", 503)
     return p
 
@@ -333,11 +337,32 @@ def validate_sha256(data: bytes, expected: str | None) -> None:
         raise DshBridgeError("sha256 校验失败", 400)
 
 
+def _bundle_root(pid: str) -> Path:
+    info = bridge_info()
+    root = _local_root(info["profileDir"])
+    link = root / "node_modules" / pid
+    if link.is_symlink():
+        target = Path(os.readlink(link))
+        if target.is_absolute():
+            cand = Path(str(target).lstrip("/"))
+            if (cand / "package.json").is_file():
+                return cand
+        else:
+            resolved = (link.parent / target).as_posix()
+            m = re.search(r"/31-Projects/([^/]+)$", resolved)
+            if m:
+                cand = Path("/home/fireabyss/31-Projects") / m.group(1)
+                if (cand / "package.json").is_file():
+                    return cand
+    return root / "node_modules" / pid
+
+
 def _parse_bundle_manifest(pid: str) -> dict:
     """从桥接目录读取 bundle 的 package.json 与 cordis.patch.yml。"""
-    info = bridge_info()
-    pj = _load_json(_read_text(f"node_modules/{pid}/package.json"))
-    patch_text = _read_text(f"node_modules/{pid}/cordis.patch.yml")
+    broot = _bundle_root(pid)
+    pj = _load_json((broot / "package.json").read_text(encoding="utf-8") if (broot / "package.json").is_file() else "")
+    patch_path = broot / "cordis.patch.yml"
+    patch_text = patch_path.read_text(encoding="utf-8") if patch_path.is_file() else ""
     rows = _load_patch(patch_text)
     insert = []
     for row in rows:
@@ -544,10 +569,22 @@ def client_asset(pid: str) -> tuple[bytes, str]:
         raise DshBridgeError("DSH 桥接未启用", 503)
     rel = f"node_modules/{pid}/lib/client.js"
     if info["bridgeMode"] == "local":
-        p = _local_root(info["profileDir"]) / rel
-        if not p.is_file():
-            raise DshBridgeError("插件前端产物不存在", 404)
-        return p.read_bytes(), "application/javascript; charset=utf-8"
+        root = _local_root(info["profileDir"])
+        link = root / "node_modules" / pid
+        probes = [root / rel]
+        if link.is_symlink():
+            target = Path(os.readlink(link))
+            if target.is_absolute():
+                probes.append(Path(str(target).lstrip("/")) / "lib" / "client.js")
+            else:
+                resolved = (link.parent / target).as_posix()
+                m = re.search(r"/31-Projects/([^/]+)$", resolved)
+                if m:
+                    probes.append(Path("/home/fireabyss/31-Projects") / m.group(1) / "lib" / "client.js")
+        for p in probes:
+            if p.is_file():
+                return p.read_bytes(), "application/javascript; charset=utf-8"
+        raise DshBridgeError("插件前端产物不存在", 404)
     code = ("import sys, pathlib; p=pathlib.Path(sys.argv[1])/sys.argv[2]; "
             "sys.stdout.buffer.write(p.read_bytes() if p.is_file() else b'')")
     try:

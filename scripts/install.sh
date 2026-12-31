@@ -81,7 +81,7 @@ for i in $(seq 1 60); do
     ver="$(printf '%s' "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
     if [ "$ver" = "$VERSION" ]; then
       say "就绪：版本 $ver ✔"
-      say "控制台 http://127.0.0.1:18080 （或 .env 中的 PUBLIC_BASE_URL）"
+      say "控制台 http://127.0.0.1:3100 （同源前端 + API）"
       exit 0
     fi
   fi

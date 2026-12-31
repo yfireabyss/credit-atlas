@@ -19,7 +19,7 @@ def get(platform: str) -> dict[str, Any] | None:
     hit = _HOOKS.get(key)
     if hit is not None or not key:
         return hit
-    # 别名：账号记录里 platform 可能是插件的显示名（如「DeepSeek web端」），而注册键是 id（deepseek-web）
+    # 别名：账号记录里 platform 可能是插件的显示名，而注册键是插件 id
     for hook in _HOOKS.values():
         if str(hook.get("platform") or "").strip().lower() == key:
             return hook
