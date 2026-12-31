@@ -1,7 +1,8 @@
 # Credit Atlas 开发架构（核心 / 插件边界权威文档）
 
-> 本文以当前代码为唯一依据（Python 3.12 + FastAPI + PyMySQL；`VERSION=0.2.6`；最新架构提交 `899e80a`「四个平台出站请求身份全部收敛到各自插件的统一底层服务」）。
+> 本文以当前源码为唯一依据（Python 3.12 + FastAPI + PyMySQL；`VERSION=0.2.6`；开发版标识 `0.2.6.<提交码>`）。
 > 凡本文写出的路径、函数、钩子、路由，均来自源码实读；未实现的能力不写入。
+> 配套文档：插件开发规范见 [`PLUGIN_SPEC.md`](PLUGIN_SPEC.md)，接口逐条见 [`../API_CONTRACT.md`](../API_CONTRACT.md)。
 
 ## 0. 一句话原则
 
@@ -11,7 +12,11 @@
 
 > **任何向上游供应商发出请求时，构造身份头、设备标识、签名、query 身份参数、Cookie / Bearer 装配的接口，一律位于对应平台插件内部；核心 `backend_py/app` 不含任何平台身份派生或平台请求头拼装代码，也不提供跨平台的「通用身份接口」给插件调用。**
 
-核心只在两处「经手」设备身份字段：账号行的 `device` / `deviceIdentity` 存取与 `device_identity` / `save_device_identity` 钩子转发（见 §5.2）。字段值从哪来、怎么派生、怎么塞进上游请求头，全部由插件决定。
+核心只在两处「经手」设备身份字段：账号行的 `device` / `deviceIdentity` 存取与 `device_identity` / `save_device_identity` 钩子转发（见 §4.3）。字段值从哪来、怎么派生、怎么塞进上游请求头，全部由插件决定。
+
+插件内部还有第二条硬边界：
+
+> **每个平台插件内部有且只有一个「统一底层身份服务」模块（`*_impl/identity.py` 或 `headers.py`）；该平台的其它模块一律不得自行拼装身份头或另建第二条身份派生路径。**
 
 ---
 
@@ -35,18 +40,34 @@
 | 任务 | 实现模块 | 职责 |
 |---|---|---|
 | `CHECKIN_TASK` | `checkins.checkin_scheduler_loop` | 自动签到错峰调度 |
-| `PROVIDER_TASK` | `provider_hub.tick_loop` | 每 60 秒调用各插件 `tick` 钩子（无状态维护） |
+| `PROVIDER_TASK` | `provider_hub.tick_loop` | 每 60 秒调用各插件 `tick` 钩子（免费窗口重激活等无状态维护） |
 | `POLL_TASK` | `collectors._poll_interval_loop` | 按 `POLL_MS`（默认 600000）采集余额/用量 |
 | `REFRESH_TASK` | `refresh_scheduler._refresh_scheduler_loop` | 按到期窗口裁定续期并调插件 `refresh` 白名单 |
 | `RATE_REFRESH_TASK` | `rate_refresh._rate_refresh_scheduler_loop` | 调插件 `fetch_rates` 汇总写回倍率 |
 | `MODEL_PROBE_TASK` | `account_probe._model_probe_scheduler_loop` | 模型级不可用记录到期清理与探测恢复 |
 | `KEEPALIVE_TASK` | `keepalive.keepalive_scheduler_loop` | 反代平台空闲心跳 |
+| `HOT_RELOAD_TASK` | `api._hot_reload_loop` | **每个 worker 各自监看插件目录，文件变化自动热加载**（见 §6.3） |
+
+### 1.2 账号可用性口径（单一权威）
+
+账号「实际可不可用」由 `accounts.account_health(acc, data, now_ms)` 统一计算，返回：
+
+```python
+{"state": "healthy|unprobed|invalid|cooldown|expired|disabled|absent|unknown",
+ "usable": bool, "reason": str}
+```
+
+判定顺序：`present` → `enabled` → `cooldownUntil` → `expiresAtMs` → **账号级 `accountAvailability` 记录** → `status`/`healthy`。
+
+- 不能只看 `healthy` 字段：它是上一次探活（常是 billing 探活）的残留，可能与对话通道的真实失效不一致。
+- `usable` 与 `gateway._account_dead` + `availability.blocked` 的口径一致；`/api/platform/overview` 的 `healthy`、`onlineAccountCount` 与前端「健康账号」KPI 全部以 `usable === true` 为准。
+- 前端 `healthBadge` 直接读 `healthState`，不再自行推断。
 
 ---
 
 ## 2. 核心提供的接口（HTTP）
 
-核心路由按域拆在 `backend_py/app/routers/*.py`（17 个模块、144 条 `@router.*` 路由，含 `/api/*` 与 `/v1/api/*` 双前缀等价别名）；`api.py` 按固定顺序 `include_router`，**含 `/v1/{rest:path}` 通配别名的 `health.router` 必须最后挂载**。
+核心路由按域拆在 `backend_py/app/routers/*.py`（18 个模块、262 条 `@router.*` 路由，含 `/api/*` 与 `/v1/api/*` 双前缀等价别名）；`api.py` 按固定顺序 `include_router`，**含 `/v1/{rest:path}` 通配别名的 `health.router` 必须最后挂载**。
 
 `/api/*` 与 `/v1/*` 为管理面与网关面两套前缀，插件不得注册 `/api/platform/*`、`/api/users`、`/api/auth/*`、`/v1/*` 等核心保留路由。
 
@@ -61,8 +82,8 @@
 | `routers/plugins.py` | `GET/POST /api/plugins`、`GET /api/plugins/{plugin_id}/detail`、`GET/PUT /api/plugins/{plugin_id}/config`、`PUT/PATCH/DELETE /api/plugins/{plugin_id}`、`POST /api/plugins/{plugin_id}/enable|disable`、`GET /api/ui/plugins`、`GET /api/ui/plugins/{plugin_id}/module`、`GET /api/hot-reload/status`、`POST /api/hot-reload/apply` | **插件管理 CRUD 与热加载（核心持有）** |
 | `routers/providers.py` | `GET/POST /api/platform/providers`、`PATCH/DELETE /api/platform/providers/{provider_id}` | 供应商清单与自定义供应商 |
 | `routers/platform_settings.py` | `GET/PATCH /api/platform/settings`、`GET /api/platform/models`、`PATCH /api/platform/models/{model_id}`、`POST /api/platform/models/bulk`、`GET /api/platform/auto-modes`、`PUT /api/platform/auto-modes/library`、`GET /api/platform/auto-modes/available`、`GET /api/platform/overview`、`POST /api/register` | 全局设置、模型目录与自动模式 |
-| `routers/accounts.py` | `GET /api/platform/accounts`、`POST /api/platform/accounts/import`、`PATCH/DELETE /api/platform/accounts/{account_id}`、`POST /api/platform/accounts/{account_id}/device`、`.../device-identity`、`.../device/rotate`、`.../checkin`、`.../probe`、`.../reauthorize`、`.../refresh`、`POST /api/platform/accounts/probe`、`.../model-probe`、`.../refresh`、`GET /api/platform/accounts/keepalive`、`POST /api/platform/accounts/keepalive/run`、`GET /api/platform/accounts/duplicates`、`POST /api/platform/accounts/duplicates/merge`、`GET/POST /api/platform/checkins`、`POST /api/platform/checkins/run`、`GET /api/logs/errors`、`GET /api/credentials` | 账号池控制面、设备身份存取、探测/签到/续期/保活调度入口 |
-| `routers/account_login.py` | `POST /api/platform/account-login/start`、`GET /api/platform/account-login/{login_id}`、`POST /api/platform/account-login/{login_id}/poll|cancel|code` | 授权会话框架（10 分钟 TTL） |
+| `routers/accounts.py` | `GET /api/platform/accounts`、`POST /api/platform/accounts/import`、`PATCH/DELETE /api/platform/accounts/{account_id}`、`POST .../device`、`.../device-identity`、`.../device/rotate`、`.../checkin`、`.../probe`、`.../reauthorize`、`.../refresh`、`POST /api/platform/accounts/probe`、`.../model-probe`、`.../refresh`、`GET /api/platform/accounts/keepalive`、`POST .../keepalive/run`、`GET .../duplicates`、`POST .../duplicates/merge`、`GET/POST /api/platform/checkins`、`POST /api/platform/checkins/run`、`GET /api/logs/errors`、`GET /api/credentials` | 账号池控制面、设备身份存取、探测/签到/续期/保活调度入口 |
+| `routers/account_login.py` | `POST /api/platform/account-login/start`、`GET /api/platform/account-login/{login_id}`、`POST .../{login_id}/poll|cancel|code` | 授权会话框架（10 分钟 TTL） |
 | `routers/gateway.py` | `GET /v1/models`（+ `/models`）、`POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`POST /v1/messages/count_tokens`、`GET/POST /v1/search`、`GET/POST /v1/web_search`、`POST /v1/audio/speech`、`POST /v1/audio/transcriptions` | **OpenAI / Anthropic 兼容网关与协议转换（核心持有）** |
 | `routers/virtual_keys.py` | `GET/POST /api/platform/virtual-keys`、`DELETE /api/platform/virtual-keys/{key_id}`、`POST .../{key_id}/restore`、`DELETE .../{key_id}/permanent`、`GET /api/platform/gateway/requests` | 虚拟 Key（`cp_...`）与请求日志 |
 | `routers/rotation.py` | `GET /api/platform/account-models`、`GET /api/platform/account-model-freezes`、`POST /api/platform/account-model-freezes/unfreeze|unfreeze-account|freeze|test`、`GET /api/platform/free-quota`、`POST /api/platform/free-quota/tick`、`GET /api/platform/audit`、`POST /api/platform/models/runtime/reset`、`GET /api/platform/web-search/status`、`GET /api/platform/account-availability` | 冻结、免费配额、审计、可用性 |
@@ -78,20 +99,21 @@
 
 | 模块 | 只做这件事 | 不得越界 |
 |---|---|---|
-| `api.py` | FastAPI 实例、middleware、lifespan、include_router、调度锁、旧函数名重导出 | 新路由不进 `api.py`，不写平台协议 |
+| `api.py` | FastAPI 实例、middleware、lifespan、include_router、调度锁、插件自动热加载循环、旧函数名重导出 | 新路由不进 `api.py`，不写平台协议 |
 | `api_deps.py` | 公共依赖：`_json`/`_err`/`_body`/`_require_admin`/`_require_auth`/`_identify`、CORS | 不写业务逻辑 |
-| `accounts.py` | 账号身份与查找唯一实现：`find_account`/`find_account_by_any`/`account_identity_keys`/`find_duplicate_accounts`/`deduplicate_accounts`/`grant_account_keys`/`accounts_for_platform` | 其它模块不内联「遍历 accounts 找 id」 |
+| `accounts.py` | 账号身份与查找唯一实现：`find_account`/`find_account_by_any`/`account_identity_keys`/`find_duplicate_accounts`/`deduplicate_accounts`/`grant_account_keys`/`accounts_for_platform`/`account_health`/`_decorate_accounts` | 其它模块不内联「遍历 accounts 找 id」 |
 | `platform_state.py` | JSON 存储统一入口：`get_platform`/`save_platform`/`update_platform`（原子读改写 + 跨进程写锁）/`get_settings` | 其它模块不直接 `open(platform.json)` |
-| `gateway.py` | 统一转发引擎 `_relay_provider`：虚拟 Key 鉴权、模型目录路由、选号/冷却/并发槽/会话亲和、流式首块确认、keep-alive、失败冷却与账号-模型冻结、请求日志 | **不写平台请求头、不写平台身份、不写平台协议细节** |
+| `gateway.py` | 统一转发引擎 `_relay_provider`：虚拟 Key 鉴权、模型目录路由、选号/冷却/并发槽/会话亲和、流式首块确认、keep-alive、失败分类与冻结、请求日志 | **不写平台请求头、不写平台身份、不写平台协议细节** |
+| `availability.py` | 不可用列表唯一实现：`classify_failure`/`mark_unavailable`/`blocked`/`clear`/`clear_on_success`/`list_rows`/`reset_all`/`on_probe_ok` | 不自己判断账号该不该打 |
 | `security.py` | 鉴权 / JWT / PBKDF2 / 会话 / RBAC | — |
 | `plugin_manager.py` | 插件加载、校验、隔离、路由注册、配置校验、provider 钩子暂存提交 | — |
 | `plugin_runtime.py` | `PLUGIN_MANAGER`/`PLUGIN_RESULT`/`HOT_RELOAD_STATE`/`APP`、`reload_plugins`/`register_plugin_routes`/`dispatch_plugin_route`/`find_ui_module` | `api.py` 只调用 |
 | `provider_hub.py` | 供应商钩子注册表：`register`/`get`/`all`/`clear`/`tag_of`/`display_name`/`get_model_probe`/`tick_loop` | 只存钩子，不执行平台协议 |
 | `rotation_hub.py` | 轮换引擎扩展点：`register`/`clear`/`get`/`order_accounts`/`record_rotation`/`resolve_policy` | 策略实现在 `plugins/py/account_rotation.py` |
 | `rotation_fallback.py` | 轮换插件缺席时的兜底选号（积分余额最多优先） | — |
-| `checkins.py`、`keepalive.py`、`account_probe.py`、`rate_refresh.py`、`model_sync.py`、`refresh_scheduler.py`、`collectors.py`、`model_catalog.py`、`provider_state.py`、`local_gateway.py`、`store.py`、`db.py`、`config.py`、`cache_store.py`、`data_paths.py`、`error_log.py`、`protocols.py`、`audio.py`、`token_store.py`、`_token_crypto.py`、`version.py`、`update_check.py`、`availability.py` | 各自领域服务，职责见源码 docstring | 详见 `docs/PLUGIN_SPEC.md` §8 |
+| `checkins.py`、`keepalive.py`、`account_probe.py`、`rate_refresh.py`、`model_sync.py`、`refresh_scheduler.py`、`collectors.py`、`model_catalog.py`、`provider_state.py`、`local_gateway.py`、`store.py`、`db.py`、`config.py`、`cache_store.py`、`data_paths.py`、`error_log.py`、`protocols.py`、`audio.py`、`token_store.py`、`_token_crypto.py`、`version.py`、`update_check.py` | 各自领域服务，职责见源码 docstring | 详见 `docs/PLUGIN_SPEC.md` §8 |
 
-**核心不存在 `device.py`**（通用设备身份派生模块已删除，`c044726`）。设备身份全部下沉平台插件。
+**核心不存在 `device.py`**（通用设备身份派生模块已删除）。设备身份全部下沉平台插件。
 
 ### 2.3 核心内部 API 约定
 
@@ -172,17 +194,18 @@
 
 ### 4.1 硬规则
 
-1. **向上游供应商发请求时的「身份赋予」全在插件**：构造 `Authorization` / `X-Ide-Token` / `X-Device-Token` / `x-device-id` / `x-machine-id` / `x-device-id` / `yy`+`x-timestamp`+`x-signature` / query 身份参数 / Cookie 头 / `Origin` / `Referer` / `User-Agent` / trace 头，全部在对应 `*Impl` 模块里完成。
-2. **核心网关只做虚拟 Key 鉴权与通用转发**：`gateway.py` 对调用方校验 `cp_...`，对上游仅透传插件 `prepare_account` / `stream_attempt` / `complete_attempt` 产出的请求与归一化 SSE chunk；核心不生成任何平台身份头。
-3. **核心 `backend_py/app` 无 `device.py`、无通用 `device` 派生函数、无 `core("device")` 入口**。设备身份派生在插件里，账号行的 `device` 字段只是插件派生结果的持久化容器。
-4. 插件内部同样不得各模块自行拼头：每个平台有唯一底层身份服务，其它模块必须调用它。
+1. **向上游供应商发请求时的「身份赋予」全在插件**：构造 `Authorization` / `X-Ide-Token` / `X-Device-Token` / `x-device-id` / `x-machine-id` / `yy`+`x-timestamp`+`x-signature` / query 身份参数 / Cookie 头 / `Origin` / `Referer` / `User-Agent` / trace 头，全部在对应 `*_impl` 模块里完成。
+2. **每个平台的唯一身份服务**：一个平台的请求头、设备标识、签名、query 身份参数只能由它自己的统一身份服务产出。插件内其它模块（`direct.py`、`probe.py`、`collect.py`、`checkin.py`、`login.py`、`refresh.py`）一律调用它，**不得就地拼头，也不得另建第二条派生路径**。
+3. **核心网关只做虚拟 Key 鉴权与通用转发**：`gateway.py` 对调用方校验 `cp_...`，对上游仅透传插件 `prepare_account` / `stream_attempt` / `complete_attempt` 产出的请求与归一化 SSE chunk；核心不生成任何平台身份头。
+4. **核心 `backend_py/app` 无 `device.py`、无通用 `device` 派生函数、无 `core("device")` 入口**。设备身份派生在插件里，账号行的 `device` 字段只是插件派生结果的持久化容器。
+5. **自检只能走平台自己的 API**：验证与探活必须走 `/api/platform/*` 或 `/v1/chat/completions`（网关），禁止写临时脚本直接打上游。
 
 ### 4.2 四个平台的统一身份服务（唯一出处）
 
 | 平台 | 唯一身份服务文件 | 提供什么 | 约束来源 |
 |---|---|---|---|
 | WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | `read_salt` / `ensure_salt` / `derive_device_id` / `device_identity_pair` / `identity_headers` / `device_headers` / `trace_headers` / `chat_headers` / `billing_headers` / `auth_headers` / `search_headers` / `refresh_headers` / `catalog_headers` / `busy_headers` / `growth_*_headers` | 逐字段对齐官方 WorkBuddy 桌面客户端 5.11.6；`X-Device-Token` 由官方 Turing Shield SDK 签出，core 不碰 |
-| Trae | `plugins/py/trae_impl/identity.py` | `read_trae_identity` / `read_trae_cli_identity` / `resolve_trae_identity` / `identity_headers` / `checkin_device_id_of` / `machine_id_of` / `device_id_of` / `trae_account_id` / `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` / `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` / `login_device_params` | 桌面 `storage.json` → CLI `crash-reporter-id` 持久化状态；CRT 身份在容器内首次生成后固定 |
+| Trae | `plugins/py/trae_impl/identity.py` | `read_trae_identity` / `read_trae_cli_identity` / `resolve_trae_identity` / `identity_headers` / `checkin_device_id_of` / `checkin_device_id` / `machine_id_of` / `device_id_of` / `credential_device_id` / `trae_account_id` / `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` / `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` / `login_device_params` | 桌面 `storage.json` → CLI `crash-reporter-id` 持久化状态；CRT 身份在容器内首次生成后固定 |
 | MiniMax | `plugins/py/minimax_impl/identity.py` | `json_headers` / `profile_headers` / `probe_headers` / `collect_headers` / `media_headers` / `websocket_headers` / `oauth_headers` / `profile_request` / `relay_headers` / `signin_signed_request` | 对齐 DSH 原生 `dsh-minimax-connect@0.2.0`；cn 区签到必须带 `yy`/`x-timestamp`/`x-signature` 与有序 query |
 | DeepSeek web | `plugins/py/deepseek_web_impl/direct.py` | `anonymous_headers` / `_auth_headers`（并附 `x-device-id`、Cookie、`Bearer`） | `x-device-id` 必须与登录浏览器 `localStorage["deepseek-device-id:chat"]` 逐字一致；缺失时显式报错，不降级造假 UUID |
 
@@ -208,15 +231,35 @@
 | 采集 | `collectors.run_poll_once` 先写 `balances` 再调 `collect_usage` | `collect_balances` / `collect_usage` 返回行 |
 | 保活 | `keepalive.keepalive_scheduler_loop` 空闲判定与记账 | `keepalive(account)` 一次只读协议请求 |
 | 费率 | `rate_refresh.refresh_platform_rates` 汇总写回 | `fetch_rates()` 只读目录 |
+| 免费窗口 | `provider_hub.tick_loop` 每 60 秒调插件 `tick` | WorkBuddy 插件 `free_quota_tick`：到点发一次最小请求重启 24h 计时 |
 | 转发 | `gateway._relay_provider` 选号、亲和、并发、冷却、冻结、流式 | `prepare_account`/`stream_attempt`/`complete_attempt` |
 
 各调度开关在 `DATA_DIR/settings.json`（经 `platform_state.get_settings` 读写），与运行态 `platform.json` 分离；`platform.json` 的写由 `platform_state.update_platform` 持跨进程写锁。
 
-### 5.2 数据归属（一类数据只放一处）
+### 5.2 不可用与轮换的粒度规则（高频坑，务必遵守）
+
+| 上游失败 | 归类 | 粒度 | 恢复方式 |
+|---|---|---|---|
+| 401 凭据级失效（`invalid token`、APISIX `401 Authorization Required`、WorkBuddy `code=11140` 账号受限） | `auth` | **账号级**（`modelKey="*"`） | 重新授权 / 探测通过 |
+| 401 单模型权限类 | `auth` | 账号+模型 | 到期自动放行 |
+| 429 频率限制（`code=6004`） | `rate_limit` | 账号+模型 | 上游给的重置时间或默认冷却 |
+| **免费模型额度用尽（`code=14018`）** | `rate_limit` | **账号+该免费模型** | 24 小时免费窗口（`_free_quota_recover_ms`） |
+| **收费模型余额不足（`402` / `insufficient_balance`）** | `balance` | **账号级**（免费模型除外） | 充值或探测 |
+| 平台禁言 | `muted` | 账号级 | 上游解封时间 |
+| 其它临时失败 | `transient` | 账号+模型 | 短冷却 |
+
+关键约束：
+
+- `availability.blocked(data, acc, model_id, is_free=True)` 对**账号级 `balance` 记录放行**——免费额度与付费余额互不影响。
+- 免费模型的额度用尽**永远不得写成账号级 `balance`**：`gateway._note_unavailable` 在 `kind == "balance"` 且模型免费时改写为 `rate_limit` + 模型级。
+- 模型级 `auth` 记录带 `recoverAtMs`，到期自动放行；只有 `recoverAtMs == 0` 的账号级记录才永久阻塞。
+- `accountModelFreeze`（账号+模型冻结看板）同样按模型粒度，`_model_frozen` 只看 `frozenUntil > now`。
+
+### 5.3 数据归属（一类数据只放一处）
 
 | 数据 | 位置 | 写入者 |
 |---|---|---|
-| 账号池、模型目录、虚拟 Key、上游、签到历史、轮换状态、模型冻结 | `DATA_DIR/platform.json` | 核心 `platform_state.py` |
+| 账号池、模型目录、虚拟 Key、上游、签到历史、轮换状态、模型冻结、免费额度窗口 | `DATA_DIR/platform.json` | 核心 `platform_state.py` |
 | 设置（与运行态分离） | `DATA_DIR/settings.json` | 核心 `platform_state.get_settings` |
 | 用户、权限、API Key、会话、认证设置、插件状态 | `users.json`、`apikeys.json`、`rbac.json`、`sessions.json`、`auth-settings.json`、`plugin-manager.json`、`plugin-configs.json` | 核心 `security.py` / `plugin_manager.py` |
 | 平台凭据（token / vault / 池）与设备盐 | `DATA_DIR/credentials/`（WorkBuddy vault、Trae CLI 身份状态、`.minimax-code-pool.json`、`deepseek-web.json`） | 对应平台插件原子写回；核心不存明文 |
@@ -228,19 +271,49 @@
 
 ---
 
-## 6. 网关与控制台
+## 6. 网关、控制台与热加载
+
+### 6.1 网关
 
 - 对外供应商名称统一为 **Credit Atlas**（`/v1/models` 的 `owned_by`）。
 - 虚拟 Key `cp_...` 只存 `sha256`，`gateway` 用 `hmac.compare_digest` 比对且检查未冻结；管理面用 15 分钟 JWT + HttpOnly `ct_refresh` Cookie 单次轮换。
 - `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`、`/v1/search`、`/v1/web_search`、`/v1/audio/*` 全在核心 `routers/gateway.py` + `protocols.py` + `audio.py`；异常对外只返回中性错误码，不暴露账号/平台/尝试次数。
+- 自动档（`auto-free` / `auto-speed` / `auto-performance`）逐个尝试候选模型，任一成功即返回；全部失败才报错。
+
+### 6.2 控制台
+
 - 控制台 `frontend/console.html` 单文件，由 `credit-atlas-frontend`（18080）提供并反代 `/api`、`/v1`、`/mcp`、`/models`、`/chat/completions`、`/responses`；后端 3100 根路径跳转前端。
+
+### 6.3 热加载与免重启部署（当前架构的重要一节）
+
+容器通过 bind mount 暴露了三处可热更目录：
+
+| 宿主路径 | 容器内 | 挂载方式 | 变更后如何生效 |
+|---|---|---|---|
+| `./plugins` | `/app/plugins`（`PLUGIN_DIR=/app/plugins/py`） | `:ro` | 插件自动热加载（见下），**不重建镜像、不重启容器** |
+| `./frontend` | `/app:/app`（前端容器） | `:ro` | `server.py` 每次请求 `read_bytes()`，**即刻生效** |
+| `./data` | `/app/data` | `:rw` | 运行时数据，本来就不在镜像里 |
+| `./release-src` | `/app/release-src` | `:ro` | 容器内回报提交号用 |
+
+热加载机制：
+
+1. `api._hot_reload_loop`：每个 worker 各自持有任务，每 2～10 秒检查 `PluginManager.needs_reload()`（文件清单 + 大小 + mtime 指纹）；变化即 `reload_plugins(force=False, app=app)` 并重挂插件路由。
+2. `POST /api/hot-reload/apply`：人工触发一次强制重载（`{dryRun?}`）。
+3. `PluginManager.load()` 的 `on_load` 阶段先暂存路由与 provider 钩子，成功才提交；失败整体回滚并隔离该插件。
+
+部署侧对应改造（`scripts/update.sh`）：
+
+- 比对备份目录与新源码：**只有镜像内 COPY 的内容**（`backend_py/app`、`backend_py/Dockerfile`、`backend_py/requirements.txt`、`VERSION`）变化才 `docker compose up -d --build` 重建并重启服务容器。
+- 其余情况（只改 `plugins/`、`frontend/`、`deploy/`、`scripts/`）**不重建、不重启**，脚本自动登录后调 `/api/hot-reload/apply` 完成插件热加载。
+- `replace_dir()` 保留挂载点目录 inode：只清空目录内部内容再拷入新文件。**绝不能 `rm -rf` 掉 `plugins/`、`frontend/` 目录本身**——那会让容器内的 bind mount 变成已删除 inode，容器里目录瞬间为空、插件全灭。
 
 ---
 
 ## 7. 扩展新功能自检
 
-1. 是不是「向上游供应商发请求时要带身份/设备/签名」？→ **必须写进对应平台插件的 `*Impl/identity.py`（或 `headers.py` / `direct.py`）**，核心不得新增通用身份模块。
+1. 是不是「向上游供应商发请求时要带身份/设备/签名」？→ **必须写进对应平台插件的唯一身份服务**（`*_impl/identity.py` 或 `headers.py`），核心不得新增通用身份模块。
 2. 是不是协议级单账号能力（登录、探测、签到、刷新、采集、设备派生）？→ 写进对应供应商插件并注册 `provider_hub` 钩子。
 3. 是不是跨账号调度、窗口判断、权限、缓存、存储？→ 写进核心对应领域模块，并在 §2.2 与 `docs/PLUGIN_SPEC.md` §8 登记边界。
 4. 是否重复实现「遍历 accounts 找账号」「打开 platform.json」「拼平台请求头」？→ 一律改为调用 `accounts.py`、`platform_state.py`、插件统一身份服务。
-5. 改代码后运行 `python3 scripts/gen_manifest.py` 与 `bash scripts/guard.sh`；`main` 分支不改 `VERSION`，发版规则见 `AGENTS.md`。
+5. 是不是「失败粒度」？→ 免费模型的额度用尽只封该账号该模型；只有收费模型的余额不足才封整个账号。
+6. 改代码后运行 `python3 scripts/gen_manifest.py` 与 `bash scripts/guard.sh`；`main` 分支不改 `VERSION`，发版规则见 `AGENTS.md`。

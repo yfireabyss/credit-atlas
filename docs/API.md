@@ -46,7 +46,7 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/platform/accounts` | 账号列表（凭据不返回明文） |
+| `GET /api/platform/accounts` | 账号列表（凭据不返回明文）；每行含 `healthState`/`usable`/`healthReason` |
 | `POST /api/platform/accounts/import` | 手动导入凭据；成功后核心立即探测与签到一次 |
 | `PATCH /api/platform/accounts/{id}` | 修改启停、优先级、权重、签到开关、`device` 字段 |
 | `DELETE /api/platform/accounts/{id}` | 删除账号并移除凭据 |
@@ -93,6 +93,8 @@
 
 `GET/POST /api/plugins`、`GET /api/plugins/{plugin_id}/detail`、`GET/PUT /api/plugins/{plugin_id}/config`、`PUT/PATCH/DELETE /api/plugins/{plugin_id}`、`POST /api/plugins/{plugin_id}/enable|disable`、`GET /api/ui/plugins`、`GET /api/ui/plugins/{plugin_id}/module`、`GET /api/hot-reload/status`、`POST /api/hot-reload/apply`。
 
+**插件代码变更不需要重启容器**：后端每个 worker 每 2～10 秒自动检测插件目录指纹并热加载；也可 `POST /api/hot-reload/apply` 立即应用。
+
 ## 4. 插件提供的接口
 
 完整列表见 [`API_CONTRACT.md`](../API_CONTRACT.md) §2.2 与 [`PLUGIN_SPEC.md`](PLUGIN_SPEC.md) §5。要点：
@@ -129,17 +131,29 @@ curl http://localhost:3100/v1/chat/completions \
 |---|---|---|
 | 400 | `invalid_json` / `invalid_context_length` / `invalid_reasoning_effort` | 请求参数错误 |
 | 401 | `invalid_key` | 虚拟 Key 无效或已冻结 |
+| 402 | `insufficient_balance` | **收费模型**余额不足（该账号整体退出轮换） |
 | 403 | `gateway_disabled` / `insufficient_scope` / `auto_mode_disabled` / `web_search_disabled` | 权限或开关关闭 |
 | 404 | `model_not_found` / `not_found` | 模型未暴露或路径不支持 |
 | 409 | `model_not_enabled` | 模型在目录中但平台绑定未启用 |
 | 413 | `body_too_large` | 请求体超过 10MB |
-| 429 | `rate_limited` / `budget_exceeded` / `free_quota_exhausted` / 上游 429 | 限流、预算或免费额度用尽 |
+| 429 | `rate_limited` / `budget_exceeded` / `free_quota_exhausted` / `free_quota_exhausted` | 限流、预算或免费额度用尽 |
 | 429/503 | `model_unavailable` | 所有候选平台/账号均无法回答，对外只给中性错误码 |
-| 503 | `search_unavailable` / `web_search_no_account` / `web_search_failed` | 搜索不可用 |
+| 503 | `search_unavailable` / `web_search_no_account` / `web_search_failed` / `upstream_auth_invalid` | 搜索不可用 / 上游凭据失效 |
 | 500 | `upstream_error` / `internal_error` | 未预期异常 |
 
 对外错误响应**不暴露内部调度细节**（账号名/ID、平台归属、尝试次数、冷却或轮换状态）；成功响应亦剔除上游注入的内部轮换提示行。
 
-### 5.5 流式转发
+### 5.5 失败粒度（关键行为契约）
+
+| 上游情形 | 影响范围 | 说明 |
+|---|---|---|
+| **免费模型额度用尽（`code=14018`）** | 只该账号的该免费模型 | 该账号的其它模型照常可用；该模型的其它账号照常可用 |
+| **收费模型余额不足（402 / `insufficient_balance`）** | 该账号全部模型（免费模型除外） | 账号级 `balance` 记录 |
+| 429 频率限制 | 该账号该模型 | 模型级冻结，按上游重置时间 |
+| 401 凭据失效 / 账号受限（WorkBuddy `code=11140`） | 整个账号 | 账号级 `auth`，等重新授权或探测恢复 |
+
+免费模型的额度耗尽**不会**把整个账号写进不可用账号清单；这是核心 `availability.blocked(..., is_free=True)` 与 `gateway._note_unavailable` 的统一口径。
+
+### 5.6 流式转发
 - 上游 SSE 逐块转发，不缓存整段；响应头/正文尚未写出时才切换上游或账号；流式一旦开始不拼接第二个上游。
 - `chargeTokens` 按 `usage.prompt_tokens/input_tokens` 与 `completion_tokens/output_tokens` 统计并扣减虚拟 Key 预算。

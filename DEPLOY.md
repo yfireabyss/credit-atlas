@@ -31,12 +31,12 @@ cd credit-atlas
 | `JWT_SECRET` | 登录令牌签名密钥 | 安装脚本随机生成 |
 | `MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` | MySQL 连接与初始化 | 安装脚本随机生成密码 |
 | `PUBLIC_BASE_URL` | 对外服务地址（回调与展示用） | `http://localhost:3100` |
-| `MCP_BIND_ADDR` / `MCP_PORT` | 后端监听地址与端口 | `127.0.0.1` / `3100` |
-| `FRONTEND_BIND_ADDR` / `FRONTEND_PORT` | 前端监听地址与端口 | `127.0.0.1` / `18080` |
-| `MYSQL_DATA_DIR` | MySQL 数据卷在宿主的路径 | `./mysql-data` |
+| `POLL_MS` | 积分采集间隔（毫秒） | `600000`（10 分钟） |
+| `HOT_RELOAD_INTERVAL_MS` | 插件热加载检测间隔（毫秒，上限 10 秒） | `60000` |
+| `WEB_UPSTREAM_TIMEOUT_MS` | 上游请求读超时（毫秒） | `300000` |
 | `UPDATE_REPO` | 更新检测的发布仓库（`owner/name`） | `yfireabyss/credit-atlas` |
 | `UPDATE_GITHUB_TOKEN` | 可选只读令牌，用于提高 GitHub API 速率额度 | 空 |
-| `AUDIO_QUEUE_URL` 等 | 可选的 TTS/ASR 上游队列 | 空（音频接口返回 503） |
+| `COMFYFLEET_URL` | 可选的 TTS/ASR 上游队列 | 空（音频接口返回 503） |
 
 完整的可选变量与说明见 [docs/UPDATE.md](docs/UPDATE.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 
@@ -44,20 +44,28 @@ cd credit-atlas
 
 - 控制台：`http://<你的地址>:18080`
 - 后端 API：`http://<你的地址>:3100`
-- 健康检查：`GET /health`，返回 `ok`、`version`、`manifestFiles` 等。
-
-默认只监听 `127.0.0.1`。需要从其他主机访问时，在 `.env` 设置 `MCP_BIND_ADDR=0.0.0.0` 与 `FRONTEND_BIND_ADDR=0.0.0.0`，并自行配置 TLS 与访问控制（见 [SECURITY.md](SECURITY.md)）。
+- 健康检查：`GET /health`，返回 `ok`、`version`、`commit`、`build`、`pluginSummary` 等。
 
 ## 凭据导入
 
 平台账号凭据可通过控制台「账号管理 → 添加账号」导入，或把凭据文件放入 `DATA_DIR/credentials/` 后在控制台续期。凭据目录不进入版本库。
+
+> `credentials/` 必须以**目录**方式挂载进容器：单个文件 bind mount 无法 `rename`，凭据原子写回会报 `EBUSY`。
 
 ## 更新
 
 ```bash
 ./scripts/update.sh --check          # 检查是否有新版本
 ./scripts/update.sh                  # 更新到最新 Release（校验 + 自动回滚）
-./scripts/update.sh --version 0.2.2  # 更新到指定版本
+./scripts/update.sh --version 0.2.6  # 更新到指定版本
+./scripts/update.sh --channel dev    # 部署 main 分支最新提交
 ```
+
+**是否重启容器由改动范围决定**：
+
+| 改动 | 容器 | 生效方式 |
+|---|---|---|
+| `plugins/**`、`frontend/**` | **不重启** | 插件热加载 / 前端每次请求读盘 |
+| `backend_py/app/**`、`Dockerfile`、`requirements.txt`、`VERSION` | 重建并重启 | 镜像内代码 |
 
 详见 [docs/UPDATE.md](docs/UPDATE.md)。更新只替换源码与镜像，不会触碰 `data/`、凭据、`.env` 与 MySQL 数据卷。

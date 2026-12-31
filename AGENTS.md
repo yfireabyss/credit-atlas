@@ -3,7 +3,7 @@
 ## 技术栈
 
 - 后端：Python 3.12 + FastAPI + PyMySQL，入口 `backend_py/app/main.py`。
-- 容器：`backend_py/Dockerfile`（`python:3.12-slim`），镜像 `credit-atlas-mcp:0.2.1`。
+- 容器：`backend_py/Dockerfile`（`python:3.12-slim`），Compose 服务名 `credit-atlas-mcp`。
 - 前端静态容器 `credit-atlas-frontend`（Python 标准库静态服务 + 反向代理，`API_TARGET=http://credit-atlas-mcp:3100`）。
 - 数据库容器 `credit-atlas-mysql`（MySQL，`credit_mcp` 库）。
 - 容器间一律按 Compose 服务名 DNS 寻址：`credit-atlas-mysql:3306`、`http://credit-atlas-mcp:3100`，禁止在源码中硬编码容器 IP。
@@ -168,17 +168,20 @@ bash scripts/update.sh --channel release      # 部署 release 分支最新提�
   对外标识为 `0.2.6.<提交码>`（`/health` 的 `build` 字段）。
 - 用途：改完代码当天就能上线，不必为每次改动发一个 Release。
 
-### update.sh 内部流程（8 步）
+### update.sh 内部流程（按需重建）
 
 1. 解析目标（版本号或分支 → 提交号）。
 2. 比对内容身份：版本号 + 提交号都相同 → 直接退出，不重建。
 3. 取发布包/源码包，校验 SHA256 与源码指纹。
 4. 备份当前代码到 `.update-backups/<时间戳>-<旧版本>/`（不含 data/）。
-5. 原子替换源码（只换代码目录与 VERSION 等文件）。
+5. 替换源码（`replace_dir()` **保留挂载点目录 inode**，只替换内部内容——`plugins/`、`frontend/` 是 bind mount，删目录会让容器内目录变空、插件全灭）。
 6. 写 `COMMIT`（部署目录 + `release-src/`），供容器回报提交号。
-7. `docker compose up -d --build`，随后 `docker compose restart`（frontend 目录是 bind mount，
-   整目录替换后 inode 会变，不重启会报「页面加载失败 [Errno 2]」）。
+7. **按变更范围决定是否重建**：
+   - 只有镜像内文件变化（`backend_py/app`、`backend_py/Dockerfile`、`backend_py/requirements.txt`、`VERSION`）→ `docker compose up -d --build` 重建并重启服务容器；
+   - 只改 `plugins/`、`frontend/`、`deploy/`、`scripts/` → **不重建、不重启**，脚本自动登录后调 `POST /api/hot-reload/apply` 完成插件热加载（前端每次请求读盘，天然即时生效）。
 8. 健康闸门：轮询 `/health`，版本号一致、提交号一致才算就绪；否则回滚。
+
+> 插件代码本身还带自动热加载：后端每个 worker 每 2～10 秒检测插件目录指纹，变化即自动重载并重挂路由。
 
 ### 失败回滚
 

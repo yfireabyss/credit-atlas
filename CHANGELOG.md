@@ -1,5 +1,50 @@
 # 变更记录
 
+## [0.2.6.ROTATE] - 2026-12-31 · 未发布
+
+### 修复「免费模型额度用尽把整个账号踢出轮换」+ 删除 manualOnly + 免重启热更新
+
+- **失败粒度修正（核心）**：
+  - `gateway._note_unavailable`：免费模型（`creditMultiplier == 0`）遇到 `code=14018`「额度已用尽」时，
+    原先写成**账号级 `balance`** 记录 → 整个账号退出轮换，其它账号的轮换也被拖累。
+    现改为**账号 + 该免费模型**的 `rate_limit` 记录；账号级 `balance` 只留给**收费模型**的余额不足。
+  - `availability.blocked`：账号级 `balance` 记录对免费模型继续放行（免费额度与付费余额互不影响）。
+  - `availability.blocked`：模型级 `auth` 记录带 `recoverAtMs`，到期自动放行；只有 `recoverAtMs == 0`
+    的账号级记录才永久阻塞。
+  - `gateway._public_upstream_error`：免费模型的额度耗尽对外返回 `429 free_quota_exhausted`，
+    不再误报 `402 insufficient_balance`（余额不足）。
+  - `gateway._free_quota_recover_ms`：免费模型额度耗尽的冻结时长改为 24 小时（对齐免费窗口），
+    上游给了重置时间则用上游的。
+- **免费窗口自动激活可用**：`workbuddy_impl/free_quota.py` 在窗口到期后
+  - 跳过账号已停用/已失效/该账号该模型仍在不可用列表中的账号，不盲打上游；
+  - 激活成功后立即解除该账号该模型的模型级不可用记录与冻结记录，账号真正回到轮换；
+  - 遇到 `11140`（账号受限）或 `401` 时把账号标记为失效并把窗口顺延 24 小时，不再每 30 分钟重试。
+- **删除 `manualOnly` 机制**：该标记会让后台巡检、自动签到、续期、免费窗口全部跳过账号，
+  实际用途有限且与「账号池自动可用」目标冲突，已从 `checkins.py`、`refresh_scheduler.py`、
+  `account_probe.py`、`routers/accounts.py`、WorkBuddy 免费窗口与线上数据中彻底移除。
+- **插件统一身份服务收口**：WorkBuddy / Trae / MiniMax / DeepSeek web 四个平台的出站请求身份
+  （请求头、设备标识、签名、query 身份参数、Cookie）全部收敛到各自插件的**唯一**底层服务：
+  - `workbuddy_impl/headers.py`（新增 `device_identity_pair` / `auth_headers` / `search_headers`）
+  - `trae_impl/identity.py`（新增 `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` /
+    `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` /
+    `login_device_params` / `credential_device_id`）
+  - `minimax_impl/identity.py`（新建：headers、OAuth、签到签名 `yy`/`x-timestamp`/`x-signature` 与有序 query）
+  - `deepseek_web_impl/direct.py`（新增 `anonymous_headers`）
+  - 删除 Trae 里的 `device_id_of(...) or uid`、`machine_id_of(...) or sha256(uid)` 两条兜底身份路径。
+- **部署免重启**：
+  - `update.sh` 改为**按变更范围判定**：只有镜像内文件（`backend_py/app`、Dockerfile、requirements、VERSION）
+    变化才重建并重启；只改 `plugins/`、`frontend/` 则不重建、不重启，改完自动调 `/api/hot-reload/apply`。
+  - 修复 `replace_dir()` 删掉 bind mount 挂载点目录的隐患：现在保留目录 inode，只替换内部内容
+    （此前会把容器内 `/app/plugins` 变成空目录、插件加载数从 13 掉到 0）。
+  - 后端新增 `api._hot_reload_loop`：每个 worker 每 2～10 秒检测插件目录指纹，变化即自动热加载。
+- **账号健康度口径统一**：账号列表与总览统一按 `accounts.account_health` 的
+  `healthState` / `usable` / `healthReason` 判定，与网关实际选号口径一致。
+- **Trae 设备身份持久化**：容器内 CLI 身份首次生成后落盘（`data/.trae-cli-identity.json`），
+  容器重建后 `machineId` / `deviceId` 不再变化。
+- **文档**：按最新架构全量重写 `docs/ARCHITECTURE.md`、`docs/PLUGIN_SPEC.md`、`API_CONTRACT.md`、
+  `docs/API_SPEC.md`、`docs/API.md`、`docs/OPERATIONS.md`、`docs/UPDATE.md`、`docs/TESTING.md`、
+  `docs/ADMIN.md`、`DEPLOY.md`、`README.md`、`plugins/README.md`、`AGENTS.md`。
+
 ## [0.2.6.MMFIX] - 2026-12-31 · 未发布
 
 ### 修 MiniMax 新增账号链路（授权后拿不到授权信息、无法写入）+ 账号级「免自动操作」标记
@@ -13,8 +58,6 @@
 - MiniMax 的 `poll_login` 入参**同时接受会话字典与登录 id**；会话补上核心要求的
   `platform` / `loginId` / `done` / `error` 字段（缺 `platform` 时核心取不到钩子直接报错）。
 - 路由：插件自己已落库（带 `persisted`）时**核心不再落一次库**，避免重复账号行。
-- 新增账号级标记 `manualOnly`：标记后后台巡检、自动签到、刷新续期都不碰这个账号
-  （探活/签到/续期三条自动路径全部识别）；人工调用不受影响。
 - 新增 `test_login_poll_contract.py`（两种契约 + MiniMax 收字典入参）。
 
 ## [0.2.6.STATEDB] - 2026-12-31 · 未发布
