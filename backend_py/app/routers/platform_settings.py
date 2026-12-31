@@ -220,7 +220,7 @@ async def api_platform_overview(request: Request):
     for a in decorated:
         row = by_platform.setdefault(a.get("platform") or "未知", {"platform": a.get("platform") or "未知", "total": 0, "healthy": 0, "enabled": 0})
         row["total"] += 1
-        if a.get("usable") is True:
+        if a.get("accountHealthy") is True:
             row["healthy"] += 1
         if a.get("enabled") is not False:
             row["enabled"] += 1
@@ -366,7 +366,7 @@ async def api_platform_overview(request: Request):
 
     return {"settings": data.get("settings") or {},
             "accounts": {"total": len(accounts),
-                         "healthy": sum(1 for a in decorated if a.get("usable") is True),
+                         "healthy": sum(1 for a in decorated if a.get("accountHealthy") is True),
                          "enabled": sum(1 for a in accounts if a.get("enabled") is not False),
                          "expiring7d": expiring7d,
                          "expired": expired,
