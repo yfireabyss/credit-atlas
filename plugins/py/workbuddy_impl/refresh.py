@@ -55,7 +55,8 @@ def _atomic_write(path: str, doc: dict) -> None:
 
 
 def _base_of(domain: str) -> str:
-    return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else "https://www.codebuddy.cn"
+    """官方桌面端 endpoint（产品配置 `endpoint`）：CN = www.workbuddy.cn，国际 = www.workbuddy.ai。"""
+    return "https://www.workbuddy.ai" if ".workbuddy.ai" in str(domain or "") else _headers.CN_CHAT_BASE
 
 
 def _choose_docs(directory: str, names: list[str], account_ids: set | None) -> set[str]:
@@ -140,7 +141,7 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
         headers = _headers.refresh_headers(doc, str(au.get("refreshToken") or ""))
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(f"{base}/v2/plugin/auth/token/refresh", headers=headers)
+                resp = await client.post(f"{base}/v2/plugin/auth/token/refresh", headers=headers, json={})
             try:
                 body = resp.json()
             except Exception:

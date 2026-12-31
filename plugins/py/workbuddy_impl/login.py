@@ -6,9 +6,9 @@ from typing import Any
 from ._core import core
 from . import headers as _headers
 
-WB_CN_BASE = "https://www.codebuddy.cn"
+WB_CN_BASE = "https://www.workbuddy.cn"
 #: 授权链路的 UA：与官方桌面客户端同一形状（计费/对话路径也用它）。
-AUTH_UA = _headers.auth_headers().get("User-Agent", "")
+AUTH_UA = _headers.CLIENT_UA
 WB_GLOBAL_BASE = "https://www.workbuddy.ai"
 WB_API_PREFIX = "/v2/plugin"
 
@@ -29,13 +29,14 @@ async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
         region = "global" if ".workbuddy.ai" in str(region.get("domain") or "") else "cn"
     region = str(region or "cn")
     base = WB_GLOBAL_BASE if region == "global" else WB_CN_BASE
+    host = base.split("//", 1)[-1]
     try:
         status, doc = await al._request_json(
             "POST", f"{base}{WB_API_PREFIX}/auth/state?platform=workbuddy",
             # 授权请求也要自称官方 WorkBuddy 客户端：httpx 默认发 `User-Agent: python-httpx/x.y.z`，
             # 那是「一个脚本客户端」的信号，且与我们在计费/对话路径上的自称矛盾
             # （同一枚 token 两条路径两种身份）。官方桌面版 UA 见 headers.APP_VERSION 一族。
-            headers=_headers.auth_headers(json_body=True),
+            headers=_headers.auth_state_headers(domain=host, json_body=True),
             json={},
         )
     except Exception as exc:
@@ -67,7 +68,7 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
     try:
         status, doc = await al._request_json(
             "GET", f"{session['base']}{WB_API_PREFIX}/auth/token?state={session['state']}",
-            headers=_headers.auth_headers(),
+            headers=_headers.auth_state_headers(),
         )
     except Exception:
         return {"done": False}
@@ -85,7 +86,7 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
     expires_at_ms = al._expiry_ms(data, ["expiresAt", "expires_at"], ["expiresIn", "expires_in"])
     jwt = al._jwt_claims(access_token)
     profile: dict[str, Any] = {}
-    for path in (f"{WB_API_PREFIX}/account", f"{WB_API_PREFIX}/login/account"):
+    for path in (f"{WB_API_PREFIX}/account", f"{WB_API_PREFIX}/login/account?state={session.get('state') or ''}"):
         try:
             _st, j = await al._request_json(
                 "GET", f"{session['base']}{path}",

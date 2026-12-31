@@ -126,5 +126,24 @@ def test_billing_headers_include_device_token_when_available():
 def test_refresh_headers_carry_auth_refresh_source():
     h = wbh.refresh_headers(DOC, "rt-123")
     assert h["X-Refresh-Token"] == "rt-123"
-    assert h["X-Auth-Refresh-Source"] == "workbuddy"
-    assert h["X-Requested-With"] == "XMLHttpRequest"
+    # 官方 refreshSession 用的是 plugin
+    assert h["X-Auth-Refresh-Source"] == "plugin"
+    assert h["X-Domain"] == "www.codebuddy.cn"
+    assert "traceparent" in h
+
+
+def test_auth_state_headers_match_official_external_link_flow():
+    h = wbh.auth_state_headers(domain="www.workbuddy.cn", json_body=True)
+    assert h["X-No-Authorization"] == "true"
+    assert h["X-No-User-Id"] == "true"
+    assert h["X-No-Enterprise-Id"] == "true"
+    assert h["X-No-Department-Info"] == "true"
+    assert h["X-Custom-Channel-Id"] == "unknown"
+    assert h["X-Domain"] == "www.workbuddy.cn"
+    assert h["Content-Type"] == "application/json"
+    assert h["User-Agent"] == "WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.176.0"
+    assert "traceparent" in h
+    # 有设备令牌/qimei36 才带
+    h2 = wbh.auth_state_headers(device_token="dt-1", qimei36="q-1")
+    assert h2["X-Device-Token"] == "dt-1"
+    assert h2["X-Device-Id-List"] == '{"qimei36": "q-1"}'

@@ -359,11 +359,10 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
 
 
 def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> dict:
-    """授权链路（state / token / 账号资料 / refresh）的唯一请求头入口。"""
+    """授权链路（账号资料等带 Authorization 的请求）的唯一请求头入口。"""
     h = {
         "Accept": "application/json",
-        "User-Agent": (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
-                       + (f" CLI/{CLI_VERSION}" if CLI_VERSION else "")),
+        "User-Agent": CLIENT_UA,
         "Accept-Language": accept_language_of({"auth": {"domain": domain}}),
     }
     if json_body:
@@ -372,7 +371,45 @@ def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> 
         h["Authorization"] = f"Bearer {token}"
     if domain:
         h["X-Domain"] = domain
+    h.update(trace_headers())
     return h
+
+
+#: 官方授权链路（state / token 轮询）显式声明的「无身份」头：告诉网关这段请求不携带账号身份。
+AUTH_STATE_NO_HEADERS = {
+    "X-No-Authorization": "true",
+    "X-No-User-Id": "true",
+    "X-No-Enterprise-Id": "true",
+    "X-No-Department-Info": "true",
+}
+
+
+def auth_state_headers(domain: str = "", json_body: bool = False,
+                       device_token: str = "", qimei36: str = "") -> dict:
+    """官方 `auth/state` 与 `auth/token` 轮询用的请求头。
+
+    官方 `fetchAuthState` / `loopGetToken`：`enterpriseHeaders()`（X-Domain 取端点 host）+
+    `authStateHeaderComposer.compose()`（`X-Custom-Channel-Id: unknown`；有 Turing 设备令牌就带
+    `X-Device-Token`；有 qimei36 就带 `X-Device-Id-List: {"qimei36": "..."}`）+ trace 头 +
+    `X-No-Authorization` / `X-No-User-Id` / `X-No-Enterprise-Id` / `X-No-Department-Info` = true。
+    """
+    h = {
+        "Accept": "application/json",
+        "User-Agent": CLIENT_UA,
+        "Accept-Language": accept_language_of({"auth": {"domain": domain}}),
+        "X-Custom-Channel-Id": "unknown",
+    }
+    if json_body:
+        h["Content-Type"] = "application/json"
+    if domain:
+        h["X-Domain"] = domain
+    if device_token:
+        h["X-Device-Token"] = device_token
+    if qimei36:
+        h["X-Device-Id-List"] = json.dumps({"qimei36": str(qimei36)}, ensure_ascii=False)
+    h.update(AUTH_STATE_NO_HEADERS)
+    h.update(trace_headers())
+    return {k: v for k, v in h.items() if v not in ("", None)}
 
 
 def search_headers(doc: dict, agentic: bool = False) -> dict:
@@ -388,31 +425,27 @@ def search_headers(doc: dict, agentic: bool = False) -> dict:
 
 
 def refresh_headers(doc: dict, refresh_token: str) -> dict:
-    """刷新登录态用的那一份：legacy 底座 + X-Refresh-Token + X-Auth-Refresh-Source。
-
-    `X-Auth-Refresh-Source: workbuddy` 是官方/插件两边的口径（值为 `workbuddy`，
-    `plugin` 也被网关接受但属另一来源标记）。
-    """
+    """刷新登录态用的那一份（官方 `refreshSession`）：X-Domain + X-Refresh-Token +
+    `X-Auth-Refresh-Source: plugin` + trace 头。"""
     auth = doc.get("auth") or {}
-    origin = billing_base(doc)
+    domain = str(auth.get("domain") or "")
+    if not domain:
+        domain = billing_base(doc).split("//", 1)[-1]
     headers = {
-        "Accept": "application/json, text/plain, */*",
-        "X-Requested-With": "XMLHttpRequest",
-        "Origin": origin,
-        "Referer": origin + "/",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
         "User-Agent": CLIENT_UA,
         "X-Refresh-Token": refresh_token,
-        "X-Auth-Refresh-Source": "workbuddy",
-        "Content-Type": "application/json",
+        "X-Auth-Refresh-Source": "plugin",
+        "X-Domain": domain,
     }
-    enterprise = str((doc.get("account") or {}).get("enterpriseId") or "")
-    if enterprise:
-        headers["X-Enterprise-Id"] = enterprise
+    headers.update(trace_headers())
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
-#: refresh 用的 CLI 通道 UA（官方 CLI 客户端自身形态）。
-CLIENT_UA = f"CLI/{CLI_VERSION} CodeBuddy/{CLI_VERSION}"
+#: 官方桌面端/CLI 的统一 UA（WorkBuddy 三段式）。
+CLIENT_UA = (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
+             + (f" CLI/{CLI_VERSION}" if CLI_VERSION else ""))
 
 
 # ── 模型目录头（官方 /v3/config 走同一个 axios 层）──────────────────────────
