@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 
 from .config import settings
 from .platform_state import get_platform, save_platform
@@ -199,13 +200,76 @@ def _account_phone(acc: dict, pmap: dict) -> str:
     return ""
 
 
-def _decorate_accounts(accounts: list) -> list:
+def account_health(acc: dict, data: dict | None = None, now_ms: int | None = None) -> dict:
+    """账号「实际可不可用」的统一口径（后端唯一计算处，前端只读结果）。
+
+    不能只看 ``healthy`` 字段：它是上一次探活（且常是 billing 探活）的残留，
+    可能同时出现「healthy=true 但账号级 chat auth 记录仍在」「禁言冷却未到期」
+    「凭据已过期」「已停用」等情况。真正参与轮换的条件与 gateway._account_dead +
+    availability.blocked 保持一致。
+
+    返回 {"state": healthy|unprobed|invalid|cooldown|expired|disabled|absent|unknown,
+          "usable": bool, "reason": str}
+    """
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    if not isinstance(acc, dict):
+        return {"state": "unknown", "usable": False, "reason": ""}
+    if acc.get("present") is False:
+        return {"state": "absent", "usable": False, "reason": "凭据缺失"}
+    if acc.get("enabled", True) is False:
+        return {"state": "disabled", "usable": False, "reason": "已停用"}
+    try:
+        cd = int(acc.get("cooldownUntil") or 0)
+    except Exception:
+        cd = 0
+    if cd > now:
+        return {"state": "cooldown", "usable": False,
+                "reason": str(acc.get("cooldownReason") or "冷却中")}
+    try:
+        exp = int(acc.get("expiresAtMs") or 0)
+    except Exception:
+        exp = 0
+    if exp and exp <= now:
+        return {"state": "expired", "usable": False, "reason": "凭据已过期"}
+    if isinstance(data, dict):
+        try:
+            from . import availability as _av
+            box = data.get("accountAvailability")
+            rec = box.get(_av.make_key(acc, None, "account")) if isinstance(box, dict) else None
+            if isinstance(rec, dict):
+                reason = str(rec.get("reason") or "")
+                until = int(rec.get("recoverAtMs") or 0)
+                if reason == "auth" or until == 0 or until > now:
+                    label = {"auth": "凭据或账号失效", "balance": "额度不足", "muted": "平台禁言"}.get(reason, reason or "不可用")
+                    detail = str(rec.get("error") or "").strip()
+                    return {"state": "invalid", "usable": False,
+                            "reason": label + (("：" + detail[:160]) if detail else "")}
+        except Exception:
+            pass
+    status = str(acc.get("status") or "").strip().lower()
+    if acc.get("healthy") is False or status in ("invalid", "expired", "disabled"):
+        return {"state": "invalid", "usable": False,
+                "reason": str(acc.get("lastProbeError") or acc.get("lastError") or "账号状态异常")[:200]}
+    if acc.get("healthy") is True:
+        if not acc.get("lastProbeAt"):
+            return {"state": "unprobed", "usable": False, "reason": "尚未检测"}
+        return {"state": "healthy", "usable": True, "reason": ""}
+    return {"state": "unknown", "usable": False, "reason": str(acc.get("status") or "")}
+
+
+def _decorate_accounts(accounts: list, data: dict | None = None) -> list:
     """为账号补充 phone / displayPhone / displayName，供前端账号显示与一键复制手机号使用。
 
     present=false 的占位记录（凭据缺失的旧行）不进接口返回，与旧 Node listAccounts 一致：
     它们留在 platform.json 里以便账号恢复后沿用配置，但不出现在界面统计与列表里。
     """
     pmap = _load_phone_map()
+    if data is None:
+        try:
+            data = get_platform()
+        except Exception:
+            data = None
+    now_ms = int(time.time() * 1000)
     out = []
     for a in accounts or []:
         if isinstance(a, dict) and a.get("present") is False:
@@ -215,5 +279,9 @@ def _decorate_accounts(accounts: list) -> list:
         row["phone"] = phone
         row["displayPhone"] = phone
         row["displayName"] = phone or row.get("account") or row.get("accountId") or row.get("id") or ""
+        h = account_health(row, data, now_ms)
+        row["healthState"] = h["state"]
+        row["usable"] = h["usable"]
+        row["healthReason"] = h["reason"]
         out.append(row)
     return out

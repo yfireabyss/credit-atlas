@@ -34,7 +34,7 @@ def load_balance_map(force: bool = False) -> dict[tuple[str, str, str], float]:
     try:
         from .db import db
         rows = db.query(
-            "SELECT b.platform, b.account, b.account_id, b.balance "
+            "SELECT b.platform, b.account, b.account_id, b.balance, b.nearest_expiry_ms "
             "FROM balances b JOIN ("
             "  SELECT platform, account, MAX(poll_at) AS mp FROM balances GROUP BY platform, account"
             ") t ON b.platform=t.platform AND b.account=t.account AND b.poll_at=t.mp"
@@ -42,16 +42,21 @@ def load_balance_map(force: bool = False) -> dict[tuple[str, str, str], float]:
         for r in rows or []:
             if not isinstance(r, dict):
                 continue
-            bal = _as_float(r.get("balance"))
-            if bal is None:
-                continue
             plat = str(r.get("platform") or "").strip().lower()
             aid = str(r.get("account_id") or "").strip().lower()
             name = str(r.get("account") or "").strip().lower()
-            if aid:
-                out[(plat, "id", aid)] = bal
-            if name:
-                out[(plat, "name", name)] = bal
+            bal = _as_float(r.get("balance"))
+            if bal is not None:
+                if aid:
+                    out[(plat, "id", aid)] = bal
+                if name:
+                    out[(plat, "name", name)] = bal
+            exp = _as_float(r.get("nearest_expiry_ms"))
+            if exp is not None and exp > 0:
+                if aid:
+                    out[(plat, "expiry_id", aid)] = exp
+                if name:
+                    out[(plat, "expiry_name", name)] = exp
     except Exception:
         out = {}
     _BALANCE_CACHE["at"] = now
@@ -77,7 +82,14 @@ def _account_nearest_expiry(acc: dict, bmap: dict | None = None) -> float | None
     v = _as_float(acc.get("packageExpiryMs"))
     if v is not None:
         return v
-    # balances 表不存到期时间，自定义策略的 packageExpiry 字段在此兜底为 None（排最后）
+    # balances 表有 nearest_expiry_ms（collect 采集时写入）：自定义策略「临期优先」靠它排序。
+    if isinstance(bmap, dict) and bmap:
+        plat = str(acc.get("platform") or "").strip().lower()
+        for kind, raw in (("expiry_id", acc.get("accountId")), ("expiry_id", acc.get("id")),
+                          ("expiry_name", acc.get("account"))):
+            val = str(raw or "").strip().lower()
+            if val and (plat, kind, val) in bmap:
+                return _as_float(bmap[(plat, kind, val)])
     return None
 
 

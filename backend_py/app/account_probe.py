@@ -186,6 +186,7 @@ async def _probe_one_account(acc: dict, rows: list[dict]) -> dict:
     result = {"accountId": acc.get("id"), "account": acc.get("account"),
               "platform": acc.get("platform"), "ok": bool(out.get("ok")),
               "status": out.get("status"), "error": out.get("error") or "", "probeAt": out.get("probeAt"),
+              "cooldownUntil": out.get("cooldownUntil"), "cooldownReason": out.get("cooldownReason"),
               "models": {"probed": 0, "recovered": 0, "failed": 0}}
     if not out.get("ok"):
         result["models"]["skipped"] = "账号不可用，跳过模型级探测"
@@ -229,6 +230,12 @@ def _persist_account_states(states: list[dict]) -> None:
             row.update({"healthy": ok, "status": "active" if ok else (st.get("status") or "error"),
                         "lastProbeAt": st.get("probeAt") or row.get("lastProbeAt"),
                         "lastProbeError": str(st.get("error") or "")[:300]})
+            if "cooldownUntil" in st:
+                row["cooldownUntil"] = st.get("cooldownUntil") or 0
+            if st.get("cooldownReason"):
+                row["cooldownReason"] = st.get("cooldownReason")
+            elif "cooldownReason" in st:
+                row.pop("cooldownReason", None)
             n += 1
         return n
 

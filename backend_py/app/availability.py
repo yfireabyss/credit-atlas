@@ -428,6 +428,11 @@ def classify_failure(msg: str) -> str:
     """把上游失败归类：rate_limit / auth / balance / muted / transient。"""
     text = str(msg or "")
     lower = text.lower()
+    # WorkBuddy 账号级风控：HTTP 403 + code=11140 + displayMsg「账号存在异常行为，已被限制使用」。
+    # 与 DSH 原生插件的 account_restricted 同义：账号级、不可自愈，只有重新授权/申诉才有机会，
+    # 不能按模型级 403 处理（那样会把整池账号轮流打一圈）。
+    if is_account_restricted(text):
+        return "auth"
     # 先判「账号整体没积分」：各平台常把它包在 429 里返回（如 WorkBuddy code=14018「额度已用尽」），
     # 必须先于限流判定，否则会被误判成模型级限流、其余收费模型仍被继续打。
     if ("额度已用尽" in text or "额度用尽" in text or "积分已用尽" in text or "余额已用尽" in text
@@ -457,6 +462,8 @@ def classify_failure(msg: str) -> str:
 
 def auth_is_account_scope(msg: str) -> bool:
     """401 鉴权是否账号级（凭据失效）；仅模型权限/套餐受限则按账号+模型粒度。"""
+    if is_account_restricted(msg):
+        return True
     lower = str(msg or "").lower()
     # 网关层 401 HTML（APISIX/openresty「401 Authorization Required」）：凭据/会话被上游整体拒绝，
     # 属于账号级失效，不是某个模型的权限问题。
@@ -467,6 +474,23 @@ def auth_is_account_scope(msg: str) -> bool:
                                    "invalid_grant", "invalid api key", "authentication failed",
                                    "not able to authenticate", "code=1001",
                                    "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+
+
+_RESTRICTED_MARKERS = ("账号存在异常行为", "帳號存在異常行為", "restricted due to unusual activity")
+
+
+def is_account_restricted(msg: str) -> bool:
+    """WorkBuddy 11140 账号限制（DSH 原生 account_restricted 同口径）。
+
+    必须同时有 code=11140 与明确的限制文案；单独的 request illegal 是内容风控
+    （policy_reject），不能据此把账号判死。
+    """
+    import re as _re
+    text = str(msg or "")
+    if not _re.search(r'"code"\s*:\s*11140\b', text):
+        return False
+    low = text.lower()
+    return any(m.lower() in low for m in _RESTRICTED_MARKERS)
 
 
 # ---------- 账号-模型冻结 / 免费配额窗口只读视图（原 rotation_state 的基础状态辅助） ----------
