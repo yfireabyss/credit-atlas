@@ -56,8 +56,12 @@ async def refresh_platform_rates() -> dict:
                     dev = ctx.get("dev")
                     mx = ctx.get("max")
                     changed = False
-                    if isinstance(dev, (int, float)) and dev > 0 and b.get("contextWindow") != int(dev):
-                        b["contextWindow"] = int(dev)
+                    # 上游 agent-v3 默认就下发 __max 详情（实测 deepseek-v4.1-flash 的
+                    # prompt_max_tokens=872000 + max_tokens=128000 = 1M），所以对外窗口按 max 档
+                    # 公布；dev 档作为可选档位列进 contextOptions。
+                    served = mx if (isinstance(mx, (int, float)) and mx > 0) else dev
+                    if isinstance(served, (int, float)) and served > 0 and b.get("contextWindow") != int(served):
+                        b["contextWindow"] = int(served)
                         changed = True
                     if isinstance(mx, (int, float)) and mx > 0 and int(mx) > int(dev or 0):
                         if b.get("contextWindowMax") != int(mx):

@@ -97,6 +97,28 @@ def flatten_messages(messages: list) -> tuple[str, str]:
     return "\n\n".join(blocks), "\n\n".join(system_texts)
 
 
+def last_user_text(messages: list) -> str:
+    """本轮（最后一条 user 消息）的纯文本。
+
+    上游 agent-v3 只对 `user_input` 字段做 256 KiB 字节校验（实测边界 261810 字节通过、
+    262500 字节起回 403 code=4011 access_rejected [U002]），而 `render_context.variables`
+    没有这个限制（实测 3 MB 正文、1,004,973 prompt_tokens 仍返回 200），而且模型确实会读
+    variables 里的内容（暗号探针：历史放 variables，模型能准确答出暗号）。
+
+    所以长对话的正确放法是：**历史进 variables，本轮进 user_input**。
+    全量历史塞进 user_input 会被 256 KiB 卡死，表现就是「对话太长」。
+    """
+    for raw in reversed(messages or []):
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("role") or "").strip().lower() != "user":
+            continue
+        text = _content_text(raw.get("content"))
+        if text.strip():
+            return text
+    return ""
+
+
 def derive_conversation_id(messages: list, uid: str) -> str:
     first = ""
     for raw in messages or []:
@@ -180,6 +202,9 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
     if not uid:
         raise ValueError("Trae credential has no userId")
     prompt, system_prompt = flatten_messages(payload.get("messages") or [])
+    # 本轮：最后一条 user 消息。历史（prompt 全文）留在 variables 里，user_input 只放本轮，
+    # 这样 256 KiB 的 user_input 校验不再被长对话的历史撑爆。
+    current = last_user_text(payload.get("messages") or []) or prompt
     tool_info = _tool_specs(payload)
     conversation_id = derive_conversation_id(payload.get("messages") or [], uid)
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
@@ -204,17 +229,15 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         "language": "", "raw_input": prompt, "input": prompt, "user_input": prompt, "doc_type": "", "sandbox_mode_enabled": "true",
         "sandbox_filesystem_config": "", "sandbox_network_config": None, "ralph_loop_context": None, "is_scheduled_task": None,
     }
-    query = json.dumps([{"type": "text", "data": {"content": prompt}}], ensure_ascii=False)
+    query = json.dumps([{"type": "text", "data": {"content": current}}], ensure_ascii=False)
     body = {
         "agent_id": None, "tunnel_id": None, "is_custom_model": False, "provider": "", "conversation_id": conversation_id,
         "session_id": os.urandom(12).hex(), "user_id": uid, "device_id": device_id, "ide_version": TRAE_VERSION, "plugin_channel": "stable_cn",
         "agent_type": "solo_agent", "function": "solo_agent", "config_name": model, "model_name": model, "config_source": 1,
         "agent_version": "v3", "mode_type": 2, "is_solo_mode": True, "session_type": "side_chat", "permission_profile_id": "auto_approval",
         "extra": {"auth_token": credential.get("accessToken"), "user_scope": "marscode"}, "query": query,
-        # user_input 里不再重复塞一份 query（与 messages.text_content 完全相同）：
-        # 上游按「序列化后的 user_input 字节数」限 256 KiB，重复一份会把可用输入直接砍半
-        # （实测 250000 字符：带 query 时 400164+ 字节被 403 拒，不带 query 时 250092 字节通过）。
-        "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": prompt}]},
+        # user_input 只放本轮（上游对它的字节数限 256 KiB）；全量历史在 render_context.variables 里。
+        "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": current}]},
         "history_id_list": [], "missing_history": None,
         "available_tool_list": tool_info["available"] + [""] * max(0, 16 - len(tool_info["available"])),
         "mcp_tool_list": tool_info["servers"], "mcp_tool_name": tool_info["names"],

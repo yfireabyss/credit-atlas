@@ -42,7 +42,7 @@ def test_rate_refresh_writes_context_window_and_respects_custom(monkeypatch):
     out = asyncio.run(rate_refresh.refresh_platform_rates())
     assert out["ok"] is True
     flash = store["models"]["entries"][0]["bindings"]["trae"]
-    assert flash["contextWindow"] == 350000, "默认档写 dev，不是 max"
+    assert flash["contextWindow"] == 1000000, "上游默认下发 __max 详情，对外窗口按 max 公布"
     assert flash["contextWindowMax"] == 1000000
     assert flash["contextOptions"] == [350000, 1000000]
     glm = store["models"]["entries"][1]["bindings"]["trae"]

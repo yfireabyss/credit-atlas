@@ -30,7 +30,7 @@
   "backend_py/app/protocols.py": "9f3652753bbe1767b646f7822e1d05eaff1101d86eaf3de9945fec304c2bf333",
   "backend_py/app/provider_hub.py": "5b7472555b6bfb43dedbee875b7882f965cf6067f67dce6deeb0e0f2133f20a4",
   "backend_py/app/provider_state.py": "13b272bcf8039120488da74cd71484db3ce5f4ca82c7fb0a37115488efa99d85",
-  "backend_py/app/rate_refresh.py": "015faf0a555dca1c0408f7a35dca12cb8e88ce08d3da13998330705ef9216a9b",
+  "backend_py/app/rate_refresh.py": "3af55e0555fe40c07e622742ac46244b9db6b08fa1e8e36731e03d6c5825af0d",
   "backend_py/app/refresh_scheduler.py": "70d52b806cc8839ff5d1e3845d1a0e774b8990241904307c1ecac61b2039c45f",
   "backend_py/app/rotation_fallback.py": "0b9f3f319a482bc090df384f59eaf2438b5beedbd33708ae4b29e3aa3c75f3e7",
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
@@ -90,7 +90,7 @@
   "plugins/py/minimax_impl/refresh.py": "7e8ab37dac979133da8d9d44be03993aca795f9260c7c1d7d9d9be42f794d86b",
   "plugins/py/minimax_impl/token_store.py": "44aede27886c032faa04387469aa501ae72858718b1e8e03bc732ebf430e1fca",
   "plugins/py/monitor.py": "b7081db1e340b1c8caf8529a7a526575bae71f518546aa50b15884ccc0d45fc6",
-  "plugins/py/plugin_manager.py": "9f54ca40973af11043af827b7c0f0028e66862859faf7268aa4b72f22aed10a5",
+  "plugins/py/plugin_manager.py": "7df3149020b37d4eedcd77d1e31c8f109093aad2aff8ed30880c64429b3f6810",
   "plugins/py/provider_registry.py": "f35fb2367557e67ab003e01b9c0371f2ce58746c36bce1c3259200cff799feaf",
   "plugins/py/relay.py": "69f7b33de9273aea5f3f7e198cfac51493ba19027c4ce1f5eb878dc5c3e93d7c",
   "plugins/py/trae.py": "442422c851bf5bba7f81d16c242b4ea9f98cf2772f07fed86fb87844938571b2",
@@ -99,7 +99,7 @@
   "plugins/py/trae_impl/_data_paths.py": "dd3600981a161ed1a20d1de07d71b34930cb595b127e83f2f5b685f2eb4bb849",
   "plugins/py/trae_impl/checkin.py": "8c6ec608a6b14c0b1d19844d19c066d6277de207ea2af8f5aa3634dbfbaa82b4",
   "plugins/py/trae_impl/collect.py": "9db6d6340d4661cc35bf0d7eb4b57036cd1553c02608d7993284605f9d8c5563",
-  "plugins/py/trae_impl/direct.py": "04ba3d19d96de7643194dfbf5d71da26cefb6f069cbb848b2b5c4f153eca8d8e",
+  "plugins/py/trae_impl/direct.py": "9610b6d1d99d518a2c6a9b441daa0f35b06e8580098277d9c99a560ec948fb15",
   "plugins/py/trae_impl/identity.py": "ec9931a03c8bd7bce8aba93c2d3aa341c9bf9d8fe1ad04e0341b2d6123ce2147",
   "plugins/py/trae_impl/login.py": "58bd317682dc564e5388937aa8131bf5944af5b474f75ea048c9f6f179c13b9e",
   "plugins/py/trae_impl/probe.py": "809e6238cabbe0a83346fc64d15ae8ebae12196a35d3d904b3bfeb413a710033",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T04:18:05Z",
+ "generatedAt": "2026-12-31T04:22:03Z",
  "version": "0.2.6"
 }

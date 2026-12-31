@@ -50,11 +50,19 @@ def test_build_body_keeps_all_client_tools():
 def test_build_body_strips_duplicate_user_input_query_and_handles_context_length():
     direct = _load_direct()
     ctx = {"userId": "u"}
-    # user_input 只保留 messages，不再重复 query（否则 256 KiB 字节上限提前撞死）
-    body = direct.build_body({"messages": [{"role": "user", "content": "x" * 250000}]}, "m", ctx, "dev")
-    assert "query" not in body["user_input"]
+    # 长对话：历史进 variables，user_input 只放本轮 → 256 KiB 校验不再被历史撑爆
+    history = "旧消息 " * 60000
+    body = direct.build_body({"messages": [
+        {"role": "user", "content": history},
+        {"role": "assistant", "content": "收到"},
+        {"role": "user", "content": "本轮问题"},
+    ]}, "m", ctx, "dev")
     assert direct.user_input_bytes(body) < direct.TRAE_MAX_USER_INPUT_BYTES
     direct.check_user_input_size(body)
+    assert body["user_input"]["messages"][0]["text_content"] == "本轮问题", "user_input 只放本轮"
+    vars_ = json.loads(body["render_context"]["variables"])
+    assert "旧消息" in vars_["raw_input"], "历史留在 variables 里"
+    assert "本轮问题" in vars_["raw_input"]
     # context_length 命中 max 档时带 v2_max_mode_enabled，dev 档不带
     mx = direct.build_body({"messages": [{"role": "user", "content": "hi"}], "context_length": 1000000},
                            "m", ctx, "dev")
