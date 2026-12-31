@@ -414,7 +414,7 @@ def on_load(ctx):
                                  "apiVersion": v.get("apiVersion") or 1} for v in _versions(p)],
                     "installedVersion": ver, "installed": bool(inst),
                     "builtin": bool(inst and inst.get("builtin")),
-                    "protected": pid in protected,
+                    "protected": pid in protected or bool(inst and inst.get("protected")),
                     "updateAvailable": upd,
                     "compatible": bool(latest),
                 })

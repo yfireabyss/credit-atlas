@@ -25,7 +25,7 @@
   "backend_py/app/model_sync.py": "b197e43472184ecd5cd7d1a6592ba95aa2b26b7335426c7352fa1b2d690b513e",
   "backend_py/app/platform_state.py": "da2b2f4c3166ae4b58582675c3605611991e083b0a43e0be9d249f3a7ad12245",
   "backend_py/app/plugin_admin.py": "4faf36488bdf8914610acf125e8dc3bd826c8b87ec7ec3a8f6b919537c1ed1d4",
-  "backend_py/app/plugin_manager.py": "4ea5c99e99d6bd115cd2d7ea3d5a8cbfb31e8e9161de83dada5ab4240d345281",
+  "backend_py/app/plugin_manager.py": "49249c79626dd8ae795f8fb39bdde3595b8ee684e158c54aa22b3282065a9a56",
   "backend_py/app/plugin_runtime.py": "7b82c1b2ad320fd184cd2db7555fc24e984242a63de83fbe8ace841a7e99c62d",
   "backend_py/app/protocols.py": "9f3652753bbe1767b646f7822e1d05eaff1101d86eaf3de9945fec304c2bf333",
   "backend_py/app/provider_hub.py": "5b7472555b6bfb43dedbee875b7882f965cf6067f67dce6deeb0e0f2133f20a4",
@@ -90,7 +90,7 @@
   "plugins/py/minimax_impl/refresh.py": "7e8ab37dac979133da8d9d44be03993aca795f9260c7c1d7d9d9be42f794d86b",
   "plugins/py/minimax_impl/token_store.py": "44aede27886c032faa04387469aa501ae72858718b1e8e03bc732ebf430e1fca",
   "plugins/py/monitor.py": "b7081db1e340b1c8caf8529a7a526575bae71f518546aa50b15884ccc0d45fc6",
-  "plugins/py/plugin_manager.py": "7df3149020b37d4eedcd77d1e31c8f109093aad2aff8ed30880c64429b3f6810",
+  "plugins/py/plugin_manager.py": "44de0a8b2494325ed7e60b1efd1c56183ffcbc9878dc07d3462a0b3a4d0eb178",
   "plugins/py/provider_registry.py": "f35fb2367557e67ab003e01b9c0371f2ce58746c36bce1c3259200cff799feaf",
   "plugins/py/relay.py": "69f7b33de9273aea5f3f7e198cfac51493ba19027c4ce1f5eb878dc5c3e93d7c",
   "plugins/py/trae.py": "442422c851bf5bba7f81d16c242b4ea9f98cf2772f07fed86fb87844938571b2",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T04:22:03Z",
+ "generatedAt": "2026-12-31T04:24:46Z",
  "version": "0.2.6"
 }

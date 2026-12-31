@@ -971,6 +971,7 @@ class PluginManager:
                     "slots": list(pl.get("slots") or []),
                     "routes": registered,
                     "builtin": bool(item.get("builtin")),
+                    "protected": self.is_protected(plugin_id),
                     "enabled": True,
                     "inject": list(pl.get("inject") or []),
                     "uiModulePath": self.ui_module_path(plugin_id),
