@@ -131,7 +131,8 @@ def _account_key(acc: dict) -> str:
     return f"{plat}:{aid}"
 
 
-_QUOTA_MARKERS = ("额度已用尽", "额度用尽", "积分已用尽", "余额已用尽", "14018", "购买加量包")
+_QUOTA_MARKERS = ("额度已用尽", "额度用尽", "积分已用尽", "余额已用尽", "14018", "购买加量包",
+                  "使用量已超出频率限制", "code=6004")
 
 
 def _is_quota_exhausted_record(row: dict) -> bool:
