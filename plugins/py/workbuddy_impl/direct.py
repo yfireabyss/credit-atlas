@@ -880,7 +880,11 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
-    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。"""
+    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。
+
+    兼容 DSH 口径：vault 文件 accountId = sha256("workbuddy\0"+uin)[:24]，账号行 accountId 仍是 uid，
+    因此同时按 (uid, account.accountId, uin 的 DSH 哈希) 三键匹配。
+    """
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
@@ -888,6 +892,7 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         return None
     best = None
     best_score = None
+    _aid = str(account_id or "")
     for name in names:
         try:
             with open(os.path.join(directory, name), encoding="utf-8") as f:
@@ -895,7 +900,11 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         except Exception as exc:
             _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
-        if str((doc.get("account") or {}).get("uid") or "") != str(account_id) and str(doc.get("accountId") or "") != str(account_id):
+        _uid = str((doc.get("account") or {}).get("uid") or "")
+        _uin = str((doc.get("account") or {}).get("uin") or "")
+        _uin_hash = hashlib.sha256(f"workbuddy\0{_uin}".encode()).hexdigest()[:24] if _uin else ""
+        if (_uid != _aid and str(doc.get("accountId") or "") != _aid and _uin_hash != _aid
+                and os.path.splitext(name)[0] != _aid):
             continue
         au = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
         score = (0 if au.get("refreshRevoked") is True else 1, int(doc.get("refreshedAtMs") or 0))

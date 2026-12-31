@@ -47,21 +47,22 @@ async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
         return {"ok": False, "error": f"WorkBuddy 授权服务未返回 state（HTTP {status} {al._first_str(doc, ['msg', 'message'])}）"}
     auth_url = al._first_str(data, ["authUrl", "auth_url", "url", "Url"]) or (
         f"{base}/login?platform=workbuddy&state={state}")
-    login_id = al._new_login_id("wb")
+    # DSH oauthStart 同款：loginId = wbo_<32位随机hex>，会话 600 秒有效、绑定 region+base。
+    login_id = "wbo_" + hashlib.sha256(os.urandom(16)).hexdigest()[:32]
     al._SESSIONS[login_id] = {
         "platform": "WorkBuddy", "loginId": login_id, "base": base, "state": state,
         "region": region, "authUrl": auth_url, "createdAtMs": al._now_ms(),
-        "expiresAtMs": al._now_ms() + al.LOGIN_TTL_MS, "done": False, "error": "", "account": None,
+        "expiresAtMs": al._now_ms() + 600_000, "done": False, "error": "", "account": None,
     }
     return {
         "ok": True, "loginId": login_id, "platform": "WorkBuddy", "authUrl": auth_url,
-        "expiresInSec": al.LOGIN_TTL_MS // 1000,
+        "verificationUri": auth_url, "expiresInSec": 600,
         "instruction": "请在浏览器打开授权链接并登录 WorkBuddy 账号，完成后点击「我已完成授权」。",
     }
 
 
 async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
-    """轮询 WorkBuddy 授权状态；done=True 时返回 account。"""
+    """轮询 WorkBuddy 授权状态；done=True 时返回与 DSH 同字段的 account。"""
     al = core("account_login")
     try:
         status, doc = await al._request_json(
@@ -80,17 +81,18 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
     if not access_token:
         return {"done": False}
     refresh_token = al._first_str(data, ["refreshToken", "refresh_token", "RefreshToken"])
-    domain = al._first_str(data, ["domain", "Domain"]) or session["base"].split("//", 1)[-1]
+    domain = al._first_str(data, ["domain", "Domain"])
+    # 绝对时间（s/ms）或相对 TTL（秒）都接受；与 DSH expiryMs 同容忍。
     expires_at_ms = al._expiry_ms(data, ["expiresAt", "expires_at"], ["expiresIn", "expires_in"])
+    refresh_expires_at_ms = _expiry_ms_optional(data, ["refreshExpiresAt", "refresh_expires_at"], ["refreshExpiresIn", "refresh_expires_in"])
     jwt = al._jwt_claims(access_token)
     profile: dict[str, Any] = {}
+    headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+    if domain:
+        headers["X-Domain"] = domain
     for path in (f"{WB_API_PREFIX}/account", f"{WB_API_PREFIX}/login/account"):
         try:
-            _st, j = await al._request_json(
-                "GET", f"{session['base']}{path}",
-                headers=_headers.auth_headers(domain=domain, token=access_token),
-                timeout=20.0,
-            )
+            _st, j = await al._request_json("GET", f"{session['base']}{path}", headers=headers, timeout=20.0)
             p = j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else {}
             if al._first_str(p, ["uid", "Uid", "userId", "UserID"]):
                 profile = p
@@ -99,22 +101,81 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
             _log_error("workbuddy_login_profile_fetch_failed", exc, path=path)
             continue
     uid = (al._first_str(profile, ["uid", "Uid", "userId", "UserID"])
-           or al._first_str(jwt, ["sub", "Sub"]) or al._first_str(jwt, ["uid", "Uid"]))
+           or al._first_str(jwt, ["sub", "Sub"]))
     if not uid:
-        return {"done": True, "error": "登录成功但无法识别账号身份（资料接口与令牌均未返回 uid），请重试或改用桌面端登录。"}
-    nickname = (al._first_str(profile, ["nickname", "NickName"])
-                or al._first_str(jwt, ["nickname", "NickName", "preferred_username", "preferredUsername"]) or uid)
-    return {"done": True, "account": {
-        "accessToken": access_token, "refreshToken": refresh_token, "expiresAtMs": expires_at_ms,
-        "domain": domain, "uid": uid, "nickname": nickname,
-    }}
+        return {"done": True, "error": "无法识别这个账号：上游没有返回账号资料，登录令牌里也没有可用的身份信息。请稍后重新登录。"}
+    nickname = _first_opt(profile, ["nickname", "NickName", "ScreenName"]) or _first_opt(jwt, ["nickname"]) or _first_opt(jwt, ["preferred_username", "preferredUsername"])
+    uin = _first_opt(profile, ["uin", "Uin"]) or _first_opt(jwt, ["uin", "Uin"])
+    enterprise_id = _first_opt(profile, ["enterpriseId", "EnterpriseId"])
+    if not domain:
+        domain = al._first_str(profile, ["domain", "Domain"])
+    if not domain:
+        domain = session["base"].split("//", 1)[-1]
+    account: dict[str, Any] = {
+        "accessToken": access_token, "refreshToken": refresh_token,
+        "expiresAtMs": expires_at_ms, "domain": domain, "uid": uid,
+    }
+    if refresh_expires_at_ms is not None:
+        account["refreshExpiresAtMs"] = refresh_expires_at_ms
+    if nickname is not None:
+        account["nickname"] = nickname
+    if uin is not None:
+        account["uin"] = uin
+    if enterprise_id is not None:
+        account["enterpriseId"] = enterprise_id
+    return {"done": True, "account": account}
+
+
+def _first_opt(source: dict, keys: list[str]) -> str | None:
+    """DSH optionalString：非空字符串（或有限数字转串）才返回，否则 None。"""
+    for k in keys:
+        v = source.get(k) if isinstance(source, dict) else None
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+    return None
+
+
+def _expiry_ms_optional(source: dict, absolute_keys: list[str], ttl_keys: list[str]) -> int | None:
+    """与 DSH expiryMs 同容忍：绝对(s/ms)或相对秒；没有则 None。"""
+    for k in absolute_keys:
+        v = source.get(k) if isinstance(source, dict) else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v if v > 0xE8D4A51000 else v * 1000)
+        if isinstance(v, str) and v.strip():
+            try:
+                n = float(v)
+                if n > 0:
+                    return int(n if n > 0xE8D4A51000 else n * 1000)
+            except ValueError:
+                pass
+    for k in ttl_keys:
+        v = source.get(k) if isinstance(source, dict) else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v * 1000)
+        if isinstance(v, str) and v.strip():
+            try:
+                n = float(v)
+                if n > 0:
+                    return int(n * 1000)
+            except ValueError:
+                pass
+    return None
+
+
+def workbuddy_account_id(acc: dict) -> str:
+    """DSH `workbuddyAccountId` 同式：sha256("workbuddy\0" + (uin ?? uid ?? nickname))[:24]。"""
+    stable = str(acc.get("uin") or acc.get("uid") or acc.get("accountId") or acc.get("nickname") or "unknown")
+    return hashlib.sha256(f"workbuddy\0{stable}".encode("utf-8")).hexdigest()[:24]
 
 
 def persist_account(acc: dict) -> dict:
     """授权成功后把 WorkBuddy 账号写入 vault 凭据文件与 platform.json。
 
-    同一账号重新授权时：复用该账号已有账号行的 id 与 vault 文件名（覆盖写回），
-    不再另写 `{uid}.json` 追加一个新账号行；若发现历史遗留重复行则顺手合并。
+    vault 文档格式对齐 DSH：文件名/accountId = sha256("workbuddy\0" + uin)[:24]，
+    auth 段含 expiresAt/refreshExpiresAt/lastRefreshTime（秒），account 段含 uin/uid/nickname。
+    同一账号重新授权时复用已有账号行的 id（覆盖写回），不追加新账号行。
     """
     ps = core("platform_state")
     settings = core("config").settings
@@ -122,16 +183,22 @@ def persist_account(acc: dict) -> dict:
     now = int(time.time() * 1000)
     uid = str(acc.get("uid") or acc.get("accountId") or "")
     nickname = str(acc.get("nickname") or acc.get("account") or uid)
+    uin = str(acc.get("uin") or "")
+    enterprise_id = str(acc.get("enterpriseId") or "")
     exp_ms = int(acc.get("expiresAtMs") or 0)
     exp_sec = int(exp_ms / 1000) if exp_ms > 10 ** 12 else exp_ms
+    refresh_exp_ms = acc.get("refreshExpiresAtMs")
+    refresh_exp_sec = (int(int(refresh_exp_ms) / 1000) if int(refresh_exp_ms) > 10 ** 12 else int(refresh_exp_ms)) if refresh_exp_ms else 0
+    last_refresh_sec = int(now / 1000)
 
     def _same(a):
         return (str(a.get("accountId") or "") == uid) or (bool(nickname) and str(a.get("account") or "") == nickname)
 
     data_now = ps.get_platform()
     rows = [a for a in accounts.accounts_for_platform(data_now, "WorkBuddy") if isinstance(a, dict) and _same(a)]
-    # 选文件名：优先沿用已有账号行绑定的 vault 文件（覆盖原文件），否则用 uid.json
-    fname = f"{uid}.json"
+    # DSH 同款文件名：sha256("workbuddy\0" + uin)[:24]；取不到 uin 时退化为 uid
+    vault_id = workbuddy_account_id({"uin": uin, "uid": uid, "nickname": nickname})
+    fname = f"{vault_id}.json"
     if rows:
         old_file = str(rows[0].get("file") or "")
         base = os.path.basename(old_file)
@@ -151,13 +218,33 @@ def persist_account(acc: dict) -> dict:
                              refreshed_at_ms=now, domain=str(domain), nickname=nickname)
     except Exception as exc:
         _log_error("workbuddy_login_store_write_failed", exc, uid=uid)
-    doc = {"version": 1, "accountId": uid, "refreshedAtMs": now,
-           "auth": {"accessToken": access_tok,
-                    "refreshToken": "" if stored else refresh_tok,
-                    "expiresAt": exp_sec, "domain": domain},
-           "account": {"uid": uid, "nickname": nickname}}
-    # 重授权时保留已采集的设备身份（deviceIdentity）：它是官方客户端/采集端写进来的
-    # 真值，不是随授权刷新能重新生成的东西；丢了就等于这个账号变成「陌生人」。
+    auth_doc: dict = {
+        "accessToken": access_tok,
+        "refreshToken": "" if stored else refresh_tok,
+        "expiresAt": exp_sec,
+        "domain": domain,
+    }
+    if refresh_exp_sec:
+        auth_doc["refreshExpiresAt"] = refresh_exp_sec
+        auth_doc["lastRefreshTime"] = last_refresh_sec
+    elif rows:
+        # 重授权时若上游没给 refreshExpiresAt，保留旧值
+        try:
+            _old_f = os.path.join(vdir, fname)
+            if os.path.isfile(_old_f):
+                _old_a = (json.load(open(_old_f, encoding="utf-8")).get("auth") or {})
+                for k in ("refreshExpiresAt", "lastRefreshTime"):
+                    if _old_a.get(k):
+                        auth_doc[k] = _old_a[k]
+        except Exception:
+            pass
+    account_doc: dict = {"uid": uid, "nickname": nickname}
+    if uin:
+        account_doc["uin"] = uin
+    if enterprise_id:
+        account_doc["enterpriseId"] = enterprise_id
+    doc = {"version": 1, "accountId": vault_id, "refreshedAtMs": now,
+           "auth": auth_doc, "account": account_doc}
     _vault_file = os.path.join(vdir, fname)
     if os.path.isfile(_vault_file):
         try:
@@ -177,11 +264,14 @@ def persist_account(acc: dict) -> dict:
              "checkin": {"enabled": True, "intervalMs": 0, "lastRunAt": None, "lastStatus": "never", "lastError": ""}}
     if exp_ms:
         entry["expiresAtMs"] = exp_ms
+    if uin:
+        entry["uin"] = uin
+    if enterprise_id:
+        entry["enterpriseId"] = enterprise_id
 
     kept: dict = {}
 
     def _mut(data):
-        # 账号查找走核心 accounts 模块（ARCHITECTURE 第五节：不得内联遍历 accounts）
         matched = [a for a in accounts.accounts_for_platform(data, "WorkBuddy") if isinstance(a, dict) and _same(a)]
         if matched:
             keeper = matched[0]
