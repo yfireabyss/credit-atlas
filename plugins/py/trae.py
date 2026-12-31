@@ -138,8 +138,24 @@ def on_load(ctx):
         register_route("GET", "/api/platform/trae/callback", trae_callback)
         register_route("GET", "/v1/api/platform/trae/callback", trae_callback)
 
+    def _trae_device_identity(acc):
+        """Trae 自己的设备身份（机制在插件的 direct.py / checkin.py 里）。
+
+        - machineId = sha256(uid)[:64]（direct.py 的 `_hex_of(uid, 64)`）
+        - sessionId = derive_checkin_device_id(uid)（15 位数字签到设备号）
+        """
+        try:
+            uid = str((acc or {}).get("accountId") or (acc or {}).get("userId") or "")
+            if not uid:
+                return {}
+            return {"machineId": _direct._hex_of(uid, 64),
+                    "sessionId": checkin_mod.derive_checkin_device_id(uid)}
+        except Exception:
+            return {}
+
     hooks = {
         "platform": "Trae",
+        "device_identity": _trae_device_identity,
         "tag": "trae",
         "prepare_account": relay_mod.prepare_account,
         "stream_attempt": relay_mod.stream_attempt,

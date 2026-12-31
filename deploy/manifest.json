@@ -16,7 +16,6 @@
   "backend_py/app/config.py": "f633ba8a13b5a332d6acdc81a805aa3c258ce5069f16eb6844c5bb6f1dba6b48",
   "backend_py/app/data_paths.py": "f8923f37125879b8affee80bfb32ca2271e71c294fcc05e614cf4efc05f7bb5b",
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
-  "backend_py/app/device.py": "a66bae3384a092761d03bfb65f006910a35a6b01e9ee1e028f16cbbcc31f3bf4",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
   "backend_py/app/gateway.py": "f4689b2ae25e83513145867c01c524b27fab615667452702f0e4dd05c3ebfc26",
   "backend_py/app/keepalive.py": "08cce504bda3e8480502662ec16385c6912aef3c0ef5ff3db9a22a79caa24ba1",
@@ -36,7 +35,7 @@
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
   "backend_py/app/routers/account_login.py": "09883926cce1726843cfcc1e323479859d4030d10af35f32fd5d7f7eb5affdd9",
-  "backend_py/app/routers/accounts.py": "28a3cc2f96a538cd0118c46eac79cd1de8ff4a4705b77ec9b64a8917bd7308f3",
+  "backend_py/app/routers/accounts.py": "55bd0cd11c78e7f8daa75f2f07d0ca67298283e98dd3728b682c41dba4166e58",
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "743d46dae47e7137f26714c06e12ee1ecfdcf7206beda96f670cdc2ab0377163",
   "backend_py/app/routers/gateway.py": "09263bb5d4580584d748194bc39280792221d1d8d61bc1e84803395e960a0e9d",
@@ -91,7 +90,7 @@
   "plugins/py/monitor.py": "b7081db1e340b1c8caf8529a7a526575bae71f518546aa50b15884ccc0d45fc6",
   "plugins/py/provider_registry.py": "f35fb2367557e67ab003e01b9c0371f2ce58746c36bce1c3259200cff799feaf",
   "plugins/py/relay.py": "69f7b33de9273aea5f3f7e198cfac51493ba19027c4ce1f5eb878dc5c3e93d7c",
-  "plugins/py/trae.py": "4fb5dcb2f0273f4e1f1955778fd7a404ebe69ce490c07523972f8106bee594c4",
+  "plugins/py/trae.py": "f3aeabbad51df980957f64f84c04d2eae0f2de061927e2bdaffce8c3f07f9fd8",
   "plugins/py/trae_impl/__init__.py": "e28e878e8e21e9c49a98fdc87dcd329639098729f48b18eacdf07bc0678d2a47",
   "plugins/py/trae_impl/_core.py": "8297314d9ab81f5ea95493db6114f89ad2b64efc2435eab676339d332a1614f3",
   "plugins/py/trae_impl/_data_paths.py": "dd3600981a161ed1a20d1de07d71b34930cb595b127e83f2f5b685f2eb4bb849",
@@ -138,6 +137,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-31T00:11:19Z",
+ "generatedAt": "2026-12-31T00:18:50Z",
  "version": "0.2.6"
 }

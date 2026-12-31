@@ -83,9 +83,15 @@ def test_audio_not_configured_raises_503(monkeypatch):
 
 
 def test_device_route_set_and_rotate(monkeypatch):
+    """设备派生只走平台插件的 device_identity hook（核心不再有通用派生）。"""
     store = {"deviceSalt": "a" * 64, "accounts": [
         {"id": "acc1", "accountId": "u1", "platform": "Trae", "account": "t1", "enabled": True}]}
     from app.routers import accounts as accounts_router
+    from app import provider_hub
+    monkeypatch.setitem(provider_hub._HOOKS, "Trae", {
+        "platform": "Trae",
+        "device_identity": lambda acc: {"machineId": "b" * 64, "sessionId": "123456789012345"},
+    })
     monkeypatch.setattr(accounts_router, "get_platform", lambda: store)
     monkeypatch.setattr(accounts_router, "save_platform", lambda d: None)
     monkeypatch.setattr(accounts_router, "_require_admin", lambda request: ({"user": "admin"}, None))
@@ -102,3 +108,17 @@ def test_device_route_set_and_rotate(monkeypatch):
     r2 = asyncio.run(api.api_platform_account_device_rotate("acc1", _Req()))
     assert r2["ok"] is True and r2["device"]["generation"] == 1
     assert r2["device"]["sessionMode"] == "rotate"
+
+
+def test_device_route_requires_plugin_hook(monkeypatch):
+    store = {"accounts": [{"id": "acc1", "accountId": "u1", "platform": "Nope", "account": "n1"}]}
+    from app.routers import accounts as accounts_router
+    monkeypatch.setattr(accounts_router, "get_platform", lambda: store)
+    monkeypatch.setattr(accounts_router, "save_platform", lambda d: None)
+    monkeypatch.setattr(accounts_router, "_require_admin", lambda request: ({"user": "admin"}, None))
+
+    class _Req:
+        headers = {}
+    r = asyncio.run(api.api_platform_account_device("acc1", _Req()))
+    # 该平台没有 device_identity hook → 400
+    assert r.status_code == 400
