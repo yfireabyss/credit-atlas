@@ -58,6 +58,7 @@
 | `hello-ui` | `GET /api/plugins/hello-ui` |
 | `minimax` | `GET /api/plugins/minimax`、`POST /api/plugins/minimax/chat`、`.../probe-cache`、`.../probe-all`、`.../login/start`、`.../login/poll`、`.../backfill-labels`、`GET .../models`、`POST .../count-tokens`、`.../media`、`.../upload`、`GET .../media/file-content` |
 | `monitor` | `GET /api/plugins/monitor` |
+| `plugin-manager` | `GET /api/plugins/plugin-manager`、`/catalog`、`/updates`；`POST .../install`、`/update`、`/updates/apply`、`/uninstall`、`/enable`、`/disable`、`/reload`、`/sources`、`/install-url`、`/protected` |
 | `provider-registry` | `GET /api/plugins/provider-registry` |
 | `relay` | `GET /api/plugins/relay` |
 | `trae` | `GET /api/plugins/trae`、`GET /api/plugins/trae/accounts`、`GET /api/platform/trae/callback`（+ `/v1/api` 别名） |

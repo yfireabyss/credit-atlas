@@ -928,10 +928,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
     from . import accounts as _accounts
     pool = _accounts.accounts_for_platform(data, acc_platform)
     accounts = [a for a in pool if not _account_dead(a, now_ms)]
+    # 被冻结的账号-模型排到后面（不抢占健康候选），但**仍然留在候选集合里**：
+    # 否则全池该模型都被冻结时，候选会被清空 → 只报「无可轮换账号」503，
+    # 丢掉真正的失败原因（限流 / 额度用尽 / 认证失效），用户只看到「账号失效」。
     if accounts:
         fresh = [a for a in accounts if not _model_frozen(data, a, model_id)]
-        if fresh:  # 被冻结的账号-模型只在无其它候选时兜底，不抢占健康账号
-            accounts = fresh
+        stale = [a for a in accounts if _model_frozen(data, a, model_id)]
+        accounts = fresh + stale
     # 可用账号列表 / 不可用账号列表：轮换只从可用列表选号（按 账号+模型 粒度；免费模型不受余额状态影响）
     try:
         from . import availability as _av

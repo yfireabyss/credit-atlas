@@ -346,3 +346,35 @@ def test_model_level_failure_not_counted_for_account_rotation():
     assert gateway._failure_counts_for_account("账号已被禁言", paid_entry) is True
     assert gateway._failure_counts_for_account(
         'MiniMax HTTP 402 · insufficient balance (1008)', paid_entry) is True
+
+
+def test_all_candidates_frozen_still_reports_real_reason(monkeypatch):
+    """全池该模型都被冻结时不能清空候选只报「无可轮换账号」503：
+    免费模型应报 429 free_quota_exhausted（保留 rate_limit 归因）。"""
+    now = int(time.time() * 1000)
+    accs = [{"id": "a1", "platform": "workbuddy", "account": "acc-a1", "enabled": True, "healthy": True, "status": "active"}]
+    data = {
+        "accounts": accs,
+        "settings": {"accountMaxConcurrency": 2, "relayMaxConcurrency": 4, "webUpstreamTimeoutMs": 5000},
+        "accountAvailability": {
+            av.make_key(accs[0], "m"): {"platform": "workbuddy", "accountId": "a1", "modelKey": "m",
+                                        "reason": "rate_limit", "recoverAtMs": now + 3600000},
+        },
+        "accountModelFreeze": {
+            "a1\x00m": {"accountId": "a1", "platform": "workbuddy", "modelKey": "m",
+                        "reason": "rate_limit", "frozenUntil": now + 3600000},
+        },
+    }
+    monkeypatch.setattr(gateway, "get_platform", lambda: data)
+    monkeypatch.setattr(gateway, "log_request", lambda *a, **k: None)
+    hook = {"platform": "WorkBuddy", "stream_attempt": lambda *a: None, "complete_attempt": None,
+            "prepare_account": lambda acc: acc["id"]}
+    entry = {"id": "m", "platform": "workbuddy", "upstreamModel": "m", "binding": {"creditMultiplier": 0}}
+    import asyncio
+    try:
+        asyncio.run(gateway._relay_provider(None, {"id": "k"}, entry, "m",
+                                            {"messages": [{"role": "user", "content": "hi"}]},
+                                            "/v1/chat/completions", 0.0, hook))
+        assert False
+    except gateway.RelayError as exc:
+        assert exc.status == 429 and exc.code == "free_quota_exhausted"

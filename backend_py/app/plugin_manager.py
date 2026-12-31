@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -24,6 +25,16 @@ from typing import Any
 from .config import settings
 
 ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+# 系统必需、永远不可删除的插件（硬保底）：即使 plugin-manager.json 被清空或被篡改，
+# 也无法卸载/停用这些插件，避免「把插件市场管理工具自己删掉」导致插件体系失联。
+ALWAYS_PROTECTED = {"plugin-manager"}
+
+# 插件包允许的文件后缀（zip 安装时逐文件校验）
+PACKAGE_ALLOWED_SUFFIXES = (".py", ".js", ".json", ".md", ".txt")
+PACKAGE_MAX_BYTES = 5 * 1024 * 1024          # zip 本体上限
+PACKAGE_MAX_FILES = 200                       # 文件数上限
+PACKAGE_MAX_UNZIPPED = 20 * 1024 * 1024       # 解压后总大小上限
 
 
 def _plugin_cache_store(plugin_id: str):
@@ -48,6 +59,25 @@ def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)
@@ -281,6 +311,8 @@ class PluginManager:
         self.quarantined: dict[str, dict] = {}
         self.startup_report: dict[str, Any] = {}
         self._file_hashes: dict[str, str] = {}
+        # 插件写操作（安装/更新/卸载/启停/保护标注）互斥，避免并发写坏状态文件
+        self._lock = threading.RLock()
 
     # ---------- 状态持久化 ----------
     def load_state(self) -> dict:
@@ -295,10 +327,52 @@ class PluginManager:
         disabled = st.get("disabled") or []
         return str(plugin_id) in set(disabled)
 
+    # ---------- 内置插件保护（不可删除） ----------
+    @staticmethod
+    def _norm_pid(pid: Any) -> str:
+        """插件 id 归一化：下划线/连字符写法等价（plugin_manager == plugin-manager）。"""
+        return str(pid or "").strip().replace("_", "-").lower()
+
+    def protected_ids(self) -> set[str]:
+        """当前受保护（内置、不可删除）的插件集合：state.protected ∪ ALWAYS_PROTECTED。"""
+        st = self.load_state()
+        listed = st.get("protected") if isinstance(st.get("protected"), list) else []
+        out = {str(x) for x in listed if isinstance(x, str) and x.strip()}
+        out |= set(ALWAYS_PROTECTED)
+        return out
+
+    def is_protected(self, plugin_id: str) -> bool:
+        want = self._norm_pid(plugin_id)
+        return any(self._norm_pid(x) == want for x in self.protected_ids())
+
+    def set_protected(self, plugin_id: str, protected: bool = True) -> dict:
+        """标注/取消「内置插件（不可删除）」。由插件市场管理工具调用；ALWAYS_PROTECTED 永不可取消。"""
+        pid = str(plugin_id or "").strip()
+        if not ID_RE.fullmatch(pid):
+            return {"ok": False, "error": "插件 ID 非法"}
+        with self._lock:
+            st = self.load_state()
+            cur = set(self.protected_ids())
+            if protected:
+                cur.add(pid)
+            else:
+                if self._norm_pid(pid) in {self._norm_pid(x) for x in ALWAYS_PROTECTED}:
+                    return {"ok": False, "code": "plugin_protected",
+                            "error": "系统必需插件（插件市场管理工具）不可取消保护"}
+                cur.discard(pid)
+            st["protected"] = sorted({x for x in cur
+                                     if self._norm_pid(x) not in {self._norm_pid(a) for a in ALWAYS_PROTECTED}})
+            st["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+            self.save_state(st)
+        return {"ok": True, "id": pid, "protected": bool(protected)}
+
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict:
         pid = str(plugin_id or "").strip()
         if not ID_RE.fullmatch(pid):
             return {"ok": False, "error": "插件 ID 非法"}
+        if not enabled and any(self._norm_pid(pid) == self._norm_pid(x) for x in ALWAYS_PROTECTED):
+            return {"ok": False, "code": "plugin_protected",
+                    "error": "系统必需插件（插件市场管理工具）不可停用"}
         st = self.load_state()
         disabled = set(st.get("disabled") or [])
         if enabled:
@@ -349,15 +423,50 @@ class PluginManager:
         return None
 
     @staticmethod
-    def _snapshot(files: list[dict]) -> dict[str, str]:
+    def _file_sig(path: Path) -> str:
+        try:
+            st = path.stat()
+            return f"{st.st_size}:{int(st.st_mtime * 1000)}"
+        except OSError:
+            return "missing"
+
+    def _extra_files(self, item: dict) -> list[Path]:
+        """插件附属文件：<stem>_impl/** 与 ui/<id>.js（都必须进热加载指纹）。
+
+        旧实现只算入口 .py 一个文件的大小/mtime，导致「只改了 impl/ 子模块」时指纹不变、
+        热加载不触发；这里一并纳入。
+        """
+        out: list[Path] = []
+        entry = Path(item["file"])
+        stem = entry.stem
+        impl_dir = entry.parent / f"{stem}_impl"
+        if impl_dir.is_dir():
+            try:
+                for p in sorted(impl_dir.rglob("*")):
+                    if p.is_file() and "__pycache__" not in p.parts:
+                        out.append(p)
+            except OSError:
+                pass
+        pid = str(item.get("id") or stem)
+        names = {stem, pid, stem.replace("_", "-"), pid.replace("_", "-"),
+                 stem.replace("-", "_"), pid.replace("-", "_")}
+        for d in (self.user_dir / "ui", entry.parent / "ui", self.builtin_dir.parent / "ui"):
+            for n in names:
+                p = d / f"{n}.js"
+                try:
+                    if p.is_file():
+                        out.append(p)
+                except OSError:
+                    pass
+        return out
+
+    def _snapshot(self, files: list[dict]) -> dict[str, str]:
         out: dict[str, str] = {}
         for item in files:
-            path = item["file"]
-            try:
-                stat = path.stat()
-                out[item["id"]] = f"{stat.st_size}:{int(stat.st_mtime * 1000)}"
-            except OSError:
-                out[item["id"]] = "missing"
+            parts = [self._file_sig(Path(item["file"]))]
+            for p in self._extra_files(item):
+                parts.append(f"{p.name}:{self._file_sig(p)}")
+            out[item["id"]] = "|".join(parts)
         return out
 
     def needs_reload(self) -> bool:
@@ -385,6 +494,112 @@ class PluginManager:
         self.save_state(st)
         self._file_hashes = self._snapshot(self.list_files())
         return {"ok": True, "id": pid, "file": str(target), "hasUi": bool(ui_code)}
+
+    # ---------- 多文件插件包（入口 .py + <stem>_impl/ + ui/<id>.js） ----------
+    def tracked_files(self, plugin_id: str) -> list[Path]:
+        """该插件在用户安装目录里的全部文件（入口、impl 目录、ui 模块），用于备份/清理。"""
+        pid = str(plugin_id or "").strip()
+        out: list[Path] = []
+        if not ID_RE.fullmatch(pid):
+            return out
+        stems = {pid, pid.replace("-", "_")}
+        for stem in stems:
+            p = self.user_dir / f"{stem}.py"
+            if p.is_file():
+                out.append(p)
+            impl = self.user_dir / f"{stem}_impl"
+            if impl.is_dir():
+                try:
+                    out.extend(x for x in impl.rglob("*") if x.is_file() and "__pycache__" not in x.parts)
+                except OSError:
+                    pass
+        for n in stems:
+            p = self.user_dir / "ui" / f"{n}.js"
+            if p.is_file():
+                out.append(p)
+        return out
+
+    def backup_plugin(self, plugin_id: str) -> dict:
+        """把该插件在用户装目录的现有文件读成内存快照（键=相对 user_dir 的 posix 路径）。"""
+        snap: dict[str, bytes] = {}
+        for p in self.tracked_files(plugin_id):
+            try:
+                snap[p.relative_to(self.user_dir).as_posix()] = p.read_bytes()
+            except OSError:
+                pass
+        return snap
+
+    def restore_plugin(self, plugin_id: str, snap: dict[str, bytes]) -> None:
+        """回滚：删掉该插件现有用户文件，再把快照原样写回。"""
+        for p in self.tracked_files(plugin_id):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        for rel, data in (snap or {}).items():
+            _atomic_write_bytes(self.user_dir / rel, data)
+        self._file_hashes = self._snapshot(self.list_files())
+
+    @staticmethod
+    def validate_package_files(files: Any) -> tuple[dict[str, bytes] | None, str]:
+        """校验插件包的文件表：相对路径、无穿越、后缀白名单、有入口、尺寸/数量上限。"""
+        if not isinstance(files, dict) or not files:
+            return None, "插件包为空"
+        if len(files) > PACKAGE_MAX_FILES:
+            return None, f"插件包文件数超过上限 {PACKAGE_MAX_FILES}"
+        out: dict[str, bytes] = {}
+        total = 0
+        for raw_name, content in files.items():
+            raw = str(raw_name or "").replace("\\", "/")
+            if not raw or raw.startswith("/") or ".." in raw.split("/"):
+                return None, f"非法路径：{raw_name!r}"
+            name = raw[2:] if raw.startswith("./") else raw
+            if not name:
+                return None, f"非法路径：{raw_name!r}"
+            if any(part in ("", ".", "__pycache__") for part in name.split("/")):
+                continue
+            low = name.lower()
+            if not low.endswith(PACKAGE_ALLOWED_SUFFIXES):
+                return None, f"不允许的文件类型：{name}"
+            data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+            total += len(data)
+            if total > PACKAGE_MAX_UNZIPPED:
+                return None, "插件包解压后体积超过上限"
+            out[name] = data
+        if not out:
+            return None, "插件包里没有可用文件"
+        if not any(n.count("/") == 0 and n.endswith(".py") for n in out):
+            return None, "插件包缺少入口 .py 文件"
+        return out, ""
+
+    def install_package(self, plugin_id: str, files: dict[str, bytes]) -> dict:
+        """安装/覆盖多文件插件包（写用户目录）；返回 {ok, id, files, backedUp} 。"""
+        pid = str(plugin_id or "").strip()
+        if not ID_RE.fullmatch(pid):
+            return {"ok": False, "error": "插件 ID 只允许字母/数字/下划线/连字符，1-64 位"}
+        checked, err = self.validate_package_files(files)
+        if checked is None:
+            return {"ok": False, "error": err}
+        # 入口文件名必须是 <id>.py 或 <id 下划线化>.py，避免装错包
+        top = sorted(n for n in checked if n.count("/") == 0 and n.endswith(".py"))
+        ok_names = sorted({f"{pid}.py", f"{pid.replace('-', '_')}.py"})
+        if not any(n in ok_names for n in top):
+            return {"ok": False, "error": "插件包入口文件名必须是 " + " 或 ".join(ok_names)}
+        with self._lock:
+            backup = self.backup_plugin(pid)
+            for name, data in checked.items():
+                _atomic_write_bytes(self.user_dir / name, data)
+            st = self.load_state()
+            disabled = set(st.get("disabled") or [])
+            disabled.discard(pid)
+            st["disabled"] = sorted(disabled)
+            if isinstance(st.get("quarantined"), dict):
+                st["quarantined"].pop(pid, None)
+            st["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+            self.save_state(st)
+            self._file_hashes = self._snapshot(self.list_files())
+            self._clear_quarantine(pid)
+        return {"ok": True, "id": pid, "files": sorted(checked), "backedUp": len(backup)}
 
     def find_plugin_file(self, plugin_id: str) -> dict | None:
         """按插件 ID 找源文件：精确匹配文件名，兼容连字符/下划线写法（如 hello-ui ↔ hello_ui.py）。"""
@@ -436,21 +651,36 @@ class PluginManager:
         pid = str(plugin_id or "").strip()
         if not ID_RE.fullmatch(pid):
             return {"ok": False, "error": "插件 ID 非法"}
-        removed = False
-        for path in (self.user_dir / f"{pid}.py", self.user_dir / "ui" / f"{pid}.js"):
-            try:
-                if path.is_file():
+        # 内置（受保护）插件不可删除：这是核心级强制，不依赖 UI / 调用方自觉
+        if self.is_protected(pid):
+            return {"ok": False, "code": "plugin_protected",
+                    "error": "内置插件不可删除（插件管理器保护的必需插件）"}
+        with self._lock:
+            removed = False
+            for path in self.tracked_files(pid):
+                try:
                     path.unlink()
                     removed = True
-            except OSError:
-                pass
-        if not removed:
-            # 内置插件不可删除，只能停用
-            return self.set_enabled(pid, False) | {"disabledInstead": True}
-        self.config_store.delete(pid)
-        self.set_enabled(pid, True)
-        self._file_hashes = self._snapshot(self.list_files())
-        return {"ok": True, "id": pid, "removed": True}
+                except OSError:
+                    pass
+            # 清理空的 impl 目录
+            for stem in {pid, pid.replace("-", "_")}:
+                d = self.user_dir / f"{stem}_impl"
+                try:
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
+            if not removed:
+                # 内置目录插件不可删除，只能停用
+                if self._norm_pid(pid) in {self._norm_pid(x) for x in ALWAYS_PROTECTED}:
+                    return {"ok": False, "code": "plugin_protected",
+                            "error": "系统必需插件不可删除"}
+                return self.set_enabled(pid, False) | {"disabledInstead": True}
+            self.config_store.delete(pid)
+            self.set_enabled(pid, True)
+            self._file_hashes = self._snapshot(self.list_files())
+            return {"ok": True, "id": pid, "removed": True}
 
     # ---------- 启动校验 / 失败隔离 / 错误日志 ----------
     def _write_error_log(self, record: dict) -> None:
@@ -688,6 +918,8 @@ class PluginManager:
                     "registerRoute": register_route,
                     "register_route": register_route,
                     "register_provider": register_provider,
+                    "plugin_admin": services.get("plugin_admin"),
+                    "plugin_manager": services.get("plugin_manager"),
                     "provider_hub": hub,
                     "logger": log,
                     "config": config,

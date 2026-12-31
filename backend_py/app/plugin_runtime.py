@@ -116,7 +116,13 @@ def reload_plugins(force: bool = True, app: Any = None) -> dict[str, Any]:
     app = app if app is not None else APP
     if PLUGIN_MANAGER is None:
         return PLUGIN_RESULT
-    services = {"db": db, "settings": settings, "auth": _security, "security": _security, "provider_hub": provider_hub}
+    try:
+        from . import plugin_admin as _plugin_admin
+        services_admin = _plugin_admin
+    except Exception:
+        services_admin = None
+    services = {"db": db, "settings": settings, "auth": _security, "security": _security,
+                "provider_hub": provider_hub, "plugin_admin": services_admin}
     try:
         from . import store as _store
         services["store"] = _store

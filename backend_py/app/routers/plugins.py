@@ -226,6 +226,8 @@ async def api_plugin_uninstall(plugin_id: str, request: Request):
     if plugin_runtime.PLUGIN_MANAGER is None:
         return _not_implemented("plugin_manager")
     result = plugin_runtime.PLUGIN_MANAGER.uninstall(plugin_id)
+    if result.get("code") == "plugin_protected":
+        return _json(result, 409)
     if result.get("ok"):
         plugin_runtime.reload_plugins(force=True)
         plugin_runtime.register_plugin_routes(request.app)

@@ -133,7 +133,7 @@
 
 ## 3. 插件提供的接口（HTTP 与钩子）
 
-### 3.1 插件 HTTP 路由（实测 13 个插件、50 条 `register_route`）
+### 3.1 插件 HTTP 路由（实测 14 个插件、63 条 `register_route`）
 
 | 插件 id | 路由 |
 |---|---|
@@ -145,6 +145,7 @@
 | `hello-ui` | `GET /api/plugins/hello-ui` |
 | `minimax` | `GET /api/plugins/minimax`、`POST /api/plugins/minimax/chat`、`POST .../probe-cache`、`POST .../probe-all`、`POST .../login/start`、`POST .../login/poll`、`POST .../backfill-labels`、`GET .../models`、`POST .../count-tokens`、`POST .../media`、`POST .../upload`、`GET .../media/file-content` |
 | `monitor` | `GET /api/plugins/monitor` |
+| `plugin-manager` | `GET /api/plugins/plugin-manager`、`/catalog`、`/updates`；`POST .../install`、`/update`、`/updates/apply`、`/uninstall`、`/enable`、`/disable`、`/reload`、`/sources`、`/install-url`、`/protected` |
 | `provider-registry` | `GET /api/plugins/provider-registry` |
 | `relay` | `GET /api/plugins/relay` |
 | `trae` | `GET /api/plugins/trae`、`GET /api/plugins/trae/accounts`、`GET /api/platform/trae/callback`（+ `/v1/api` 别名） |
@@ -194,7 +195,7 @@
 ### 3.3 其它扩展点
 
 - `account-rotation` 插件通过 `register("account-rotation", hooks)` 向 `rotation_hub` 注册 `order_accounts` / `record_rotation` / `resolve_rotation_policy`；核心 `gateway` 调用，缺席时回退 `rotation_fallback`。
-- UI 插件 `plugins/ui/availability.js`、`plugins/ui/hello-ui.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
+- UI 插件 `plugins/ui/availability.js`、`plugins/ui/hello-ui.js`、`plugins/ui/plugin-manager.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
 
 ---
 

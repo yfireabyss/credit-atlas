@@ -168,7 +168,7 @@
 | POST | `/api/plugins` | 安装 `{id, code, uiCode?}` 到用户目录并热加载 |
 | PUT/PATCH | `/api/plugins/{plugin_id}` | 更新用户插件源码；内置插件只读（400 `builtin:true`） |
 | POST | `/api/plugins/{plugin_id}/enable`、`/disable` | 启停并持久化 `plugin-manager.json` |
-| DELETE | `/api/plugins/{plugin_id}` | 卸载用户插件；内置退化为停用 `{ok:true,disabledInstead:true}` |
+| DELETE | `/api/plugins/{plugin_id}` | 卸载用户插件；内置退化为停用 `{ok:true,disabledInstead:true}`；**受保护（内置）插件返回 409 `{code:"plugin_protected"}`** |
 | GET | `/api/ui/plugins` | 已认证；可挂载 UI 插件元数据 |
 | GET | `/api/ui/plugins/{plugin_id}/module` | 公开静态 ES Module（`.js`，`no-store`） |
 | GET/POST | `/api/hot-reload/status`、`/api/hot-reload/apply` | 热加载状态 / 立即应用（`{dryRun?}`） |

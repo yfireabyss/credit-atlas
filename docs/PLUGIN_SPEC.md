@@ -31,7 +31,7 @@ plugins/
   2. 人工：`POST /api/hot-reload/apply` 强制重载（支持 `{dryRun:true}` 预演）。
 - 插件 ID 只允许 `[a-zA-Z0-9_-]{1,64}`；`apiVersion` 仅支持 `1`。
 
-### 1.1 当前内置插件清单（13 个，按源码实测）
+### 1.1 当前内置插件清单（14 个，按源码实测）
 
 | 文件 | id | 类别 | 主要职责 |
 |---|---|---|---|
@@ -91,6 +91,7 @@ plugin = {
 | `ctx.config` | `PluginConfigStore` | 按 `configSchema` 校验并合并默认值后的配置 |
 | `ctx.cache` | `_plugin_cache_store(plugin_id)` | 插件专属缓存 `DATA_DIR/cache/plugins/<id>/`：`read/write/delete/path/dir` |
 | `ctx.db` / `ctx.auth` / `ctx.store` / `ctx.rbac` / `ctx.platform` | `services` | 核心服务注入（可能为 `None`） |
+| `ctx.plugin_admin` | `services["plugin_admin"]` | 插件管理门面（仅插件管理器使用）：`list_state/install_bundle/update_bundle/uninstall/set_enabled/set_protected/get_config/set_config/reload/core_version` |
 | `ctx.app_services` | `services` | 完整服务字典 |
 | `ctx.effect(fn)` / `ctx.on(event, fn)` | 占位 | 返回 `fn`，v1 不主动触发事件 |
 
@@ -197,6 +198,20 @@ plugin = {
 | `GET/POST` | `/api/hot-reload/status`、`/api/hot-reload/apply` | 热加载状态与立即应用 |
 
 `GET /api/plugins/{plugin_id}` 两段路径留给插件自有状态路由，与管理 CRUD 子路径互不冲突。
+
+### 5.3.1 插件管理器（`plugin-manager`）提供的路由
+
+| 方法 | 路径（前缀 `/api/plugins/plugin-manager`） | 说明 |
+|---|---|---|
+| GET | `/`、`/catalog`、`/updates` | 插件信息 / 合并多源注册表的目录 / 更新汇总（`checked`、`updatable`、`packages`） |
+| POST | `/install`、`/update`、`/updates/apply` | 安装（`{id, version?}`）/ 更新 / 一键全部更新 |
+| POST | `/uninstall`、`/enable`、`/disable`、`/reload` | 卸载、启停、重载插件（受保护插件卸载返回 `plugin_protected`） |
+| POST | `/sources`、`/install-url`、`/protected` | 改注册表源 / 直装 URL 包（必须 sha256）/ 标注或取消「内置插件（不可删除）」 |
+
+**内置插件保护**：`PluginManager.protected_ids() = state.protected ∪ ALWAYS_PROTECTED`，
+其中 `ALWAYS_PROTECTED = {"plugin-manager"}`（硬保底，清空 state 也不可删/不可停用）。受保护插件被
+`uninstall` 时返回 `{ok:false, code:"plugin_protected"}`，核心 `DELETE /api/plugins/{id}` 返回 HTTP 409。
+状态字段 `protected` 在 `plugin-manager.json`（原子写 0600），由插件管理器的 `POST /protected` 标注。
 
 ---
 

@@ -13,6 +13,18 @@
 - 后台账号巡检（`modelProbeIntervalMs`）会清理到期记录、探测账号并在通过后恢复可用；也可在「轮换策略」页重置。查询接口 `GET /api/platform/account-availability`。
 - 免费模型的 24 小时额度窗口到点自动重激活；激活成功后该账号该模型立即回到可用列表。
 
+## 插件管理器（应用市场）
+
+- 入口：侧栏「插件」分组下的「插件管理器」页面（插件 id `plugin-manager`，`plugins/py/plugin_manager.py` + `plugins/ui/plugin-manager.js`）。
+- 功能：应用市场（浏览/搜索注册表并安装）、已安装（启停/卸载/配置）、更新（检查更新汇总、单个或一键全部更新）、设置（注册表源列表）。
+- **内置插件（不可删除）**：由插件管理器标注 `protected`，核心强制拒绝卸载（`DELETE /api/plugins/{id}` 返回 409 `plugin_protected`）。
+  插件管理器自身（`plugin-manager`）永远受保护，既不可卸载也不可停用（即使清空 `plugin-manager.json` 里的 `protected` 也不能）。
+- 插件包：zip，内含相对用户插件目录的路径（入口 `<id>.py`、`<id>_impl/**`、`ui/<id>.js`）。
+  注册表条目必须给 `sha256`；包大小 ≤5MB、解压 ≤20MB、文件 ≤200、仅 `.py/.js/.json/.md/.txt`。
+- 注册表：`marketplace/index.json`（schema `credit-atlas-plugin-market/v1`），默认官方源为仓库 raw 地址；可在页面「设置」增删源。
+- 打包：`python3 scripts/pack_plugin.py <id> <version>`（发布用，产出 `marketplace/packages/<id>-<version>.zip` 并更新索引）。
+- 兜底：控制台核心「插件管理」页仍在（`#/pluginmgr`），插件管理器被停用时也可用它恢复。
+
 ## 1. 登录与访问
 
 - 浏览器打开 `http://localhost:3100/`，使用管理员账号密码登录。
