@@ -35,7 +35,7 @@
   "backend_py/app/rotation_hub.py": "952455b5c9971ca47cdf757a722cd481ec7f49239b28cc9b36ee993b2e0a899f",
   "backend_py/app/routers/__init__.py": "c63da5263b01ab81e0eb585ee2fa41f8450b8d0756ca82d610d354d6bb64c7ed",
   "backend_py/app/routers/account_login.py": "b72417c1d48fa3699d11c25d469617f576660c5e6108734d437ea66929999391",
-  "backend_py/app/routers/accounts.py": "e5869e9c455439bef269f51ca3bd53f88ae3a8dda255620678c5c1544b163108",
+  "backend_py/app/routers/accounts.py": "a8a57f35790552b1438fc7f22371e46b868a8e17ea5dbee41e510055abd71ece",
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "200d7b078640eeef21d74508ee88e7a03f01f78b8a7622839da8ee77dc083379",
   "backend_py/app/routers/gateway.py": "09263bb5d4580584d748194bc39280792221d1d8d61bc1e84803395e960a0e9d",
@@ -138,6 +138,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-31T01:16:54Z",
+ "generatedAt": "2026-12-31T01:20:04Z",
  "version": "0.2.6"
 }

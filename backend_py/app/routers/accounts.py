@@ -425,7 +425,10 @@ async def api_platform_accounts_probe(request: Request):
         out["account"] = acc.get("account")
         out["error"] = out.get("error") or ""
         return out
-    targets = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
+    ordered = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
+    # manualOnly：只允许人工单独操作，批量「一键检测」不得碰到（探活也是真实出站请求）。
+    targets = [a for a in ordered if a.get("manualOnly") is not True]
+    skipped = len(ordered) - len(targets)
     results = []
     sem = asyncio.Semaphore(4)
 
@@ -451,7 +454,7 @@ async def api_platform_accounts_probe(request: Request):
     if targets:
         results = list(await asyncio.gather(*[one(a) for a in targets]))
     available = sum(1 for r in results if r.get("ok"))
-    return {"ok": True, "total": len(results), "available": available,
+    return {"ok": True, "total": len(results), "skipped": skipped, "available": available,
             "unavailable": len(results) - available, "results": results,
             "accounts": _decorate_accounts(data.get("accounts") or [], data)}
 
