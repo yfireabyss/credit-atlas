@@ -44,6 +44,15 @@ def get_model_probe(platform: str):
     fn = hook.get("probe_model")
     return fn if callable(fn) else None
 
+def unregister(platform: str) -> bool:
+    """注销一个平台的钩子（插件卸载/停用时由核心调用）。返回是否真的删了。"""
+    key = str(platform or "").strip().lower()
+    if key and key in _HOOKS:
+        _HOOKS.pop(key)
+        return True
+    return False
+
+
 def clear() -> None:
     _HOOKS.clear()
 

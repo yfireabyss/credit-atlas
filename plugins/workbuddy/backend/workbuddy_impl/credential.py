@@ -34,3 +34,27 @@ def save_manual_credential(account: str, account_id: str, token: str, body: dict
     with open(os.path.join(vdir, f"{vault_id}.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)
     return {"ok": True, "refreshStored": stored, "vaultAccountId": vault_id}
+
+
+def cleanup_vault_credentials() -> dict:
+    """插件卸载时的私有凭据收尾：删除本插件 vault 目录下的凭据文件。
+
+    核心不碰插件私有凭据路径；这个钩子由核心在卸载本插件时调用。
+    删除是硬删除（vault 就是凭据本体，卸载即用户明确要丢弃）。
+    """
+    import os
+    from ._core import core
+    settings = core("config").settings
+    vdir = os.path.join(str(getattr(settings, "cred_dir", "") or ""), "workbuddy-vault", "cn")
+    removed, errors = 0, []
+    try:
+        names = sorted(n for n in os.listdir(vdir) if n.endswith(".json") and not n.startswith("."))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            os.remove(os.path.join(vdir, name))
+            removed += 1
+        except OSError as exc:
+            errors.append(f"{name}: {str(exc)[:80]}")
+    return {"ok": not errors, "removed": removed, "errors": errors}

@@ -1,0 +1,10 @@
+{
+  "id": "account-hub",
+  "name": "账号中枢",
+  "version": "1.0.0",
+  "description": "各平台账号统一入口：跨平台账号汇总、按平台发起添加账号/授权登录、健康与凭据状态一览。",
+  "capabilities": ["accounts", "hub", "summary"],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

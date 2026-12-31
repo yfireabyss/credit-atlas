@@ -182,9 +182,12 @@ def test_dispatch_validates_context_length(monkeypatch):
     entry = {"id": "m", "platform": "workbuddy", "upstreamModel": "m",
              "binding": {"contextOptions": [100000, 200000]}}
     calls = []
+    seen_bodies = []
 
-    async def fake_provider(request, vkey, entry, model, body, path, started, provider=None):
-        calls.append(body.get("context_length"))
+    async def fake_provider(request, vkey, entry, model, body, path, started, provider=None, context_length=None):
+        # 新契约：context_length 不进 body，走独立关键字参数；body 已被网关剥离
+        calls.append(context_length if context_length is not None else body.get("context_length"))
+        seen_bodies.append(dict(body))
         return {"choices": [{"message": {"content": "ok"}}]}
 
     from app import provider_hub
@@ -193,6 +196,7 @@ def test_dispatch_validates_context_length(monkeypatch):
                                               {"messages": [{"role": "user", "content": "hi"}], "context_length": 200000},
                                               "/v1/chat/completions", 0.0))
     assert res["choices"][0]["message"]["content"] == "ok" and calls == [200000]
+    assert seen_bodies and "context_length" not in seen_bodies[0]
     try:
         asyncio.run(gateway._dispatch_entry(None, {"id": "k"}, entry, "m",
                                             {"messages": [{"role": "user", "content": "hi"}], "context_length": 999},

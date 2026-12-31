@@ -45,7 +45,7 @@ def _plugin_files():
 
 def test_python_plugins_import_and_contract():
     files = _plugin_files()
-    assert len(files) == 13
+    assert len(files) == 14
     ids = set()
     for path in files:
         mod = _load_plugin(path)
@@ -63,6 +63,7 @@ def test_python_plugins_import_and_contract():
         "framework-status", "provider-registry", "monitor", "analytics",
         "user-management", "relay", "hello-ui", "workbuddy", "trae",
         "minimax", "availability", "account-rotation", "plugin-manager",
+        "account-hub",
     }
 
 

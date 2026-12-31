@@ -28,7 +28,8 @@ ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 # 系统必需、永远不可删除的插件（硬保底）：即使 plugin-manager.json 被清空或被篡改，
 # 也无法卸载/停用这些插件，避免「把插件市场管理工具自己删掉」导致插件体系失联。
-ALWAYS_PROTECTED = {"plugin-manager"}
+# 核心插件（不可卸载）：插件管理器自身 + 账号中枢（各平台账号统一入口）
+ALWAYS_PROTECTED = {"plugin-manager", "account-hub"}
 
 # 插件包允许的文件后缀（zip 安装时逐文件校验）
 PACKAGE_ALLOWED_SUFFIXES = (".py", ".js", ".json", ".md", ".txt")
@@ -677,6 +678,23 @@ class PluginManager:
         return {"ok": True, "id": pid, "file": str(target),
                 "hasUi": bool(self.ui_module_path(pid))}
 
+    def _cascade_cleanup(self, pid: str) -> dict:
+        """卸载插件时的平台级联清理；失败不阻断卸载本身。"""
+        try:
+            from . import platform_lifecycle
+            from . import provider_hub as _hub
+            from .plugin_runtime import PLUGIN_RESULT
+            pname = ""
+            for m in (PLUGIN_RESULT.get("manifests") or []):
+                if str(m.get("id") or "").lower() == pid.lower():
+                    pname = str(m.get("providerName") or "")
+                    break
+            hook = _hub.get(pid) or (_hub.get(pname) if pname else None) or {}
+            cred_fn = hook.get("cleanup_credentials") if isinstance(hook, dict) else None
+            return platform_lifecycle.on_plugin_uninstalled(pid, pname or None, cred_fn)
+        except Exception as exc:
+            return {"error": str(exc)[:200]}
+
     def uninstall(self, plugin_id: str) -> dict:
         pid = str(plugin_id or "").strip()
         if not ID_RE.fullmatch(pid):
@@ -686,6 +704,9 @@ class PluginManager:
             return {"ok": False, "code": "plugin_protected",
                     "error": "内置插件不可删除（插件管理器保护的必需插件）"}
         with self._lock:
+            # 平台级联清理：插件自带 cleanup_credentials 钩子先执行（私有凭据收尾），
+            # 核心兜底清 platform.json 公共状态（账号/模型绑定/不可用/签到/钩子）。
+            self._last_lifecycle = self._cascade_cleanup(pid)
             removed = False
             for path in self.tracked_files(pid):
                 try:
@@ -904,6 +925,8 @@ class PluginManager:
                 if caps is not None and not isinstance(caps, list):
                     raise ValueError("capabilities 必须是数组")
                 ui_pl = pl.get("ui")
+                if isinstance(ui_pl, dict) and not ui_pl.get("module") and not ui_pl:
+                    ui_pl = None  # 空 dict（如 {"region": False} 形态之外的无键声明）→ 走自动发现
                 if ui_pl is not None and not isinstance(ui_pl, dict):
                     raise ValueError("ui 必须是对象")
                 schema = pl.get("configSchema") or pl.get("Config")

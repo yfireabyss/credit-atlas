@@ -356,6 +356,7 @@ def on_load(ctx):
         "save_device_identity": direct_mod.save_device_identity,
         "device_identity": _wb_device_identity,
         "save_credential": credential_mod.save_manual_credential,
+        "cleanup_credentials": credential_mod.cleanup_vault_credentials,
         "identity_keys": lambda acc: [str((acc.get("device") or {}).get("sourceMachineId") or ""), str((acc.get("device") or {}).get("machineId") or "")],
         "checkin": checkin_mod.checkin_workbuddy,
         "probe": probe_mod.probe_workbuddy,

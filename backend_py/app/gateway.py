@@ -737,13 +737,18 @@ async def relay_chat(request: Request, path: str, body: dict | None = None) -> A
 
 async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float) -> Any:
     platform = str(entry.get("platform") or "").lower()
+    # 中转专有选档参数：只做校验，不写进 body。
+    # DSH 原版 prepareChatBody 的出站体从不含 context_length；写进去会让出站体
+    # 多一个上游不认识的字段（出站指纹偏差，有 11140 类风控风险）。转发给
+    # provider 钩子前统一剥离，钩子需要选档值时走独立参数。
+    context_length_value = None
     try:
         from .model_catalog import validate_context_length
         value, err = validate_context_length(body, entry.get("binding") or {})
         if err:
             raise RelayError(400, err, "invalid_context_length")
-        if value is not None:
-            body["context_length"] = value
+        context_length_value = value
+        body.pop("context_length", None)
     except RelayError:
         raise
     except Exception:
@@ -757,9 +762,19 @@ async def _dispatch_entry(request: Request, vkey: dict, entry: dict, model: str,
         if provider and provider.get("stream_attempt") and provider.get("complete_attempt") and body.get("messages") is not None:
             # 通用引擎内部已按最终结果记一条请求日志，这里不再重复记
             provider_logged = True
-            return await _relay_provider(request, vkey, entry, model, body, path, started, provider)
+            return await _relay_provider(request, vkey, entry, model, body, path, started, provider,
+                                         context_length=context_length_value)
         if provider and provider.get("relay") and body.get("messages") is not None:
-            return await provider["relay"](request, vkey, entry, model, body, path, started)
+            fn = provider["relay"]
+            try:
+                import inspect as _inspect
+                if context_length_value is not None and \
+                        "context_length" in _inspect.signature(fn).parameters:
+                    return await fn(request, vkey, entry, model, body, path, started,
+                                    context_length=context_length_value)
+            except (TypeError, ValueError):
+                pass
+            return await fn(request, vkey, entry, model, body, path, started)
         upstream = entry.get("upstream") or {}
         base_url = upstream.get("baseUrl") or "http://127.0.0.1:3100/v1"
         api_key = upstream.get("apiKey") or ""
@@ -923,7 +938,20 @@ def _normalize_stream_chunk(chunk: Any) -> Any:
     return chunk
 
 
-async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float, hook: dict) -> Any:
+
+
+def _attempt_call(fn, handle: dict, model_id: str, body: dict, timeout_ms: int, context_length: int | None):
+    """调用供应商 attempt 钩子；context_length 以关键字参数透传，旧签名（不收该参数）自动兼容。"""
+    import inspect as _inspect
+    try:
+        if context_length is not None and "context_length" in _inspect.signature(fn).parameters:
+            return fn(handle, model_id, body, timeout_ms, context_length=context_length)
+    except (TypeError, ValueError):
+        pass
+    return fn(handle, model_id, body, timeout_ms)
+
+async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str, body: dict, path: str, started: float, hook: dict,
+                          context_length: int | None = None) -> Any:
     """通用转发引擎：供应商插件只提供协议级单账号 attempt 钩子，核心负责并发/轮换/流式/冷却/日志。"""
     platform_id = str(entry.get("platform") or "").lower()
     acc_platform = str(hook.get("platform") or platform_id).lower()
@@ -1007,7 +1035,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
             await asyncio.wait_for(slot.acquire(), timeout=max(1.0, timeout_ms / 1000.0))
             got_slot = True
             if body.get("stream"):
-                agen = hook["stream_attempt"](handle, model_id, body, timeout_ms)
+                agen = _attempt_call(hook["stream_attempt"], handle, model_id, body, timeout_ms, context_length)
                 if hasattr(agen, "__await__"):
                     agen = await agen
                 first = None
@@ -1140,7 +1168,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                                     _in, _out, path=path, owner=vkey.get("owner"),
                                     cache_read=_cr, cache_write=_cw)
                 return StreamingResponse(gen(), media_type="text/event-stream", headers={"cache-control": "no-cache, no-transform", "connection": "keep-alive", "x-accel-buffering": "no"})
-            result, usage = await hook["complete_attempt"](handle, model_id, body, timeout_ms)
+            result, usage = await _attempt_call(hook["complete_attempt"], handle, model_id, body, timeout_ms, context_length)
             if not (result.get("choices") or [{}])[0].get("message"):
                 raise RuntimeError("上游返回空消息")
             _remember_affinity(affinity_key, aid)
