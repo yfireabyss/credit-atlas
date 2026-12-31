@@ -143,6 +143,64 @@ def on_load(ctx):
     def route_summary(request):
         return summary(request)
 
+    def import_dsh_transfer(request):
+        """接受 DSH 插件原生导出的账号文件（transfer 契约），拆 auth_raw 入 vault 并刷账号行。"""
+        denied = _admin_guard(request)
+        if denied:
+            return denied
+        try:
+            from app.api_deps import _body as _body_fn
+        except Exception:
+            _body_fn = None
+        import asyncio as _aio
+        body = {}
+        if _body_fn is not None:
+            try:
+                loop = _aio.get_event_loop()
+                if loop.is_running():
+                    return _err("import-dsh-transfer 需在异步上下文中调用（请经 HTTP 路由使用）", 500)
+                body = loop.run_until_complete(_body_fn(request))
+            except RuntimeError:
+                return _err("import-dsh-transfer 需在异步上下文中调用（请经 HTTP 路由使用）", 500)
+        text = str(body.get("text") or body.get("file") or "")
+        if not text:
+            return _err("缺少 text/file（DSH 导出的账号 JSON）", 400)
+        try:
+            import json as _json
+            doc = _json.loads(text)
+        except Exception as exc:
+            return _err(f"不是合法 JSON: {str(exc)[:120]}", 400)
+        rows = doc.get("accounts") if isinstance(doc, dict) else doc
+        if not isinstance(rows, list):
+            return _err("导出文件形状应为 {accounts:[…]} 或数组", 400)
+        # 委托兼容层的写回逻辑（vault 规则/文件名/pool_sync 全在那一处）
+        from app.routers import dsh_compat_routes as _dcr
+        vdir = _dcr._vault_dir_for("cn")
+        vdir.mkdir(parents=True, exist_ok=True)
+        imported, skipped = 0, []
+        for r in rows:
+            raw = r.get("auth_raw") if isinstance(r, dict) else None
+            if not isinstance(raw, dict) or not raw.get("account"):
+                skipped.append({"uid": (r or {}).get("uid") or "", "reason": "missing auth_raw"})
+                continue
+            vid = str(raw.get("accountId") or _dcr._vault_id_of(raw))
+            raw["accountId"] = vid
+            try:
+                (vdir / f"{vid}.json").write_text(_json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+                imported += 1
+            except OSError as exc:
+                skipped.append({"uid": (r or {}).get("uid") or "", "reason": str(exc)[:120]})
+        synced = None
+        try:
+            from workbuddy_impl import pool_sync
+            svc = _get(ctx, "app_services") or {}
+            cfg = svc.get("settings") or {}
+            synced = pool_sync.sync_vault_accounts(str(getattr(cfg, "cred_dir", "") or ""))
+        except Exception as exc:
+            synced = {"ok": False, "reason": str(exc)[:160]}
+        return _json({"ok": True, "plugin": "account-hub", "imported": imported,
+                      "skipped": skipped, "poolSync": synced})
+
     if callable(register_route):
         register_route("GET", "/api/plugins/account-hub", route_summary)
         register_route("GET", "/api/plugins/account-hub/summary", route_summary)

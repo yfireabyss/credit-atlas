@@ -207,6 +207,121 @@ async def _call_provider_hook(hook_name: str, *args, **kwargs):
     return r
 
 
+def _vault_dir_for(region: str) -> Path:
+    return Path(os.environ.get("CRED_DIR", "/app/data/credentials")) / "workbuddy-vault" / region
+
+
+def _vault_id_of(rec_auth_raw: dict) -> str:
+    """DSH 同款 vault 文件名：sha256(workbuddy + (uin ?? uid ?? nickname))[:24]。"""
+    import hashlib
+    acct = rec_auth_raw.get("account") or {}
+    key = str(acct.get("uin") or acct.get("uid") or acct.get("nickname") or "")
+    return hashlib.sha256(("workbuddy\0" + key).encode()).hexdigest()[:24]
+
+
+def _record_from_vault(doc: dict) -> dict:
+    """vault 文档 → DSH transfer 导出记录（transferRecordOf 同形）。"""
+    auth = doc.get("auth") or {}
+    acct = doc.get("account") or {}
+    rec: dict = {"access_token": auth.get("accessToken") or ""}
+    if auth.get("refreshToken"):
+        rec["refresh_token"] = auth["refreshToken"]
+    if acct.get("uid"):
+        rec["uid"] = acct["uid"]
+    if acct.get("nickname") is not None:
+        rec["nickname"] = acct["nickname"]
+    if auth.get("domain"):
+        rec["domain"] = auth["domain"]
+    exp = auth.get("expiresAt")
+    try:
+        exp = int(exp)
+    except Exception:
+        exp = 0
+    if exp > 0:
+        rec["expiresAt"] = exp * 1000 if exp < 10 ** 12 else exp
+    if auth.get("refreshExpiresAt"):
+        try:
+            rec["refreshExpiresAt"] = int(auth["refreshExpiresAt"]) * 1000
+        except Exception:
+            pass
+    rec["auth_raw"] = doc
+    return rec
+
+
+def _parse_transfer_text(text: str) -> list[dict]:
+    """DSH 导出文件解析：{"accounts":[…]} 或裸数组。"""
+    import json as _json
+    try:
+        doc = _json.loads(text)
+    except Exception as exc:
+        raise ValueError(f"transfer 文件不是合法 JSON: {str(exc)[:120]}") from exc
+    rows = doc.get("accounts") if isinstance(doc, dict) else doc
+    return rows if isinstance(rows, list) else []
+
+
+def _transfer_compat(plugin_id: str, region: str, request: Request, body: dict):
+    if plugin_id != "dsh-connect-workbuddy":
+        return _err(f"transfer 仅支持 dsh-connect-workbuddy，收到 {plugin_id}", 400)
+    action = (request.query_params.get("action") or "").strip()
+    if action not in ("export", "preview", "import"):
+        return _err("action must be export, preview, or import", 400)
+    vdir = _vault_dir_for(region)
+    if action == "export":
+        ids = set(body.get("accountIds") or body.get("ids") or []) if isinstance(body, dict) else set()
+        records = []
+        try:
+            names = sorted(n for n in os.listdir(vdir) if n.endswith(".json") and not n.startswith("."))
+        except OSError:
+            names = []
+        for name in names:
+            try:
+                doc = json.loads((vdir / name).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            uid = str((doc.get("account") or {}).get("uid") or "")
+            if ids and uid not in ids:
+                continue
+            records.append(_record_from_vault(doc))
+        return _json({"accounts": records})
+    if action == "preview":
+        try:
+            rows = _parse_transfer_text(str(body.get("text") or body.get("file") or ""))
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        preview = [{"uid": r.get("uid") or "", "nickname": r.get("nickname") or "",
+                    "domain": r.get("domain") or "", "hasRefresh": bool(r.get("refresh_token"))}
+                   for r in rows]
+        return _json({"ok": True, "count": len(preview), "records": preview})
+    # import：auth_raw 写回 vault（DSH 同名规则），触发账号行刷新
+    try:
+        rows = _parse_transfer_text(str(body.get("text") or body.get("file") or ""))
+    except ValueError as exc:
+        return _err(str(exc), 400)
+    imported, skipped = 0, []
+    vdir.mkdir(parents=True, exist_ok=True)
+    for r in rows:
+        raw = r.get("auth_raw")
+        if not isinstance(raw, dict) or not raw.get("account"):
+            skipped.append({"uid": r.get("uid") or "", "reason": "missing auth_raw"})
+            continue
+        vid = str(raw.get("accountId") or _vault_id_of(raw))
+        raw["accountId"] = vid
+        try:
+            (vdir / f"{vid}.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            imported += 1
+        except OSError as exc:
+            skipped.append({"uid": r.get("uid") or "", "reason": str(exc)[:120]})
+    # 导入即入池：vault → 账号行
+    synced = None
+    try:
+        from workbuddy_impl import pool_sync
+        cred_dir = os.environ.get("CRED_DIR", "/app/data/credentials")
+        synced = pool_sync.sync_vault_accounts(cred_dir)
+    except Exception as exc:
+        synced = {"ok": False, "reason": str(exc)[:160]}
+    return _json({"ok": True, "imported": imported, "skipped": skipped, "poolSync": synced})
+
+
 def _register(plugin_id: str):
     prefix = f"/plugins/{plugin_id}"
 
@@ -250,7 +365,9 @@ def _register(plugin_id: str):
         if subpath == "tps" and method == "POST":
             return _json({"results": []})
         if subpath == "transfer" and method == "POST":
-            return _err("transfer unavailable in credit-atlas container", 503)
+            # DSH 插件原生账号导入/导出契约（transfer，?action=export|preview|import）。
+            # auth_raw 就是 vault 文档本体——与容器挂载的 workbuddy-vault 同形。
+            return _transfer_compat(plugin_id, region, request, body)
         if subpath == "benefit/claim" and method == "POST":
             return _json({"action": "claim", "rows": [], "reason": "no-claimable-benefits"})
         if subpath == "checkin" and method == "POST":

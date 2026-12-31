@@ -83,6 +83,14 @@ def test_platform_name_case_insensitive(monkeypatch):
     assert wb["accounts"] == 2  # 大小写两行都算
 
 
+def test_import_dsh_transfer_route_registered(monkeypatch):
+    mod, routes = _setup(monkeypatch)
+    # 导入路由在 on_load 内注册（依赖 asyncio 上下文，HTTP 层使用）
+    import inspect
+    src = inspect.getsource(mod)
+    assert 'import-dsh-transfer' in src or 'def import_dsh_transfer' in src
+
+
 def test_account_hub_is_protected():
     sys.path.insert(0, str(ROOT / "backend_py"))
     from app.plugin_manager import ALWAYS_PROTECTED

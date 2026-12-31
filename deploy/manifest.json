@@ -43,7 +43,7 @@
   "backend_py/app/routers/auth.py": "f31ee8034a4e35ffc025bef802d98276e4b7c714ad73157097fc582c3e8de9e5",
   "backend_py/app/routers/console.py": "200d7b078640eeef21d74508ee88e7a03f01f78b8a7622839da8ee77dc083379",
   "backend_py/app/routers/dsh_compat.py": "91a60f016f2ec47033e91facd41b8e1a339aee75437e01b2bce5d20c189742a1",
-  "backend_py/app/routers/dsh_compat_routes.py": "ad4575ac53ffe958b9c0d437618058883a109921414710f13e0fb42503e14f49",
+  "backend_py/app/routers/dsh_compat_routes.py": "cb5a13e018123c2e31cdf46d67cf2f3438caa7858ca37b6910540e3b1d4dd8ee",
   "backend_py/app/routers/dsh_plugins.py": "c545ea0447c5dd6247aedbee30b723cc79fcd10203aa6d3538827fa3fef9e11d",
   "backend_py/app/routers/frontend.py": "908fd3a2d1b3eca48f88f3a52882b7d271859f3d9258118b1d9467ab08636945",
   "backend_py/app/routers/gateway.py": "09263bb5d4580584d748194bc39280792221d1d8d61bc1e84803395e960a0e9d",
@@ -77,7 +77,7 @@
   "frontend/vendor/react-dom.production.min.js": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d",
   "frontend/vendor/react.production.min.js": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd",
   "plugins/README.md": "2e7176ed314623cb88f2c822e32d210e2b45e5a12411094755e2d55d583094e6",
-  "plugins/account-hub/backend/plugin.py": "2da2db5b59e80e420afa87c95af57a10b5a30ba84c87eac174a1cd22fe1fdcd4",
+  "plugins/account-hub/backend/plugin.py": "b84a5a5a6c94614c0d1f95b2d4f3d943606972d476dd8e68b6f79971bd0da5eb",
   "plugins/account-hub/manifest.json": "8745bca4e91cf677941b9679e3f10237cabef79bcf77ca37945c58d54d73e843",
   "plugins/account-hub/ui/ui.js": "968b8ea0ee03846ea6cd589ca3f3a955784fe64edf3b5f8628e7555e6586c53a",
   "plugins/account-rotation/backend/plugin.py": "2e0eeaaece1a9d92331069336f071ad5d4018529c47a8fa2c7db8837a817e848",
@@ -181,6 +181,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T22:18:46Z",
+ "generatedAt": "2026-12-31T22:28:22Z",
  "version": "0.2.6"
 }
