@@ -72,49 +72,76 @@ def accept_language_of(doc: dict) -> str:
 
 # ── 设备身份（保留读盐能力，但**官方客户端不发设备对**，故默认不启用）────────────
 def read_salt(cred_dir: str, data_dir: str) -> str:
-    """读设备盐。
+    """读设备盐——**唯一权威是 `DATA_DIR/device-salt.json`**，不搞优先链。
 
-    权威来源是**核心的 `DATA_DIR/device-salt.json`**（核心 device.py 写、核心读，
-    一次性生成、永不改写）；`.workbuddy-device.json`（DSH 插件自己的盐）只作后备。
+    规则同 DSH 插件 device-salt.ts：文件在且合法（version == 1、64 位小写 hex）就用；
+    文件不存在返回空串；文件在但读不懂返回空串且**绝不重新生成**。
 
-    两边各有一份盐不是巧合而是要消除的隐患：核心的盐原本放在 platform.json 的
-    `deviceSalt` 段里，那个文件会被整份重写，盐一旦被覆盖就会**静默重新生成**，
-    于是全部账号的派生设备码同时翻新 —— 上游看到的是「这批账号集体换了新设备」。
+    盐变了 = 换设备 = device hopping。宁可这一轮不发设备头，也不能换盐。
     """
-    for path in (os.path.join(data_dir or "", "device-salt.json"),
-                 os.path.join(cred_dir or "", ".workbuddy-device.json"),
-                 os.path.join(data_dir or "", ".workbuddy-device.json")):
-        if not path or not os.path.isfile(path):
-            continue
-        try:
-            doc = json.load(open(path, encoding="utf-8"))
-            salt = str(doc.get("salt") or "")
-            if len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
-                return salt
-        except Exception:
-            continue
+    path = os.path.join(data_dir or "", ".workbuddy-device.json")
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        doc = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        return ""
+    if int(doc.get("version") or 0) != 1:
+        return ""
+    salt = str(doc.get("salt") or "")
+    if len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
+        return salt
     return ""
 
 
-def device_headers(doc: dict, salt: str = "") -> dict:
-    """设备头：**恒定返回空**（与官方 WorkBuddy 桌面客户端一致）。
+def derive_device_id(uid: str, purpose: str, salt: str) -> str:
+    """按 WB 插件（dsh-connect-workbuddy device-id.ts）逐字节同式派生虚拟设备码。
 
-    官方客户端（v5.11.6）的 `app.asar` 里，`X-Machine-ID` / `X-Session-ID` 这两个头
-    **出现 0 次**——它从不声明设备身份。它的设备身份是真机硬件指纹（腾讯 qimei SDK
-    签发的 qimei36），而且**只进环境变量 `CODEBUDDY_QIMEI36` 与埋点上报，从不作为
-    HTTP 头**。
+        sha256( "dsh-connect-workbuddy/device/v1" + "\0" + salt + "\0" + purpose + "\0" + uid )
+        .hexdigest()[:36]
 
-    我们曾经在这里发一对「按 uid 派生的伪设备码」：那既不是官方形状，又是一个可被
-    上游按「同一批账号在换设备」来归类的信号（本机 salt 一旦被覆盖而重生成，全部账号
-    的设备码会同时翻新）。qimei36 需要官方 SDK + appKey + 原生 DLL，拿不到。
-
-    因此按「所有环节与官方完全一致」这条要求：**不发**。少两个头总比多两个官方
-    从不发的头好 —— 后者等于向网关声明「我自称有设备身份」，而真客户端从不这么声明。
-
-    真设备档（`X-Device-Token`）本插件支持（`deviceToken.file` 文件源），那是官方
-    真实形状，与这里的伪设备对互斥、不能叠加；需要时由该文件源提供，不走本函数。
+    - 每个账号（uid）独立一个设备码：同 uid + 同 salt + 同 purpose 恒同，异 uid 互异；
+    - 结果 36 位小写 hex，与官方 36 字符 UUID 去连字符同形；
+    - 盐为 64 位 hex 本机盐（见 read_salt / device-salt.json），只生成一次。
     """
-    return {}
+    if not uid or not salt:
+        return ""
+    return hashlib.sha256(
+        f"{DEVICE_NAMESPACE}\0{salt}\0{purpose}\0{uid}".encode("utf-8")
+    ).hexdigest()[:36]
+
+
+def device_headers(doc: dict, salt: str = "") -> dict:
+    """虚拟设备身份对（X-Machine-ID / X-Session-ID），逐账号派生。
+
+    方案取自 WB 插件的 device-id.ts / upstream.ts：每个账号按自己的 uid 与
+    本机盐派生一套独立设备码，互不共享；盐缺失时整对不发（不造临时盐）。
+
+    Node 与 Python 对这个 sha256 输入逐字节一致（已实测同值）。
+    """
+    if not salt:
+        return {}
+    uid = str((doc.get("account") or {}).get("uid") or "")
+    if not uid:
+        return {}
+    out: dict = {}
+    machine = derive_device_id(uid, "machine", salt)
+    session = derive_device_id(uid, "session", salt)
+    if machine:
+        out["X-Machine-ID"] = machine
+    if session:
+        out["X-Session-ID"] = session
+    return out
+
+
+def _settings_salt() -> str:
+    """从 settings 取本机设备盐（读不到返回空串）。"""
+    try:
+        from ._core import core
+        st = core("config").settings
+        return read_salt(getattr(st, "cred_dir", "") or "", getattr(st, "data_dir", "") or "")
+    except Exception:
+        return ""
 
 
 # ── 身份头（官方 buildVlmGatewayHeaders）─────────────────────────────────────
@@ -192,11 +219,12 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
     headers["X-Agent-Purpose"] = "conversation"
     headers["x-codebuddy-request"] = "1"
     headers.update(trace_headers())
+    headers.update(device_headers(doc, salt))
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 
 # ── 账号/计费头（官方 renderer 的 axios 层 + 账号拦截器）────────────────────
-def billing_headers(doc: dict, device_token: str = "", accept_language: bool = True) -> dict:
+def billing_headers(doc: dict, device_token: str = "", accept_language: bool = True, salt: str = "") -> dict:
     """官方签到/额度/套餐查询用的那一份。
 
     官方桌面客户端这条路径走 axios：
@@ -239,6 +267,7 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
         headers["X-Device-Token"] = token
     elif str(ident.get("xDeviceTokenError") or ""):
         headers["X-Device-Token-Error"] = str(ident["xDeviceTokenError"])
+    headers.update(device_headers(doc, salt or _settings_salt()))
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 

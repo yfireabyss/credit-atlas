@@ -1,8 +1,11 @@
-"""设备盐必须独立成文件且恒定（2026-12-31 掉号根因）。
+"""设备盐：唯一权威是 DATA_DIR/.workbuddy-device.json，内容绝不换（2026-12-31）。
 
-原口径把盐放在 platform.json 的 `deviceSalt` 段 —— 那是一个会被整份重写的混合状态文件，
-任何一处用缺 `deviceSalt` 的旧快照覆盖它，下一次读就会**重新生成随机盐**，于是
-**全部账号的派生设备码同时翻新**，上游看到的是「同一批账号集体换设备」。
+规则（与 WB 插件 device-salt.ts 同口径）：
+- 文件在且合法（version == 1、64 位小写 hex）→ 用它；
+- 文件不存在 → 生成一次并落盘；
+- 文件在但读不懂 → 返回空串，**绝不重新生成、也不拿别的文件顶替**。
+
+盐变了 = 换设备 = device hopping；宁可不发设备头也不能换盐。
 """
 import json
 import os
@@ -12,51 +15,59 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import device as dev
 
 
-def _use_tmp_salt(tmp_path, monkeypatch):
+def _use_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(dev, "_salt_path", lambda: str(tmp_path / "device-salt.json"))
+    monkeypatch.setattr(dev, "_salt_path", lambda: str(tmp_path / ".workbuddy-device.json"))
 
 
 def test_salt_is_written_to_its_own_file(tmp_path, monkeypatch):
-    _use_tmp_salt(tmp_path, monkeypatch)
-    data = {}
-    salt = dev._device_salt(data)
+    _use_tmp(tmp_path, monkeypatch)
+    salt = dev._device_salt({})
     assert len(salt) == 64 and all(c in "0123456789abcdef" for c in salt)
-    path = tmp_path / "device-salt.json"
-    assert path.exists(), "盐必须落在独立文件里"
-    assert json.loads(path.read_text(encoding="utf-8"))["salt"] == salt
-    # platform.json 里不再留 deviceSalt
-    assert "deviceSalt" not in data
+    path = tmp_path / ".workbuddy-device.json"
+    assert path.exists()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["version"] == 1 and doc["salt"] == salt
 
 
-def test_salt_survives_platform_json_rewrite(tmp_path, monkeypatch):
-    _use_tmp_salt(tmp_path, monkeypatch)
-    data = {}
-    salt1 = dev._device_salt(data)
-    # 模拟：platform.json 被另一处用「没有 deviceSalt 的旧快照」整份覆盖
-    data2 = {"accounts": [], "settings": {}}
-    salt2 = dev._device_salt(data2)
-    assert salt2 == salt1, "platform.json 被覆盖后盐必须不变，否则所有账号的设备码会集体翻新"
+def test_salt_never_changes_once_file_exists(tmp_path, monkeypatch):
+    _use_tmp(tmp_path, monkeypatch)
+    salt1 = dev._device_salt({})
+    # 模拟状态文件被整份覆盖（platform.json 丢了 deviceSalt 之类）——盐必须不变
+    salt2 = dev._device_salt({"accounts": [], "settings": {}})
+    assert salt2 == salt1
 
 
-def test_legacy_salt_migrates_once_and_is_removed(tmp_path, monkeypatch):
-    _use_tmp_salt(tmp_path, monkeypatch)
-    legacy = "a" * 64
-    data = {"deviceSalt": legacy}
-    salt = dev._device_salt(data)
-    assert salt == legacy
-    assert "deviceSalt" not in data, "迁移后必须从 platform.json 移除，否则会被写方复制回去"
-    # 第二次读走独立文件
-    assert dev._device_salt({}) == legacy
+def test_corrupt_salt_file_is_not_regenerated(tmp_path, monkeypatch):
+    """文件在但读不懂 → 空串，绝不重新生成（插件同口径）。"""
+    _use_tmp(tmp_path, monkeypatch)
+    (tmp_path / ".workbuddy-device.json").write_text("{bad json", encoding="utf-8")
+    assert dev._device_salt({}) == ""
+
+    (tmp_path / ".workbuddy-device.json").write_text(
+        json.dumps({"version": 2, "salt": "a" * 64}), encoding="utf-8")
+    assert dev._device_salt({}) == ""
+
+    (tmp_path / ".workbuddy-device.json").write_text(
+        json.dumps({"version": 1, "salt": "short"}), encoding="utf-8")
+    assert dev._device_salt({}) == ""
 
 
-def test_device_ids_are_stable_across_calls(tmp_path, monkeypatch):
-    _use_tmp_salt(tmp_path, monkeypatch)
-    data = {}
-    salt = dev._device_salt(data)
+def test_platform_json_legacy_salt_is_ignored(tmp_path, monkeypatch):
+    """platform.json 的旧 deviceSalt 不再参与（它与网线盐不同，读它等于换盐）。"""
+    _use_tmp(tmp_path, monkeypatch)
+    (tmp_path / ".workbuddy-device.json").write_text(
+        json.dumps({"version": 1, "salt": "c" * 64}), encoding="utf-8")
+    data = {"deviceSalt": "d" * 64}
+    assert dev._device_salt(data) == "c" * 64
+    assert data.get("deviceSalt") == "d" * 64  # 不再去改它
+
+
+def test_device_ids_are_stable_and_per_account(tmp_path, monkeypatch):
+    _use_tmp(tmp_path, monkeypatch)
+    salt = dev._device_salt({})
     a = dev._derive_device_identity("WorkBuddy", "uid-1", salt)
     b = dev._derive_device_identity("WorkBuddy", "uid-1", salt)
     assert a == b
     c = dev._derive_device_identity("WorkBuddy", "uid-2", salt)
-    assert c["machineId"] != a["machineId"], "不同账号必须是不同设备"
-    assert len(a["machineId"]) == 36 and all(ch in "0123456789abcdef" for ch in a["machineId"])
+    assert c["machineId"] != a["machineId"]

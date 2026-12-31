@@ -322,17 +322,13 @@ def uuidv7(now_ms: int | None = None) -> str:
 
 
 def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
-    for path in (os.path.join(cred_dir or "", ".workbuddy-device.json"), os.path.join(data_dir or "", ".workbuddy-device.json")):
-        if not path or not os.path.isfile(path):
-            continue
-        try:
-            doc = json.load(open(path, encoding="utf-8"))
-            salt = str(doc.get("salt") or "")
-            if doc.get("version") == 1 and len(salt) == 64 and all(c in "0123456789abcdef" for c in salt):
-                return salt
-        except Exception as exc:
-            _log_error("workbuddy_device_salt_read_failed", exc, path=path)
-    return None
+    """读本机设备盐（统一走 headers.read_salt：核心 device-salt.json 优先）。
+
+    盐是设备码的种子；两处读法必须一致，否则同一个账号在 chat 路径算出的设备码
+    和 billing/探活路径算出的不是同一个。
+    """
+    salt = headers.read_salt(cred_dir or "", data_dir or "")
+    return salt or None
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:

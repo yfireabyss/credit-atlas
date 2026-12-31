@@ -1,9 +1,12 @@
-"""账号库里的设备身份（X-Device-Token 等）必须被出站请求用上。
+"""设备身份：按 WB 插件（dsh-connect-workbuddy）方案，每个账号独立派生。
 
-官方客户端（v5.11.6）在签到路径由 Turing Shield SDK 签出 `X-Device-Token`
-（DesktopAccountRepo.getCheckinRequestHeaders()）；拿到后存一次、之后每次请求复用。
-不留存 → 每个请求都是「陌生人」；官方 chat 路径则**不带**任何设备头。
+公式（src/device-id.ts）：
+  sha256("dsh-connect-workbuddy/device/v1" + "\0" + salt + "\0" + purpose + "\0" + uid)[:36]
+同一 uid + 同一盐 → 恒同；不同 uid → 互异；盐缺失 → 整对不发。
+
+Node 与 Python 对这个 sha256 输入逐字节一致（test_vector_matches_node）。
 """
+import hashlib
 import os
 import sys
 
@@ -11,38 +14,55 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
 from workbuddy_impl import headers as wb_headers
 
+SALT = "a" * 64
+UID = "353ff152-81c6-48e9-90de-8f45f9023d79"
 
-def _doc(**ident):
+
+def _doc(uid=UID, **ident):
     return {
         "auth": {"accessToken": "tok", "domain": "www.codebuddy.cn"},
-        "account": {"uid": "353ff152-81c6-48e9-90de-8f45f9023d79"},
+        "account": {"uid": uid},
         "deviceIdentity": ident,
     }
 
 
+def test_vector_matches_node():
+    """与 Node（createHash('sha256').update(...).digest('hex').slice(0,36)）同值。"""
+    assert wb_headers.derive_device_id(UID, "machine", SALT) == "15eca8f22de0fb359817ab21bc5188a50c82"
+    assert wb_headers.derive_device_id(UID, "session", SALT) == "de6f3abe771a2cb990d677aef4047269215e"
+
+
+def test_per_account_distinct_and_stable():
+    a = wb_headers.derive_device_id("uid-1", "machine", SALT)
+    b = wb_headers.derive_device_id("uid-2", "machine", SALT)
+    assert a != b
+    assert a == wb_headers.derive_device_id("uid-1", "machine", SALT)
+    assert len(a) == 36 and all(c in "0123456789abcdef" for c in a)
+
+
+def test_device_headers_requires_salt_and_uid():
+    assert wb_headers.device_headers(_doc(), "") == {}
+    assert wb_headers.device_headers(_doc(uid=""), SALT) == {}
+
+
+def test_chat_headers_carry_derived_device_pair():
+    h = wb_headers.chat_headers(_doc(), SALT)
+    assert h.get("X-Machine-ID") == wb_headers.derive_device_id(UID, "machine", SALT)
+    assert h.get("X-Session-ID") == wb_headers.derive_device_id(UID, "session", SALT)
+
+
+def test_billing_headers_carry_derived_device_pair():
+    h = wb_headers.billing_headers(_doc(), salt=SALT)
+    assert h.get("X-Machine-ID") == wb_headers.derive_device_id(UID, "machine", SALT)
+    assert h.get("X-Session-ID") == wb_headers.derive_device_id(UID, "session", SALT)
+
+
 def test_billing_headers_carries_stored_device_token():
-    doc = _doc(xDeviceToken="dt-abc123")
-    h = wb_headers.billing_headers(doc)
+    h = wb_headers.billing_headers(_doc(xDeviceToken="dt-abc123"), salt=SALT)
     assert h.get("X-Device-Token") == "dt-abc123"
 
 
 def test_billing_headers_carries_device_token_error():
-    doc = _doc(xDeviceTokenError="Turing SDK native binding unavailable: unsupported platform linux")
-    h = wb_headers.billing_headers(doc)
+    h = wb_headers.billing_headers(_doc(xDeviceTokenError="unsupported platform linux"), salt=SALT)
     assert "X-Device-Token" not in h
     assert "X-Device-Token-Error" in h
-
-
-def test_billing_headers_without_identity_has_no_device_token():
-    doc = {"auth": {"accessToken": "tok", "domain": "www.codebuddy.cn"}, "account": {"uid": "u1"}}
-    h = wb_headers.billing_headers(doc)
-    assert "X-Device-Token" not in h
-    assert "X-Device-Token-Error" not in h
-
-
-def test_chat_headers_never_carry_device_headers():
-    """官方 chat 路径不发任何设备头（X-Machine-ID / X-Session-ID / X-Device-Token 都不发）。"""
-    doc = _doc(xDeviceToken="dt-abc123")
-    h = wb_headers.chat_headers(doc)
-    for bad in ("X-Machine-ID", "X-Session-ID", "X-Device-Token", "X-Device-Token-Error"):
-        assert bad not in h, bad

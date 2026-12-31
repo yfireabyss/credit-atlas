@@ -25,13 +25,14 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 
 
 def _salt_path() -> str:
-    """设备盐文件路径（独立于 platform.json）。"""
-    return os.path.join(os.environ.get("DATA_DIR", "/app/data"), "device-salt.json")
+    """设备盐文件路径 —— 与 WB 插件同名同格式：`$DATA_DIR/.workbuddy-device.json`。"""
+    return os.path.join(os.environ.get("DATA_DIR", "/app/data"), ".workbuddy-device.json")
 
 
 def _valid_salt(salt: str) -> bool:
@@ -39,12 +40,18 @@ def _valid_salt(salt: str) -> bool:
 
 
 def _load_salt_file() -> str:
-    """读盐文件；不存在或内容不合法返回空串。"""
+    """读盐文件；不存在或内容不合法返回空串。
+
+    校验与 DSH 插件 device-salt.ts 同口径：`version == 1` 且 salt 为 64 位小写 hex；
+    读不懂就是读不懂，**不重新生成**（那等于静默换设备）。
+    """
     import json
     try:
         with open(_salt_path(), "r", encoding="utf-8") as f:
             doc = json.load(f)
     except Exception:
+        return ""
+    if int((doc or {}).get("version") or 0) != 1:
         return ""
     salt = str((doc or {}).get("salt") or "")
     return salt if _valid_salt(salt) else ""
@@ -59,8 +66,10 @@ def _write_salt_file(salt: str) -> bool:
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp = f"{path}.tmp-{os.getpid()}"
+        import time as _time
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "salt": salt}, f)
+            json.dump({"version": 1, "salt": salt,
+                       "createdAt": _time.strftime("%Y-%m-%dT%H:%M:%S.000Z", _time.gmtime())}, f)
         try:
             os.chmod(tmp, 0o600)
         except Exception:
@@ -72,33 +81,34 @@ def _write_salt_file(salt: str) -> bool:
 
 
 def _device_salt(data: dict) -> str:
-    """平台设备盐。
+    """平台设备盐 —— **唯一权威是 `DATA_DIR/device-salt.json`**。
 
-    顺序：**独立文件 → platform.json 里的旧值（一次性迁移）→ 新生成**。
+    规则只有一条：**盐文件只有一个，内容绝不换**。
 
-    - 独立文件是唯一权威；它在，就永远用它，platform.json 里写什么都不影响。
-    - platform.json 里的旧 `deviceSalt` 只在**还没有独立文件**时读一次，读走即从
-      platform.json 删除（否则它会被别的写方当成权威值复制回来，下次再翻一次）。
-    - 都没有才生成新的，并**只写进独立文件**（不再写 platform.json）。
+    - 文件在且合法 → 用它；
+    - 文件不存在 → 生成一次并落盘（首次）；
+    - 文件在但读不懂（坏 JSON / version 不对 / 长度不对）→ 返回空串，
+      **不重新生成、也不拿别的文件顶替**。盐变了 = 换设备 = device hopping，
+      正是风控最想抓的信号，宁可这一轮不发设备头也不能换盐。
+
+    `platform.json` 里的旧 `deviceSalt` 不再被读取（它与网线上真正用的盐不同，
+    读它等于凭空换盐）；`data` 参数保留只是为了调用方签名兼容。
     """
     salt = _load_salt_file()
     if salt:
         return salt
 
-    legacy = str(data.get("deviceSalt") or "")
-    if _valid_salt(legacy):
-        _write_salt_file(legacy)
-        # 从 platform.json 移除：它不是权威值，留着只会被并发写方复制回去。
-        try:
-            data.pop("deviceSalt", None)
-        except Exception:
-            pass
-        return legacy
+    path = _salt_path()
+    if os.path.exists(path):
+        # 文件在但读不懂：绝不重新生成
+        return ""
 
+    # 首次：生成一次并写盘
     import secrets as _secrets
     salt = _secrets.token_hex(32)
-    _write_salt_file(salt)
-    return salt
+    if _write_salt_file(salt):
+        return salt
+    return ""
 
 
 def _expand_hmac(salt: str, identity: str, kind: str, length: int, seed: str = "") -> str:
@@ -141,6 +151,9 @@ def _apply_device(acc: dict, data: dict) -> None:
         acc["device"] = cfg
         return
     salt = _device_salt(data)
+    if not salt:
+        # 盐不可用（文件读不懂）→ 不派生、不造新盐；保留账号原样，等下轮或人工处理。
+        return
     derived = _derive_device_identity(str(acc.get("platform") or ""), str(acc.get("accountId") or acc.get("id") or ""),
                                       salt, cfg)
     if str(acc.get("platform") or "").lower() == "trae":
