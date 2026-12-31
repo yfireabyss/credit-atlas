@@ -70,7 +70,7 @@
   "frontend/css/bt-layout.css": "7e32b899896ee12edcae6eda603bc642ada1549323a32d32b20562da1e89c18c",
   "frontend/dsh-client-shim.js": "c67dc06f397739bf5e088f6d5ce1b56baf16a9f5814a6552e23150cc5e7a0483",
   "frontend/index.html": "2a698fa8bcd297744904a6f0e84bf478efd5e0cfab80932fb5e47e750f707c1a",
-  "frontend/js/app.js": "690dd712b716f585f3add49ca2b24a6752d14cb9a684a710f2d85d7279d0b378",
+  "frontend/js/app.js": "2ed52ad308f9ac965d39850b3cf2e2073c92e9a56f27f267e452880f2fb30bc4",
   "frontend/js/nav.js": "d0544edeee9e26341855be96946855a5a3c85a02b63da9153d1de06e9044d0b1",
   "frontend/server.py": "01673683ea192bc133459b84ef1f7d1452fb58444cecef688e6dc0c9adbc6867",
   "frontend/vendor/react-dom.production.min.js": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d",
@@ -175,6 +175,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T15:00:30Z",
+ "generatedAt": "2026-12-31T15:08:54Z",
  "version": "0.2.6"
 }

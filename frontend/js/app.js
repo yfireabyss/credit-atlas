@@ -142,34 +142,28 @@ function renderUiChromeSlots(){
   if(topActions){
     var topHost=document.getElementById('ui-slot-topbar-actions');
     if(!topHost){topHost=document.createElement('span');topHost.id='ui-slot-topbar-actions';topActions.insertBefore(topHost,topActions.firstChild)}
-    topHost.innerHTML=renderUiSlot('topbar.actions',{});
+    topHost.innerHTML='';
   }
   var side=document.getElementById('sidebar');
   if(side){
     var sideHost=document.getElementById('ui-slot-sidebar-plugins');
     if(!sideHost){sideHost=document.createElement('div');sideHost.id='ui-slot-sidebar-plugins';sideHost.className='ui-slot-sidebar-plugins';var bottomBefore=side.querySelector('.sidebar-bottom');side.insertBefore(sideHost,bottomBefore||null)}
-    sideHost.innerHTML=renderUiSlot('sidebar.plugins',{});
+    sideHost.innerHTML='';
   }
 }
 async function loadUiPlugins(){
   if(!state.token)return;
   clearUiSlotRegistrations();
-  var side=document.getElementById('sidebar');var nav=document.getElementById('plugin-nav');
   try{
     var r=await api('/api/ui/plugins');UI_PLUGINS=(r&&r.plugins)||[];
     UI_PLUGINS.forEach(function(p){views['plugin:'+p.id]=[p.title||p.id,p.description||'']});
-    if(!side){
-      UI_SLOT_CLEANUPS.length=0;
-      renderUiChromeSlots();
-      return;
-    }
-    if(nav)nav.remove();
-    if(!UI_PLUGINS.length){renderUiChromeSlots();return}
-    // 预加载插件模块以注册 slots；无 slots 的模块保留原 mount 行为，由 renderUiView 负责挂载
+    // 侧栏只保留主栏目与真正有独立页面的 UI 插件，不把后端插件平铺成导航噪音
     await Promise.allSettled(UI_PLUGINS.map(function(p){
       return import(apiUrl(p.module)).then(function(m){
         if(!m||!m.slots||typeof m.slots!=='object')return;
         Object.keys(m.slots).forEach(function(slotName){
+          // 丢弃演示/装饰类 slot（sidebar.plugins 就绪字样、topbar 扩展等）
+          if(slotName==='sidebar.plugins'||slotName==='topbar.actions')return;
           var fn=m.slots[slotName];
           if(typeof fn!=='function')return;
           UI_SLOT_CLEANUPS.push(registerUiSlot(slotName,fn));
@@ -177,13 +171,7 @@ async function loadUiPlugins(){
       }).catch(function(){});
     }));
     renderUiChromeSlots();
-    var label=document.createElement('div');label.className='nav-label';label.id='plugin-nav-label';label.textContent='插件';
-    nav=document.createElement('nav');nav.className='nav';nav.id='plugin-nav';nav.setAttribute('aria-label','插件');
-    nav.innerHTML=UI_PLUGINS.map(function(p){return '<button class="nav-btn" data-nav="plugin:'+esc(p.id)+'"><span data-icon="bolt"></span>'+esc(p.title||p.id)+'</button>'}).join('');
-    var bottom=side.querySelector('.sidebar-bottom');
-    side.insertBefore(nav,bottom||null);side.insertBefore(label,bottom||null);
-    hydrateIcons(nav);
-  }catch(e){renderUiChromeSlots();/* 插件清单不可用时不影响主界面 */}
+  }catch(e){renderUiChromeSlots();}
 }
 function renderUiView(id){
   var p=UI_PLUGINS.find(function(x){return String(x.id)===String(id)});
