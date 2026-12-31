@@ -322,6 +322,24 @@ def on_load(ctx):
         register_route("POST", "/api/platform/workbuddy/direct/test", direct_test_route)
         register_route("POST", "/v1/api/platform/workbuddy/direct/test", direct_test_route)
 
+    # WB 设备身份（插件自有机制）：每台机器一个盐（.workbuddy-device.json），
+    # 每个账号按 uid 派生出独立的 machine/session 设备码。核心不感知这套机制，
+    # 只在需要账号行设备码时调用本 hook。
+    def _wb_device_identity(acc):
+        try:
+            from workbuddy_impl import headers as _hd
+            settings = _core_cfg().settings
+            salt = _hd.ensure_salt(getattr(settings, "cred_dir", "") or "",
+                                   getattr(settings, "data_dir", "") or "")
+            uid = str((acc or {}).get("accountId") or "")
+            if not salt or not uid:
+                return {}
+            return {"machineId": _hd.derive_device_id(uid, "machine", salt),
+                    "sessionId": _hd.derive_device_id(uid, "session", salt)}
+        except Exception as exc:
+            _log_error("workbuddy_device_identity_failed", exc)
+            return {}
+
     # 把 WorkBuddy 平台能力注册到核心 provider_hub：核心只保留通用调度/调度循环
     hooks = {
         "platform": "WorkBuddy",
@@ -335,6 +353,7 @@ def on_load(ctx):
         "login_poll": login_mod.poll_workbuddy,
         "persist_account": login_mod.persist_account,
         "save_device_identity": direct_mod.save_device_identity,
+        "device_identity": _wb_device_identity,
         "save_credential": credential_mod.save_manual_credential,
         "identity_keys": lambda acc: [str((acc.get("device") or {}).get("sourceMachineId") or ""), str((acc.get("device") or {}).get("machineId") or "")],
         "checkin": checkin_mod.checkin_workbuddy,

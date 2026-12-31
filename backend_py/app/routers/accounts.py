@@ -31,6 +31,25 @@ from ..device import _device_salt, _derive_device_identity, _numeric_device_id, 
 router = APIRouter()
 
 
+def _provider_device_identity(acc: dict) -> dict:
+    """供应商插件自有的设备身份（如有）。
+
+    设备码机制因上游而异（WorkBuddy 是「本机盐 + 按 uid 派生」），所以机制在插件里，
+    核心不感知；插件通过 `device_identity(acc)` hook 给出 {machineId, sessionId}。
+    """
+    hook = provider_hub.get(str((acc or {}).get("platform") or ""))
+    fn = hook.get("device_identity") if isinstance(hook, dict) else None
+    if not callable(fn):
+        return {}
+    try:
+        out = fn(acc) or {}
+    except Exception:
+        return {}
+    if isinstance(out, dict) and out.get("machineId") and out.get("sessionId"):
+        return out
+    return {}
+
+
 @router.get("/api/platform/accounts")
 @router.get("/v1/api/platform/accounts")
 async def api_platform_accounts(request: Request):
@@ -126,11 +145,18 @@ async def api_platform_account_import(request: Request):
             return _err(f"写入凭据失败：{str(exc)[:160]}", 500)
         if isinstance(res, dict) and res.get("ok") is False:
             return _err(str(res.get("error") or "写入凭据失败")[:200], 500)
-    # 新账号没有设备身份时按核心口径派生一份（派生/自定义），后续可经 /device 修改
+    # 新账号没有设备身份时：供应商插件有 device_identity hook 就用插件机制派生
+    # （WorkBuddy 是「本机盐 + 按 uid 派生」），否则退回核心通用派生。
     try:
         target_acc = _find_account(data, aid)
         if target_acc is not None and not target_acc.get("device"):
-            _apply_device(target_acc, data)
+            ident = _provider_device_identity(target_acc)
+            if ident:
+                target_acc["device"] = {"mode": "derived", **ident,
+                                        "sessionMode": "stable", "sessionSeed": "",
+                                        "generation": 0}
+            else:
+                _apply_device(target_acc, data)
     except Exception:
         pass
     save_platform(data)
@@ -223,15 +249,21 @@ async def api_platform_account_device(account_id: str, request: Request):
         dev.pop("customSessionId", None)
         dev.pop("machineId", None)
         dev.pop("sessionId", None)
-        data_salt = _device_salt(data)
-        derived = _derive_device_identity(str(acc.get("platform") or ""),
-                                          str(acc.get("accountId") or acc.get("id") or ""),
-                                          data_salt, dev)
-        if str(acc.get("platform") or "").lower() == "trae":
-            derived["sessionId"] = _numeric_device_id(
-                f"trae-checkin\0{derived['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
-        dev["machineId"] = derived["machineId"]
-        dev["sessionId"] = derived["sessionId"]
+        ident = _provider_device_identity(acc)
+        if ident:
+            # 插件自有机制（WorkBuddy：本机盐 + uid 派生）
+            dev["machineId"] = ident["machineId"]
+            dev["sessionId"] = ident["sessionId"]
+        else:
+            data_salt = _device_salt(data)
+            derived = _derive_device_identity(str(acc.get("platform") or ""),
+                                              str(acc.get("accountId") or acc.get("id") or ""),
+                                              data_salt, dev)
+            if str(acc.get("platform") or "").lower() == "trae":
+                derived["sessionId"] = _numeric_device_id(
+                    f"trae-checkin\0{derived['machineId']}\0{acc.get('accountId') or ''}\0{dev.get('sessionSeed') or ''}")
+            dev["machineId"] = derived["machineId"]
+            dev["sessionId"] = derived["sessionId"]
     acc["device"] = dev
     acc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     save_platform(data)

@@ -322,12 +322,12 @@ def uuidv7(now_ms: int | None = None) -> str:
 
 
 def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
-    """读本机设备盐（统一走 headers.read_salt：核心 device-salt.json 优先）。
+    """读本机设备盐（统一走 headers.ensure_salt：首次生成一次，之后永不换）。
 
     盐是设备码的种子；两处读法必须一致，否则同一个账号在 chat 路径算出的设备码
     和 billing/探活路径算出的不是同一个。
     """
-    salt = headers.read_salt(cred_dir or "", data_dir or "")
+    salt = headers.ensure_salt(cred_dir or "", data_dir or "")
     return salt or None
 
 
