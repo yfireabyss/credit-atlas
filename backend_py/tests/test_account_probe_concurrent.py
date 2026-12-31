@@ -135,3 +135,29 @@ def test_probe_model_failure_keeps_record(tmp_path, monkeypatch):
     rows = av.account_model_rows(av.get_platform(), "P", "a0")
     assert len(rows) == 1 and rows[0]["reason"] == "rate_limit"
     assert rows[0]["recoverAtMs"] >= now + 120000
+
+
+def test_probe_model_never_clears_quota_exhausted_record(tmp_path, monkeypatch):
+    """免费模型 14018「额度已用尽」记录不能被负载探测清掉（busy 探针只反映负载，不看配额）。"""
+    now = int(time.time() * 1000)
+    accounts = _accounts(1)
+    avail = {"p:a0:m1": {"platform": "P", "accountId": "a0", "modelKey": "m1", "modelId": "m1",
+                         "reason": "rate_limit",
+                         "error": 'WorkBuddy HTTP 429 · {"code":14018,"msg":"额度已用尽"}',
+                         "recoverAtMs": now + 3600000}}
+    _write_platform(tmp_path, monkeypatch, {"version": 2, "settings": {}, "accounts": accounts,
+                                            "accountAvailability": avail})
+    called = []
+
+    async def fake_probe(acc):
+        return {"ok": True, "status": "active", "error": ""}
+
+    async def fake_probe_model(acc, model_id):
+        called.append(model_id)
+        return {"ok": True, "reason": "", "error": ""}
+
+    provider_hub.register("P", {"platform": "P", "probe": fake_probe, "probe_model": fake_probe_model})
+    asyncio.run(ap._run_model_probe_once())
+    assert called == []  # 额度型记录根本没去探测
+    rows = av.account_model_rows(av.get_platform(), "P", "a0")
+    assert len(rows) == 1 and rows[0]["reason"] == "rate_limit"

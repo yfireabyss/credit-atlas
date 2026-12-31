@@ -4,7 +4,7 @@
   "VERSION": "be3c6d2c6c406a64d44f0b6464a887e290416dd90c524094485b1be00936d6d7",
   "backend_py/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend_py/app/account_login.py": "42842ba1ef6ea9744a71aba35e82fc26aa4cabddaf9f88ce3966a6de8046f4b0",
-  "backend_py/app/account_probe.py": "18daccc6582f4cb59d6a3968000a246cec751fcc9e8d1be662b94513a3fa253f",
+  "backend_py/app/account_probe.py": "98694877f38936a4b99b5299c7b4fdbbef268c3e5b0a2c6b573dc8c97ddec89d",
   "backend_py/app/accounts.py": "65fa3b94f1f659442127d4e51f3511ccf11c9ddb77d65881b60abc7ab972bb1d",
   "backend_py/app/api.py": "a8e4230ae49877f12005a8b3ea6540271f7ba4c0106cdada428f2f1b10218424",
   "backend_py/app/api_deps.py": "e06f4f46695e1169259ac6446d57394279431ee5d48c348e6a54fbe580a504b9",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T04:24:46Z",
+ "generatedAt": "2026-12-31T04:34:29Z",
  "version": "0.2.6"
 }

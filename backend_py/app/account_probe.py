@@ -131,6 +131,15 @@ def _account_key(acc: dict) -> str:
     return f"{plat}:{aid}"
 
 
+_QUOTA_MARKERS = ("额度已用尽", "额度用尽", "积分已用尽", "余额已用尽", "14018", "购买加量包")
+
+
+def _is_quota_exhausted_record(row: dict) -> bool:
+    """该不可用记录是不是「额度用尽」型：负载探测无法判断，不能由巡检清掉。"""
+    text = str((row or {}).get("error") or "")
+    return any(m in text for m in _QUOTA_MARKERS)
+
+
 async def _probe_models_of_account(acc: dict, rows: list[dict]) -> dict:
     """在**同一个账号任务内**，把该账号的不可用模型清单**逐个（串行）**探测。
 
@@ -147,6 +156,14 @@ async def _probe_models_of_account(acc: dict, rows: list[dict]) -> dict:
     for row in rows:
         model_id = str(row.get("modelId") or row.get("modelKey") or "")
         if not model_id:
+            continue
+        # 「额度用尽」这类记录不能由负载/可用性探测清掉：免费模型 14018（额度用尽）时
+        # 负载接口 busy_levels 仍回 idle/normal，probe 会误判 ok → 清记录 → 立刻再打一次 429。
+        # 额度类的恢复只能等免费窗口/重置时间到期（prune_expired / free_quota_tick）。
+        if _is_quota_exhausted_record(row):
+            out.setdefault("skippedQuota", 0)
+            out["skippedQuota"] += 1
+            out["details"].append({"modelId": model_id, "ok": False, "skipped": "quota_exhausted"})
             continue
         out["probed"] += 1
         if not probe_fn:
@@ -286,7 +303,8 @@ async def _run_model_probe_once() -> dict:
         akey = f"{str(rec.get('platform') or '').strip().lower()}:{rec.get('accountId') or ''}"
         model_rows_by_acc.setdefault(akey, []).append(
             {"key": key, "modelId": rec.get("modelId") or mk, "modelKey": mk,
-             "reason": rec.get("reason") or "", "recoverAtMs": int(rec.get("recoverAtMs") or 0)})
+             "reason": rec.get("reason") or "", "recoverAtMs": int(rec.get("recoverAtMs") or 0),
+             "error": str(rec.get("error") or "")})
 
     async def _task(key: str, g: dict):
         acc = g["acc"]
