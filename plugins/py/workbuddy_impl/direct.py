@@ -135,12 +135,32 @@ def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = Non
 
 
 def parse_error(text: str) -> dict:
+    """把上游错误体转成可分类的错误文本。
+
+    ⚠️ 不能只拿 msg 字段：WorkBuddy 的账号级风控是 ``code=11140`` + ``msg=request illegal``
+    + ``displayMsg=账号存在异常行为，已被限制使用``，只保留 msg 会退化成普通
+    「request illegal」，网关既分不出受限也标不了账号失效。
+    """
     try:
         j = json.loads(text)
-        return {"code": j.get("code") if "code" in j else (j.get("error") or {}).get("code"),
-                "message": str(j.get("msg") or j.get("message") or (j.get("error") or {}).get("message") or text)[:300]}
+        code = j.get("code") if "code" in j else (j.get("error") or {}).get("code")
+        msg = str(j.get("msg") or j.get("message") or (j.get("error") or {}).get("message") or "").strip()
+        disp = j.get("displayMsg") or j.get("display_msg") or ""
+        if isinstance(disp, dict):
+            disp = str(disp.get("zh") or disp.get("en") or disp.get("zh-hant") or "").strip()
+        else:
+            disp = str(disp or "").strip()
+        parts = []
+        if msg:
+            parts.append(msg)
+        if disp and disp != msg:
+            parts.append(disp)
+        if code is not None:
+            parts.append(f"code={code}")
+        message = " · ".join(parts) or str(text or "")[:300]
+        return {"code": code, "message": message[:500]}
     except Exception:
-        return {"code": None, "message": str(text or "")[:300]}
+        return {"code": None, "message": str(text or "")[:500]}
 
 
 _SHARED_CLIENT: httpx.AsyncClient | None = None

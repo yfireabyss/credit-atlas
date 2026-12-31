@@ -69,9 +69,9 @@ async def api_usage_apiconnections(request: Request):
     _, err = _require_admin(request)
     if err: return err
     data = get_platform()
-    decorated = _decorate_accounts(data.get("accounts") or [])
+    decorated = _decorate_accounts(data.get("accounts") or [], data)
     return {"accounts": decorated, "keys": [_public_key(k) for k in (data.get("virtualKeys") or [])],
-            "onlineAccountCount": sum(1 for a in decorated if a.get("healthy")),
+            "onlineAccountCount": sum(1 for a in decorated if a.get("usable")),
             "totalAccountCount": len(data.get("accounts") or []),
             "totalKeyCount": len(data.get("virtualKeys") or []),
             "activeKeyCount": sum(1 for k in data.get("virtualKeys") or [] if k.get("enabled") and not k.get("revokedAt"))}

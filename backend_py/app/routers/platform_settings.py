@@ -213,13 +213,14 @@ async def api_platform_overview(request: Request):
         return err
     data = get_platform()
     accounts = [a for a in (data.get("accounts") or []) if a.get("present") is not False]
+    decorated = _decorate_accounts(accounts, data)
 
     # 账号统计（旧版返回结构：前端 renderOverview 读 accounts.total/healthy/enabled/byPlatform）
     by_platform = {}
-    for a in accounts:
+    for a in decorated:
         row = by_platform.setdefault(a.get("platform") or "未知", {"platform": a.get("platform") or "未知", "total": 0, "healthy": 0, "enabled": 0})
         row["total"] += 1
-        if a.get("healthy") is True:
+        if a.get("usable") is True:
             row["healthy"] += 1
         if a.get("enabled") is not False:
             row["enabled"] += 1
@@ -365,7 +366,7 @@ async def api_platform_overview(request: Request):
 
     return {"settings": data.get("settings") or {},
             "accounts": {"total": len(accounts),
-                         "healthy": sum(1 for a in accounts if a.get("healthy") is True),
+                         "healthy": sum(1 for a in decorated if a.get("usable") is True),
                          "enabled": sum(1 for a in accounts if a.get("enabled") is not False),
                          "expiring7d": expiring7d,
                          "expired": expired,

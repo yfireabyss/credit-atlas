@@ -55,10 +55,10 @@ async def api_platform_accounts(request: Request):
     if err:
         return err
     data = get_platform()
-    accounts = _decorate_accounts(data.get("accounts") or [])
+    accounts = _decorate_accounts(data.get("accounts") or [], data)
     keys = [_public_key(k) for k in (data.get("virtualKeys") or [])]
     return {"accounts": accounts, "data": accounts, "keys": keys,
-            "onlineAccountCount": sum(1 for a in accounts if a.get("connected") or a.get("enabled", True)),
+            "onlineAccountCount": sum(1 for a in accounts if a.get("usable") is True),
             "totalAccountCount": len(accounts), "totalKeyCount": len(keys),
             "activeKeyCount": sum(1 for k in keys if k.get("enabled", True) and not k.get("revokedAt"))}
 
@@ -453,7 +453,7 @@ async def api_platform_accounts_probe(request: Request):
     available = sum(1 for r in results if r.get("ok"))
     return {"ok": True, "total": len(results), "available": available,
             "unavailable": len(results) - available, "results": results,
-            "accounts": _decorate_accounts(data.get("accounts") or [])}
+            "accounts": _decorate_accounts(data.get("accounts") or [], data)}
 
 
 @router.post("/api/platform/accounts/model-probe")
@@ -631,4 +631,5 @@ async def api_logs_errors(request: Request):
 async def api_credentials(request: Request):
     _, err = _require_admin(request)
     if err: return err
-    return {"data": _decorate_accounts(get_platform().get("accounts") or [])}
+    _d = get_platform()
+    return {"data": _decorate_accounts(_d.get("accounts") or [], _d)}

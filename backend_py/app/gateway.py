@@ -347,6 +347,12 @@ def _account_dead(acc: dict, now_ms: int) -> bool:
     """
     if acc.get("enabled", True) is False or acc.get("present", True) is False:
         return True
+    # 账号级冷却（平台禁言 / 轮换阈值冷却）未到期前不再参与轮换。
+    try:
+        if int(acc.get("cooldownUntil") or 0) > now_ms:
+            return True
+    except Exception:
+        pass
     if str(acc.get("status") or "").strip().lower() in _DEAD_STATUS:
         return True
     if acc.get("healthy") is False:
@@ -362,6 +368,12 @@ def _is_auth_error(msg: str) -> bool:
     """
     if _is_rate_limit_body(msg):
         return False
+    try:
+        from . import availability as _av
+        if _av.is_account_restricted(msg):
+            return True
+    except Exception:
+        pass
     text = str(msg or "")
     lower = text.lower()
     if "401" in text:

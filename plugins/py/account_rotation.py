@@ -56,7 +56,7 @@ def _rotation_settings(data: dict) -> dict:
 def _rotation_state(data: dict) -> list[dict]:
     """accountRotation 的 dict（key "platform:accountId"）→ [{key, ...state}]。"""
     out = []
-    for key, rec in (data.get("accountRotation") or {}).items():
+    for key, rec in runtime_state_map(data).items():
         if isinstance(rec, dict):
             row = dict(rec)
             row["key"] = key
@@ -171,10 +171,22 @@ def order_accounts(accounts: list[dict], data: dict | None = None, entry: dict |
     except Exception:
         pass
 
-    def tier(a: dict):
-        row_cd = float(a.get("cooldownUntil") or 0) / 1000.0
-        cool = 1 if row_cd > time.time() else 0
-        return (cool, row_cd, 0 if a.get("healthy") is not False else 1)
+    enabled = policy.get("enabled", True) is not False
+    now = time.time()
+
+    def tier(a: dict) -> tuple:
+        """分层只按（是否冷却中，是否不健康）两个布尔量。
+
+        旧实现把 cooldownUntil 的原始时间戳也塞进 tier：从未冷却/冷却已过期但残留旧时间戳的
+        账号会落进不同层，`tiers[j][0] == tiers[i][0]` 的整层比较让策略排序（优先级/权重/轮询）
+        在层间失效。时间戳只用于冷却层内部按到期先后排，不参与分层。
+        """
+        if not enabled:
+            return (0, 0)
+        cd = float(a.get("cooldownUntil") or 0) / 1000.0
+        cool = 1 if cd > now else 0
+        unhealthy = 0 if a.get("healthy") is not False else 1
+        return (cool, unhealthy)
 
     tiers = [(tier(a), idx, a) for idx, a in enumerate(accounts)]
     tiers.sort(key=lambda t: (t[0], t[1]))
@@ -185,6 +197,12 @@ def order_accounts(accounts: list[dict], data: dict | None = None, entry: dict |
         while j < len(tiers) and tiers[j][0] == tiers[i][0]:
             j += 1
         group = [t[2] for t in tiers[i:j]]
+        if enabled and tiers[i][0][0] == 1:
+            # 冷却中的账号按解冻时间先到先排，不再走策略比较
+            group.sort(key=lambda a: float(a.get("cooldownUntil") or 0))
+            out.extend(group)
+            i = j
+            continue
         strategy = policy["strategy"]
         if strategy == "weighted":
             def w(a):
@@ -217,7 +235,17 @@ def record_rotation(acc: dict, ok: bool, error: str = "", maybe_persist: bool = 
             return
         key = f"{plat}:{aid}"
         now_ms = int(time.time() * 1000)
-        rec = dict(_RUNTIME_MEM.get(key) or {})
+        # 以磁盘账号状态为底：多 worker（uvicorn --workers 2）与重启后只读内存会把计数从 0 重来，
+        # 随后写回还会把别的 worker 的结果覆盖成更小的数字。
+        prev_disk = {}
+        try:
+            disk = (_platform_state().get_platform() or {}).get("accountRotation")
+            if isinstance(disk, dict) and isinstance(disk.get(key), dict):
+                prev_disk = dict(disk[key])
+        except Exception:
+            prev_disk = {}
+        rec = dict(prev_disk)
+        rec.update(_RUNTIME_MEM.get(key) or {})
         rec["platform"] = plat
         rec["accountId"] = aid
         rec["account"] = acc.get("account") or rec.get("account") or ""
@@ -237,7 +265,6 @@ def record_rotation(acc: dict, ok: bool, error: str = "", maybe_persist: bool = 
         _LAST_WRITE[key] = now_ms / 1000.0
         try:
             ps = _platform_state()
-            base = dict(rec)
 
             def mutate(d: dict):
                 box = d.get("accountRotation")
@@ -246,8 +273,17 @@ def record_rotation(acc: dict, ok: bool, error: str = "", maybe_persist: bool = 
                     d["accountRotation"] = box
                 prev = box.get(key) if isinstance(box.get(key), dict) else {}
                 merged = dict(prev)
-                merged.update(base)
+                merged.update(rec)
+                # 计数在最新磁盘值上增量，避免两 worker 互相覆盖
+                if ok:
+                    merged["successCount"] = int(prev.get("successCount") or 0) + 1
+                    merged["consecutiveFailures"] = 0
+                else:
+                    merged["failureCount"] = int(prev.get("failureCount") or 0) + 1
+                    merged["consecutiveFailures"] = int(prev.get("consecutiveFailures") or 0) + 1
+                    merged["lastError"] = str(error or "")[:300]
                 box[key] = merged
+                _RUNTIME_MEM[key] = dict(merged)
                 return merged
 
             ps.update_platform(mutate)
@@ -271,7 +307,10 @@ def _hook_record_rotation(acc: dict, ok: bool, error: str = "") -> None:
             aid = str(acc.get("id") or acc.get("accountId") or "")
             if aid:
                 from app import gateway as _gw
-                _gw._mark_cooldown(aid, max(1.0, float(policy.get("cooldownMs") or 1800000) / 1000.0))
+                # 必须在账号行写 cooldownUntil：网关/排序读的是账号行，单写内存冷却表不会
+                # 影响选号（此前阈值冷却实际不生效的直接原因）。
+                until_ms = int(time.time() * 1000) + max(1, int(policy.get("cooldownMs") or 1800000))
+                _gw._mark_account_cooldown(acc, until_ms, "failure")
     except Exception:
         pass
 
@@ -334,13 +373,23 @@ async def _api_account_rotation_reset(request):
     cleared = _gateway.reset_cooldowns(None)
 
     def mutate(d: dict):
+        # 真正的运行态键是 accountRotation（旧代码清的是 accountRuntime/accountRotationState 两个不存在的键，
+        # 且没清插件内存 _RUNTIME_MEM，所以「重置冷却」后失败计数仍原样保留）。
+        if isinstance(d.get("accountRotation"), dict):
+            d["accountRotation"] = {}
         if isinstance(d.get("accountRuntime"), dict) and d.get("accountRuntime"):
             d["accountRuntime"] = {}
         if isinstance(d.get("accountRotationState"), dict) and d.get("accountRotationState"):
             d["accountRotationState"] = {}
+        for row in d.get("accounts") or []:
+            if isinstance(row, dict):
+                row.pop("cooldownUntil", None)
+                row.pop("cooldownReason", None)
         return True
 
     _platform_state().update_platform(mutate)
+    _RUNTIME_MEM.clear()
+    _LAST_WRITE.clear()
     try:
         from app import availability as _av
         _av.reset_all()
@@ -366,7 +415,36 @@ async def _api_account_rotation_reset_one(request):
     if not acc:
         return _err("账号不存在", 404)
     from app import gateway as _gateway
-    cleared = _gateway.reset_cooldowns(str(acc.get("id") or aid))
+    rid = str(acc.get("id") or aid)
+    cleared = _gateway.reset_cooldowns(rid)
+    key = _rt_key(acc)
+    _RUNTIME_MEM.pop(key, None)
+    _LAST_WRITE.pop(key, None)
+
+    def mutate(d: dict):
+        box = d.get("accountRotation")
+        if isinstance(box, dict):
+            box.pop(key, None)
+        for row in d.get("accounts") or []:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("id") or row.get("accountId") or "") == rid or str(row.get("accountId") or "") == aid:
+                row.pop("cooldownUntil", None)
+                row.pop("cooldownReason", None)
+                break
+        return True
+
+    _platform_state().update_platform(mutate)
+    try:
+        from app import availability as _av
+        box = _av.availability_map()
+        for k, rec in list(box.items()):
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("accountId") or "") in (rid, aid):
+                _av.clear_key(k)
+    except Exception:
+        pass
     return {"ok": True, "cleared": cleared, "account": acc.get("id")}
 
 
