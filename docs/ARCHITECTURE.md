@@ -48,20 +48,28 @@
 | `KEEPALIVE_TASK` | `keepalive.keepalive_scheduler_loop` | 反代平台空闲心跳 |
 | `HOT_RELOAD_TASK` | `api._hot_reload_loop` | **每个 worker 各自监看插件目录，文件变化自动热加载**（见 §6.3） |
 
-### 1.2 账号可用性口径（单一权威）
+### 1.2 账号健康度口径（单一权威，与不可用清单是两回事）
 
-账号「实际可不可用」由 `accounts.account_health(acc, data, now_ms)` 统一计算，返回：
+账号健康度由 `accounts.account_health(acc, data, now_ms)` 统一计算，返回：
 
 ```python
-{"state": "healthy|unprobed|invalid|cooldown|expired|disabled|absent|unknown",
- "usable": bool, "reason": str}
+{"state": "healthy|unprobed|invalid|expired|disabled|absent|unknown",
+ "healthy": bool, "usable": bool, "reason": str}
 ```
 
-判定顺序：`present` → `enabled` → `cooldownUntil` → `expiresAtMs` → **账号级 `accountAvailability` 记录** → `status`/`healthy`。
+**健康度只回答「账号本身是否被上游封控 / 凭据是否失效」**，与「账号-模型不可用清单」完全解耦：
 
-- 不能只看 `healthy` 字段：它是上一次探活（常是 billing 探活）的残留，可能与对话通道的真实失效不一致。
-- `usable` 与 `gateway._account_dead` + `availability.blocked` 的口径一致；`/api/platform/overview` 的 `healthy`、`onlineAccountCount` 与前端「健康账号」KPI 全部以 `usable === true` 为准。
-- 前端 `healthBadge` 直接读 `healthState`，不再自行推断。
+- 影响健康度的只有：`present=false`（凭据缺失）、`enabled=false`（停用）、`expiresAtMs` 过期、
+  账号级 `accountAvailability` 记录、`status`/`healthy` 探活结果。
+- **不影响健康度**：模型级记录（某账号某模型限流 / 额度用尽 / 套餐门禁）、账号级 `balance`（积分用尽）、
+  轮换失败阈值冷却（`cooldownReason=failure`）。这些只体现在 `usable`（此刻能否参与轮换）或不可用清单里。
+- 详细判定顺序：`present` → `enabled` → `expiresAtMs` → 账号级 `accountAvailability`（排除 `balance`）
+  → `cooldownReason=muted` 的平台禁言 → `status`/`healthy`。
+- 返回字段：`healthState`（`healthy`/`invalid`/`expired`/`disabled`/`absent`/`unprobed`）、
+  `accountHealthy`（健康度布尔，前端「健康账号」KPI、`/api/platform/overview` 的 `healthy`
+  与分平台 `healthy` 均以 `accountHealthy === true` 为准）、`usable`（此刻能否参与轮换，含冷却让位）、
+  `healthReason`（原因文案）。
+- 前端 `healthBadge` 直接读 `healthState`，不再自行推断；`usable` 仅用于「在线/可轮换」类统计。
 
 ---
 
@@ -240,18 +248,29 @@
 
 | 上游失败 | 归类 | 粒度 | 恢复方式 |
 |---|---|---|---|
-| 401 凭据级失效（`invalid token`、APISIX `401 Authorization Required`、WorkBuddy `code=11140` 账号受限） | `auth` | **账号级**（`modelKey="*"`） | 重新授权 / 探测通过 |
+| Trae `HTTP 402` 套餐不覆盖该模型（`Trae code 1005` / `requires a paid plan` / `plan does not cover it`） | `model_gate` | **账号+该模型** | 模型门禁，6 小时冷却，不冷却账号 |
+| Trae `4023` / `4001`（模型不可用 / 该路由不认该模型） | `model_gate` | 账号+模型 | 同上 |
+| 401 凭据级失效（`invalid token`、`INVALID_TOKEN`、APISIX `401 Authorization Required`、Trae `1001`、MiniMax 401、DeepSeek `INVALID_TOKEN`） | `auth` | **账号级**（`modelKey="*"`） | 重新授权 / 探测通过 |
+| WorkBuddy `code=11140` 账号受限（`账号存在异常行为，已被限制使用`） | `auth` | 账号级 | 重新授权 / 申诉（账号被封控 → 健康度不健康） |
 | 401 单模型权限类 | `auth` | 账号+模型 | 到期自动放行 |
 | 429 频率限制（`code=6004`） | `rate_limit` | 账号+模型 | 上游给的重置时间或默认冷却 |
 | **免费模型额度用尽（`code=14018`）** | `rate_limit` | **账号+该免费模型** | 24 小时免费窗口（`_free_quota_recover_ms`） |
-| **收费模型余额不足（`402` / `insufficient_balance`）** | `balance` | **账号级**（免费模型除外） | 充值或探测 |
-| 平台禁言 | `muted` | 账号级 | 上游解封时间 |
-| 其它临时失败 | `transient` | 账号+模型 | 短冷却 |
+| **账号积分用尽（`insufficient_balance` / `1008` / 「余额不足 / 积分已用尽」/ `code=14018` 收费模型）** | `balance` | **账号级**（免费模型除外） | 充值或探测 |
+| 平台禁言（`muted`） | `muted` | 账号级 | 上游解封时间 |
+| `access_rejected [U002]` 端点级拒绝 | `transient` | 不冻结、不写不可用记录 | 请求级问题，换号重试 |
+| `11128` 渠道/身份头校验失败 | 不写账号状态 | — | 请求级问题（缺会话头 / developer 角色） |
+| `TRAE_PROMPT_TOO_LARGE` 等上下文过长 | 400 | 不写账号状态 | 请求级 |
+| 模型暂不可用（「服务额度或资源暂时耗尽」）、超时、5xx | `transient` | 账号+模型 | 短冷却（60 秒） |
 
 关键约束：
 
-- `availability.blocked(data, acc, model_id, is_free=True)` 对**账号级 `balance` 记录放行**——免费额度与付费余额互不影响。
+- **只有上游明确说「账号积分/余额用尽」才把整个账号写入不可用清单（`balance`，账号级）**；
+  其余任何错误（单模型额度用尽、限流、套餐门禁、临时失败）只写「该账号+该模型」。
+- 账号级 `balance` 记录：`availability.blocked(data, acc, model_id, is_free=True)` 对其**放行**——免费额度与付费余额互不影响。
 - 免费模型的额度用尽**永远不得写成账号级 `balance`**：`gateway._note_unavailable` 在 `kind == "balance"` 且模型免费时改写为 `rate_limit` + 模型级。
+- **模型级失败（`rate_limit` / `model_gate` / 免费额度 / 暂不可用提示）不计入账号级连续失败**，
+  也不会触发轮换失败阈值冷却或账号级内存冷却（`gateway._failure_counts_for_account`）。
+- `_is_balance_error` **不得只看 HTTP 402**（Trae 1005 门禁也返回 402）：先判 `model_gate`，再判余额语义。
 - 模型级 `auth` 记录带 `recoverAtMs`，到期自动放行；只有 `recoverAtMs == 0` 的账号级记录才永久阻塞。
 - `accountModelFreeze`（账号+模型冻结看板）同样按模型粒度，`_model_frozen` 只看 `frozenUntil > now`。
 

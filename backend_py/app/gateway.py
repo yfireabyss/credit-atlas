@@ -246,13 +246,38 @@ def _order_accounts(accounts: list[dict], data: dict | None = None, entry: dict 
 
 
 
-def _note_rotation(acc: dict, ok: bool, error: str = "") -> None:
-    """记录一次选号结果（成功/失败）：交给轮换插件（计数 + 阈值冷却）；无插件时核心兜底不计数。"""
+def _note_rotation(acc: dict, ok: bool, error: str = "", entry: dict | None = None) -> None:
+    """记录一次选号结果（成功/失败）：交给轮换插件（计数 + 阈值冷却）；无插件时核心兜底不计数。
+
+    只有「账号级」失败（凭据失效、积分用尽、禁言、账号受限）才计入连续失败；
+    模型级失败（单模型限流、免费模型额度用尽、套餐门禁）不计入 —— 否则一个免费模型
+    额度用完就会把账号整体冷却 30 分钟，其它模型也被一起拖下水（用户 2026-12-31 反馈）。
+    """
+    if not ok and not _failure_counts_for_account(error, entry):
+        return
     try:
         from . import rotation_hub as _rh
         _rh.record_rotation(acc, ok, error)
     except Exception:
         pass
+
+
+def _failure_counts_for_account(error: str, entry: dict | None = None) -> bool:
+    """该失败是否算账号级（计入轮换连续失败阈值冷却）。模型级错误一律不算。"""
+    try:
+        from . import availability as _av
+        kind = _av.classify_failure(error)
+        if kind in ("rate_limit", "model_gate"):
+            return False
+        if kind == "balance" and _entry_is_free(entry):
+            return False
+        if kind == "transient":
+            # 「模型当前暂不可用：服务额度或资源暂时耗尽」等模型级提示，不算账号失败
+            if "服务额度或资源暂时耗尽" in str(error or "") or "模型「" in str(error or ""):
+                return False
+        return True
+    except Exception:
+        return True
 
 
 
@@ -411,9 +436,11 @@ def _is_auth_error(msg: str) -> bool:
     lower = text.lower()
     if "401" in text:
         return True
-    return any(k in lower for k in ("invalid access token", "invalid token", "unauthorized",
-                                    "invalid_grant", "invalid api key", "authentication failed",
-                                    "token 已失效", "登录失效", "凭据失效", "未登录", "please login"))
+    return any(k in lower for k in ("invalid access token", "invalid token", "invalid_token",
+                                    "unauthorized", "invalid_grant", "invalid api key",
+                                    "authentication failed", "not able to authenticate",
+                                    "code=1001", "token 已失效", "登录失效", "凭据失效", "未登录",
+                                    "please login"))
 
 
 def _auth_is_account_scope(msg: str) -> bool:
@@ -1013,7 +1040,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                     if _upstream_gate_code(text) is not None or _is_balance_error(text):
                         gate_err = text[:300]
                     if not _is_endpoint_reject(text):
-                        _note_rotation(acc, False, text)
+                        _note_rotation(acc, False, text, entry)
                         _note_unavailable(acc, model_id, text, entry)
                     if got_slot:
                         try: slot.release()
@@ -1170,10 +1197,12 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                         _mark_account_invalid(acc, "auth", msg)
                 elif _is_muted_body(msg):
                     pass
-                elif not ("429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg)):
+                elif (not ("429" in msg or "频率" in msg or "限流" in msg or _is_rate_limit_body(msg))
+                      and _failure_counts_for_account(msg, entry)):
                     # 限流（429）是「账号-模型」级：只冻结该账号该模型（见下方 _freeze_account_model），
                     # 不再把整个账号冷却 6 小时（否则整池账号会被一次免费模型限流全部拖进冷却，
                     # 所有请求只能挤在最早解冻的那个账号上，吞吐骤降）。
+                    # 非账号级失败（模型级提示/门禁/免费额度）也不做账号级内存冷却。
                     _mark_cooldown(aid, _cooldown_for(msg, 300, 60))
             else:
                 gate_err = msg[:300]
@@ -1192,7 +1221,7 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 except Exception:
                     pass
             if not _is_endpoint_reject(msg):
-                _note_rotation(acc, False, msg)
+                _note_rotation(acc, False, msg, entry)
                 _note_unavailable(acc, model_id, msg, entry)
             if got_slot:
                 try: slot.release()

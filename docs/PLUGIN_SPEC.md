@@ -136,7 +136,7 @@ plugin = {
 |---|---|---|
 | `gateway.py::_relay_provider` | 虚拟 Key 鉴权、模型路由、选号/冷却/并发/亲和、流式首块确认、15s keep-alive、失败分类与冻结、请求日志 | 账号轮换、冷却、重试、并发控制、超时调度、流式保活；**平台请求头与身份** |
 | `availability.py` | 失败归类与不可用列表：`classify_failure`/`mark_unavailable`/`blocked`/`clear_on_success` | 自己决定失败粒度、自己写 `accountAvailability` |
-| `accounts.py::account_health` | 账号「实际可不可用」统一口径（`healthState`/`usable`/`healthReason`） | 自己算健康度 |
+| `accounts.py::account_health` | 账号健康度统一口径（`healthState`/`accountHealthy`/`usable`/`healthReason`）——只看账号本身是否被封控/失效，不含模型级记录、积分用尽与轮换冷却 | 自己算健康度 |
 | `refresh_scheduler.py` | 续期唯一决策者：>12h→到期前 12h、≤12h→到期前 1h；`_REFRESH_DUE_LOCK`；白名单 `account_ids` | 判断到期窗口、决定何时续期、自起定时器 |
 | `checkins.py` | 签到调度：每日错峰、每日每账号成功一次、`checkin_after_grant`、历史写回 | 自己决定何时签到、自己写签到历史 |
 | `account_probe.py` | 探测框架与 `apply_probe` 写回 `healthy/status` | 自己改 `platform.json` 的 `healthy/status` |
@@ -273,13 +273,16 @@ plugin = {
 
 核心 `availability.classify_failure` + `gateway._note_unavailable` 统一裁定粒度。插件只负责把上游原始错误文本如实回传，不得自行判断粒度，也不得自行写 `accountAvailability`。
 
-| 上游失败 | 粒度 | 说明 |
+| 上游失败 | 归类 / 粒度 | 说明 |
 |---|---|---|
-| 401 凭据级失效 / 账号受限（WorkBuddy `code=11140`） | 账号级 | 整个账号退出轮换，等重新授权或探测恢复 |
-| 429 频率限制 | 账号 + 模型 | 只冻结该账号该模型 |
-| **免费模型额度用尽（`code=14018`）** | 账号 + 该免费模型 | **不得写成账号级 balance**；恢复时间按 24 小时免费窗口 |
-| **收费模型余额不足（402）** | 账号级 | 除免费模型外该账号全部不可用 |
-| 平台禁言 | 账号级 | 按上游解封时间 |
+| Trae 402 套餐门禁 / `1005` / `4023` / `4001` | `model_gate` / 账号 + 模型 | 6 小时冷却；不冷却账号、不影响健康度 |
+| 401 凭据级失效 / 账号受限（WorkBuddy `code=11140`） | `auth` / 账号级 | 整个账号退出轮换，等重新授权或探测恢复；健康度不健康 |
+| 429 频率限制 | `rate_limit` / 账号 + 模型 | 只冻结该账号该模型 |
+| **免费模型额度用尽（`code=14018`）** | `rate_limit` / 账号 + 该免费模型 | **不得写成账号级 balance**；恢复时间按 24 小时免费窗口 |
+| **账号积分用尽（`insufficient_balance` / `1008` / `14018` 收费模型）** | `balance` / 账号级 | 除免费模型外该账号全部不可用；**只有积分用尽才写账号级** |
+| 平台禁言 | `muted` / 账号级 | 按上游解封时间 |
+| `access_rejected [U002]`、`11128`、上下文过长 | 请求级 | 不冻结、不写不可用记录 |
+| 模型暂不可用提示、超时、5xx | `transient` / 账号 + 模型 | 短冷却 60 秒 |
 
 插件侧配合点：
 

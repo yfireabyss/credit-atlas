@@ -46,7 +46,7 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/platform/accounts` | 账号列表（凭据不返回明文）；每行含 `healthState`/`usable`/`healthReason` |
+| `GET /api/platform/accounts` | 账号列表（凭据不返回明文）；每行含 `healthState`/`accountHealthy`/`usable`/`healthReason` |
 | `POST /api/platform/accounts/import` | 手动导入凭据；成功后核心立即探测与签到一次 |
 | `PATCH /api/platform/accounts/{id}` | 修改启停、优先级、权重、签到开关、`device` 字段 |
 | `DELETE /api/platform/accounts/{id}` | 删除账号并移除凭据 |
@@ -147,12 +147,14 @@ curl http://localhost:3100/v1/chat/completions \
 
 | 上游情形 | 影响范围 | 说明 |
 |---|---|---|
+| **套餐门禁（Trae 402 / `code 1005`、4023、4001）** | 只该账号的该模型 | `model_gate`，6 小时冷却；不冷却账号、不影响健康度 |
 | **免费模型额度用尽（`code=14018`）** | 只该账号的该免费模型 | 该账号的其它模型照常可用；该模型的其它账号照常可用 |
-| **收费模型余额不足（402 / `insufficient_balance`）** | 该账号全部模型（免费模型除外） | 账号级 `balance` 记录 |
+| **账号积分用尽（402 / `insufficient_balance` / `1008` / `14018` 收费模型）** | 该账号全部模型（免费模型除外） | 账号级 `balance` 记录；**只有积分用尽才写账号级** |
 | 429 频率限制 | 该账号该模型 | 模型级冻结，按上游重置时间 |
-| 401 凭据失效 / 账号受限（WorkBuddy `code=11140`） | 整个账号 | 账号级 `auth`，等重新授权或探测恢复 |
+| 401 凭据失效 / 账号受限（WorkBuddy `code=11140`） | 整个账号 | 账号级 `auth`，等重新授权或探测恢复；健康度不健康 |
+| 其它（`access_rejected`、`11128`、上下文过长、模型暂不可用提示等） | 不写账号级 | 请求级不写状态；模型暂不可用按账号+模型短冷却 |
 
-免费模型的额度耗尽**不会**把整个账号写进不可用账号清单；这是核心 `availability.blocked(..., is_free=True)` 与 `gateway._note_unavailable` 的统一口径。
+免费模型的额度耗尽、模型门禁、限流**都不会**把整个账号写进不可用账号清单，也不计入账号级连续失败冷却；这是核心 `availability.classify_failure` / `availability.blocked(..., is_free=True)` 与 `gateway._note_unavailable` 的统一口径。
 
 ### 5.6 流式转发
 - 上游 SSE 逐块转发，不缓存整段；响应头/正文尚未写出时才切换上游或账号；流式一旦开始不拼接第二个上游。

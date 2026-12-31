@@ -85,7 +85,7 @@
 | POST | `/api/platform/account-login/{login_id}/poll` | admin | 轮询授权；成功后核心落库、探测、签到并附 `checkin` |
 | POST | `/api/platform/account-login/{login_id}/code` | admin | 提交授权码 |
 | POST | `/api/platform/account-login/{login_id}/cancel` | admin | 取消会话 |
-| GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康（按 `usable` 统计） |
+| GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康（按 `accountHealthy` 统计） |
 
 ### 4.2 插件提供（平台专有子路径）
 
@@ -185,8 +185,9 @@
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `healthState` | string | `healthy`/`unprobed`/`invalid`/`cooldown`/`expired`/`disabled`/`absent`/`unknown` |
-| `usable` | boolean | 是否参与轮换 |
+| `healthState` | string | `healthy`/`unprobed`/`invalid`/`expired`/`disabled`/`absent`/`unknown`（只看账号本身是否被上游封控/失效，不含模型级记录、余额与轮换冷却） |
+| `accountHealthy` | boolean | 账号健康度（健康 = 未被封控且凭据有效）；总览 `healthy` 与前端「健康账号」KPI 用这个 |
+| `usable` | boolean | 此刻能否参与轮换（含轮换冷却让位） |
 | `healthReason` | string | 原因说明 |
 
 判定实现：`backend_py/app/accounts.py::account_health`。

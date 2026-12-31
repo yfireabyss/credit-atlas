@@ -203,10 +203,11 @@ def _account_phone(acc: dict, pmap: dict) -> str:
 def account_health(acc: dict, data: dict | None = None, now_ms: int | None = None) -> dict:
     """账号「健康度」的唯一计算处（前端只读结果）。
 
-    **健康度回答的是账号本身还能不能用，与「账号-模型不可用清单」是两回事**：
+    **健康度回答的是账号本身是否被上游封控/失效，与「账号-模型不可用清单」是两回事**：
     - 模型级记录（某账号某个模型额度用尽/限流/模型门禁）不影响账号健康度，账号仍是健康的；
+    - 账号级余额用尽（balance）只进不可用清单（整账号除免费模型外不可用），不改变健康度；
     - 只有账号本身被上游封控/失效才算不健康：凭据缺失、已停用、凭据过期、
-      账号级凭据失效（401）、账号级积分用尽（balance）、平台禁言/账号受限（muted/blocked）。
+      账号级凭据失效（401）、平台禁言/账号受限（muted/blocked）。
 
     轮换失败阈值冷却（cooldownReason=failure）只是调度层的临时让位，不是账号不健康：
     此时 `healthy` 仍为 True，但 `usable` 为 False（暂时不参与轮换）。
@@ -237,9 +238,11 @@ def account_health(acc: dict, data: dict | None = None, now_ms: int | None = Non
             if isinstance(rec, dict):
                 reason = str(rec.get("reason") or "")
                 until = int(rec.get("recoverAtMs") or 0)
-                if until == 0 or until > now:
-                    label = {"auth": "凭据或账号失效", "balance": "积分已用尽",
-                             "muted": "平台禁言", "blocked": "账号受限"}.get(reason, reason or "不可用")
+                # balance（积分用尽）是「不可用清单」的账号级条目，不是账号被上游封控：
+                # 账号本身仍健康（凭据/权限都在），只是额度没了。健康度口径不含额度。
+                if reason != "balance" and (until == 0 or until > now):
+                    label = {"auth": "凭据或账号失效", "muted": "平台禁言",
+                             "blocked": "账号受限"}.get(reason, reason or "不可用")
                     detail = str(rec.get("error") or "").strip()
                     return {"state": "invalid", "healthy": False, "usable": False,
                             "reason": label + (("：" + detail[:160]) if detail else "")}
