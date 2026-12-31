@@ -88,6 +88,10 @@ services:
       - ./data/plugins:/app/data/plugins:rw
       - ${DSH_PROFILE_HOST_DIR:-/dev/null}:/host-dsh-profile:rw
       - ${DSH_VAULT_HOST_DIR:-/home/fireabyss/.dsh/workbuddy-vault}:/host-dsh-vault:ro
+      # WB 凭据 vault：容器内 WB 插件与账号池共用（refresh 需要可写）
+      - ${DSH_VAULT_HOST_DIR:-/home/fireabyss/.dsh/workbuddy-vault}:/app/data/credentials/workbuddy-vault:rw
+      # WB 设备盐：与宿主 DSH 同源，避免同一账号在两处算出的设备码不同
+      - ${DSH_DEVICE_SALT_HOST_FILE:-/home/fireabyss/.dsh/.workbuddy-device.json}:/app/data/.workbuddy-device.json:ro
       - ${DSH_PLUGINS_HOST_DIR:-/home/fireabyss/31-Projects}:/home/fireabyss/31-Projects:ro
       - ./frontend:/app/frontend:ro
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）

@@ -66,11 +66,11 @@
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "ef5a91a3ecc217bb8f68f828fd8417e6ba2d05d93a2b2388f383f8bcafc820d9",
   "frontend/console.html": "e1bbedd9c7ae46802616f20dbd73071e63eb316828adaa95762d7d5af10a9775",
-  "frontend/css/app.css": "b06993a61f9d943262ae16afd36440286f456ae5b193e62c8c5ace5ed8b18598",
+  "frontend/css/app.css": "888ee55a248e04ef128157e1552004405bf060f96f2f7f2a853718dea4863d51",
   "frontend/css/bt-layout.css": "7e32b899896ee12edcae6eda603bc642ada1549323a32d32b20562da1e89c18c",
   "frontend/dsh-client-shim.js": "c67dc06f397739bf5e088f6d5ce1b56baf16a9f5814a6552e23150cc5e7a0483",
   "frontend/index.html": "2a698fa8bcd297744904a6f0e84bf478efd5e0cfab80932fb5e47e750f707c1a",
-  "frontend/js/app.js": "2ed52ad308f9ac965d39850b3cf2e2073c92e9a56f27f267e452880f2fb30bc4",
+  "frontend/js/app.js": "d9e528c28c2cd88611e431a469a38da4ff3025152ab97bb691c2331d72d566c0",
   "frontend/js/nav.js": "298dfbaf05cfdc87f7eb1a4fd4b3a180c43ca7bac27ccdba614555fbc3cbda1a",
   "frontend/server.py": "01673683ea192bc133459b84ef1f7d1452fb58444cecef688e6dc0c9adbc6867",
   "frontend/vendor/react-dom.production.min.js": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d",
@@ -141,7 +141,7 @@
   "plugins/user-management/backend/plugin.py": "7de8d9e9ed26b010492bb6415dbcfdf8907f069849786834105e95b2e85724bb",
   "plugins/user-management/manifest.json": "cfc991cae196f037c632d26320ef114df7c6458786c10b8e74bb45847219854c",
   "plugins/user-management/ui/ui.js": "d4d9353194c6be1f0b6828b2acdc60880d786826f358becdcf994d52e230fa10",
-  "plugins/workbuddy/backend/plugin.py": "3f669035b7ace753d6bf57ce0925c96ac69c629d006457072624a6f77244887a",
+  "plugins/workbuddy/backend/plugin.py": "f457ee44e57b880f5f4c798e350bf738f865a59d2a0568594c47f7f1a2567f67",
   "plugins/workbuddy/backend/workbuddy_impl/__init__.py": "9228d7687b4e5793fa14c7bf705e65741442ad2355563c332a71a2d33f897ee2",
   "plugins/workbuddy/backend/workbuddy_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
   "plugins/workbuddy/backend/workbuddy_impl/_data_paths.py": "dd3600981a161ed1a20d1de07d71b34930cb595b127e83f2f5b685f2eb4bb849",
@@ -156,6 +156,7 @@
   "plugins/workbuddy/backend/workbuddy_impl/headers.py": "8827eef0bb077d77794115a7a4f8c1fbad82791ae346a3f81058236fe00afe9f",
   "plugins/workbuddy/backend/workbuddy_impl/login.py": "fc7fb7600633508cb9d3f567dd0b540ebc5802faa26663bf1ce63296e1d74bc5",
   "plugins/workbuddy/backend/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
+  "plugins/workbuddy/backend/workbuddy_impl/pool_sync.py": "225ffda6e8371f60228280160b4938ac8a3251d8945eee1ee7a4951d15676d8b",
   "plugins/workbuddy/backend/workbuddy_impl/probe.py": "b848623fbaa18d09acab68b9618d588f6ea25832e320cc59e31d06ab5b4296a7",
   "plugins/workbuddy/backend/workbuddy_impl/rates.py": "5bbed40fe4a9cd049e62aedb4d5299e5e0c296bb6ceee5521ae99e00e9cf694a",
   "plugins/workbuddy/backend/workbuddy_impl/refresh.py": "3adbd47921cdb6af20cfd11a38c53aa985eb6515450b4beaaa3930643a2caef2",
@@ -175,6 +176,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T15:24:56Z",
+ "generatedAt": "2026-12-31T16:08:20Z",
  "version": "0.2.6"
 }

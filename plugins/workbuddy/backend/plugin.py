@@ -50,6 +50,7 @@ def on_load(ctx):
                                 search as search_mod, free_quota as free_quota_mod, collect as collect_mod,
                                 refresh as refresh_mod, direct_test)
     from workbuddy_impl import growth as growth_mod, direct as direct_mod, busy as busy_mod, media as media_mod
+    from workbuddy_impl import pool_sync as pool_sync_mod
     from workbuddy_impl import tokens as tokens_mod
     from workbuddy_impl import token_store as token_store_mod
     # 热重载时 sys.modules 会缓存子模块，必须对**所有**被改过的子模块强制 reload，
@@ -70,6 +71,7 @@ def on_load(ctx):
     growth_mod = importlib.reload(growth_mod)
     busy_mod = importlib.reload(busy_mod)
     media_mod = importlib.reload(media_mod)
+    pool_sync_mod = importlib.reload(pool_sync_mod)
     tokens_mod = importlib.reload(tokens_mod)
     register_route = _get(ctx, "register_route")
     auth = _get(ctx, "auth") or _get(ctx, "security")
@@ -369,6 +371,18 @@ def on_load(ctx):
         "count_tokens": tokens_mod.count_tokens,
         "direct_test": direct_test.direct_test,
     }
+    # vault → 账号池同步：容器内凭据来自宿主 DSH vault，网关要挑得到账号行
+    try:
+        _svc = _get(ctx, "app_services") or {}
+        _cfg = _svc.get("settings") or _get(ctx, "settings") or {}
+        _cred_dir = str(getattr(_cfg, "cred_dir", "") or "")
+        if _cred_dir:
+            _sync = pool_sync_mod.sync_vault_accounts(_cred_dir)
+            if not _sync.get("ok"):
+                _log_error("workbuddy_vault_account_sync_failed", _sync.get("reason") or "")
+    except Exception as exc:
+        _log_error("workbuddy_vault_account_sync_failed", exc)
+
     reg = _get(ctx, "register_provider")
     hub = _get(ctx, "provider_hub")
     try:
@@ -397,7 +411,379 @@ plugin = {
     "apiVersion": 1,
     "description": "WorkBuddy 平台供应商：账号池、凭据 vault、授权登录、签到、免费配额窗口与直连转发。",
     "capabilities": ["provider", "credentials", "collectUsage", "collectBalances",
-                     "checkin", "refresh", "login", "relay"],
+                     "checkin", "refresh", "login", "relay", "media"],
+    # 模型目录：与宿主 DSH 的 dsh-connect-workbuddy 5.40.3 目录同源（regions.*.lastCatalog）。
+    # 中转站据此把 workbuddy binding 写进 platform.json，/v1/models 与网关路由才有模型可用。
+    "models": [
+            {
+                    "id": "fast-model",
+                    "name": "快速",
+                    "modelId": "fast-model",
+                    "contextWindow": 300000,
+                    "maxTokens": 48000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.15
+            },
+            {
+                    "id": "balanced-model",
+                    "name": "均衡",
+                    "modelId": "balanced-model",
+                    "contextWindow": 300000,
+                    "maxTokens": 48000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.5
+            },
+            {
+                    "id": "deep-model",
+                    "name": "极致",
+                    "modelId": "deep-model",
+                    "contextWindow": 300000,
+                    "maxTokens": 48000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 1.0
+            },
+            {
+                    "id": "hy4std",
+                    "name": "Hy4",
+                    "modelId": "hy4std",
+                    "contextWindow": 960000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.29
+            },
+            {
+                    "id": "hy4.1-flash",
+                    "name": "Hy4.1 flash",
+                    "modelId": "hy4.1-flash",
+                    "contextWindow": 960000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.0
+            },
+            {
+                    "id": "hy4.1-flash-paid",
+                    "name": "Hy4.1 flash",
+                    "modelId": "hy4.1-flash-paid",
+                    "contextWindow": 960000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.03
+            },
+            {
+                    "id": "deepseek-v4.1-flash",
+                    "name": "DeepSeek-V4.1-Flash",
+                    "modelId": "deepseek-v4.1-flash",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.0
+            },
+            {
+                    "id": "deepseek-v4.1-flash-paid",
+                    "name": "Deepseek-V4.1-Flash",
+                    "modelId": "deepseek-v4.1-flash-paid",
+                    "contextWindow": 1000000,
+                    "maxTokens": 393216,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.11
+            },
+            {
+                    "id": "glm-5.3-flash",
+                    "name": "GLM-5.3-Flash",
+                    "modelId": "glm-5.3-flash",
+                    "contextWindow": 1000000,
+                    "maxTokens": 131072,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.0
+            },
+            {
+                    "id": "glm-5.3-flash-paid",
+                    "name": "GLM-5.3-Flash",
+                    "modelId": "glm-5.3-flash-paid",
+                    "contextWindow": 1000000,
+                    "maxTokens": 131072,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.08
+            },
+            {
+                    "id": "kimi-k3.2-flash",
+                    "name": "Kimi-K3.2-Flash",
+                    "modelId": "kimi-k3.2-flash",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.1
+            },
+            {
+                    "id": "minimax-m4",
+                    "name": "MiniMax-M4",
+                    "modelId": "minimax-m4",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.35
+            },
+            {
+                    "id": "qwen4-max",
+                    "name": "Qwen4-Max",
+                    "modelId": "qwen4-max",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.53
+            },
+            {
+                    "id": "minimax-m4-highspeed",
+                    "name": "MiniMax-M4-Highspeed",
+                    "modelId": "minimax-m4-highspeed",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.7
+            },
+            {
+                    "id": "glm-5.4",
+                    "name": "GLM-5.4",
+                    "modelId": "glm-5.4",
+                    "contextWindow": 1000000,
+                    "maxTokens": 32768,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.69
+            },
+            {
+                    "id": "glm-5.3",
+                    "name": "GLM-5.3",
+                    "modelId": "glm-5.3",
+                    "contextWindow": 1000000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.69
+            },
+            {
+                    "id": "minimax-m3.1-flash",
+                    "name": "MiniMax-M3.1-Flash",
+                    "modelId": "minimax-m3.1-flash",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.08
+            },
+            {
+                    "id": "kimi-k3.1-pro",
+                    "name": "Kimi-K3.1-Pro",
+                    "modelId": "kimi-k3.1-pro",
+                    "contextWindow": 1000000,
+                    "maxTokens": 32000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.97
+            },
+            {
+                    "id": "kimi-k3-1",
+                    "name": "Kimi-K3",
+                    "modelId": "kimi-k3-1",
+                    "contextWindow": 1000000,
+                    "maxTokens": 32000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 1.62
+            },
+            {
+                    "id": "kimi-k2.8-preview",
+                    "name": "Kimi-K2.8-Preview",
+                    "modelId": "kimi-k2.8-preview",
+                    "contextWindow": 1000000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.77
+            },
+            {
+                    "id": "deepseek-v4-pro",
+                    "name": "DeepSeek-V4-Pro",
+                    "modelId": "deepseek-v4-pro",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.51
+            },
+            {
+                    "id": "step-5",
+                    "name": "Step-5",
+                    "modelId": "step-5",
+                    "contextWindow": 1000000,
+                    "maxTokens": 64000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.33
+            },
+            {
+                    "id": "mimo-v2.6-pro",
+                    "name": "Xiaomi MiMo-V2.6-Pro",
+                    "modelId": "mimo-v2.6-pro",
+                    "contextWindow": 1000000,
+                    "maxTokens": 128000,
+                    "input": [
+                            "text",
+                            "image"
+                    ],
+                    "output": [
+                            "text"
+                    ],
+                    "tools": True,
+                    "creditMultiplier": 0.13
+            }
+    ],
     "ui": {"region": True, "regionLabel": "WorkBuddy 区域", "authCode": False,
            "manualToken": True,
            "loginHint": "WorkBuddy 授权登录：中国大陆版（cn）用 WorkBuddy App 扫码确认；国际版（global）在网页完成登录。轮询到令牌后自动写入账号池，无需授权码。"},
