@@ -42,6 +42,8 @@ def test_rate_refresh_writes_context_window_and_respects_custom(monkeypatch):
     out = asyncio.run(rate_refresh.refresh_platform_rates())
     assert out["ok"] is True
     flash = store["models"]["entries"][0]["bindings"]["trae"]
-    assert flash["contextWindow"] == 1000000
+    assert flash["contextWindow"] == 350000, "默认档写 dev，不是 max"
+    assert flash["contextWindowMax"] == 1000000
+    assert flash["contextOptions"] == [350000, 1000000]
     glm = store["models"]["entries"][1]["bindings"]["trae"]
     assert glm["contextWindow"] == 123456, "用户自定义上下文窗口不能被自动刷新覆盖"

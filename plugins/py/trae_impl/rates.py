@@ -89,9 +89,14 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
                         if cw:
                             # 同一模型在不同 function 下返回的档位不同（solo_work_remote 200000、
                             # solo_agent_remote/chat_v3 350000/1000000）：逐档取最大值合并。
+                            # max 档只在 display_config.max_mode=true 时有效（否则 max 与 dev 相同或不存在）。
                             cur = contexts.setdefault(mid, {})
-                            for k, v in cw.items():
-                                cur[k] = max(int(cur.get(k) or 0), int(v))
+                            dc = row.get("display_config") if isinstance(row.get("display_config"), dict) else {}
+                            if cw.get("dev"):
+                                cur["dev"] = max(int(cur.get("dev") or 0), int(cw["dev"]))
+                            if dc.get("max_mode") is True and cw.get("max"):
+                                cur["max"] = max(int(cur.get("max") or 0), int(cw["max"]))
+                                cur["maxMode"] = True
                 except Exception as exc:
                     failed = str(exc)[:160]
             if any_ok and (merged or contexts):
