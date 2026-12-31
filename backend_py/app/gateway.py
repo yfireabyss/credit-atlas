@@ -889,6 +889,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
         elif accounts:
             recs = [_av.blocked(data, a, model_id, free_flag) for a in accounts]
             reasons = {str(r.get("reason") or "") for r in recs if isinstance(r, dict)}
+            if free_flag and "rate_limit" in reasons:
+                # 免费模型：所有候选账号的这个模型都限流/额度用尽 → 引导换模型或换档位，
+                # 不是「账号失效」，更不是「余额不足」。
+                log_request(vkey.get("id"), platform_id, model, 429, int((time.monotonic() - started) * 1000),
+                            path=path, error="所有账号的该免费模型均已限流或额度用尽", owner=vkey.get("owner"))
+                raise RelayError(429, "该免费模型在所有账号上均已限流或额度用尽，请改用其它模型或稍后重试",
+                                 "free_quota_exhausted")
             if reasons and reasons <= {"rate_limit", "muted", "transient"}:
                 log_request(vkey.get("id"), platform_id, model, 429, int((time.monotonic() - started) * 1000),
                             path=path, error="所有账号当前均在限流/冷却中", owner=vkey.get("owner"))
