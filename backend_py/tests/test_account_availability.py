@@ -166,3 +166,43 @@ def test_list_rows_exposes_unavailable(tmp_path, monkeypatch):
     assert len(rows) == 1 and rows[0]["accountId"] == "a1" and rows[0]["modelKey"] == "m1"
     assert av.reset_all() == 1
     assert av.list_rows() == []
+
+
+def test_model_scope_auth_record_expires(tmp_path, monkeypatch):
+    """模型级 auth 记录带 recoverAtMs，到期后必须自动放行，不能永久封死该账号该模型。"""
+    _setup(tmp_path, monkeypatch)
+    a = _acc()
+    past = int(time.time() * 1000) - 1000
+    av.mark_unavailable(a, "hy4.1-flash", "auth", "HTTP 403 request illegal", past)
+    data = {"accountAvailability": av.availability_map()}
+    assert av.blocked(data, a, "hy4.1-flash") is None
+    # 账号级 auth（recoverAtMs=0）仍然永久阻塞直到探测/重新授权
+    av.mark_unavailable(a, None, "auth", "401 invalid token", 0, scope="account")
+    data2 = {"accountAvailability": av.availability_map()}
+    assert av.blocked(data2, a, "hy4.1-flash") is not None
+
+
+def test_free_model_quota_exhausted_marks_only_that_model(tmp_path, monkeypatch):
+    """免费模型额度用尽（14018）只能写该账号+该模型的限流记录，不能写账号级 balance。"""
+    _setup(tmp_path, monkeypatch)
+    a = _acc()
+    entry = {"binding": {"creditMultiplier": 0}}
+    msg = ('WorkBuddy HTTP 429 · {"error":{"data":{"code":14018,'
+           '"msg":"额度已用尽，请访问以下链接，购买加量包以获取更多额度"}}}')
+    gateway._note_unavailable(a, "hy4.1-flash", msg, entry)
+    data = {"accountAvailability": av.availability_map()}
+    # 该账号该免费模型被挡
+    assert av.blocked(data, a, "hy4.1-flash", is_free=True) is not None
+    # 账号级没有 balance 记录，同账号其它模型（尤其是收费模型）仍可用
+    assert av.make_key(a, None, "account") not in data["accountAvailability"]
+    assert av.blocked(data, a, "deepseek-v4.1-flash", is_free=False) is None
+    # 同模型其它账号不受影响
+    assert av.blocked(data, _acc("a2"), "hy4.1-flash", is_free=True) is None
+
+
+def test_public_error_free_model_balance_is_free_quota_exhausted():
+    msg = "WorkBuddy HTTP 429 · 额度已用尽，请购买加量包"
+    st, text, code = gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0}})
+    assert st == 429 and code == "free_quota_exhausted" and "余额不足" not in text
+    st2, _, code2 = gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0.03}})
+    assert st2 == 402 and code2 == "insufficient_balance"
