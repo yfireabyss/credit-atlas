@@ -362,3 +362,11 @@
 - 前端结构：`frontend/index.html` + `css/app.css` + `css/bt-layout.css` + `js/app.js` + `js/nav.js` + `dsh-client-shim.js` + `vendor/react*.js`；宝塔面板式左窄栏 + 右顶部标签。
 - 插件结构：`plugins/<插件id>/{backend/plugin.py, ui/ui.js, manifest.json}`；13 个内置插件均自带 UI 配置界面；包内实现位于 `backend/<stem>_impl/`。
 - DSH 兼容：`backend_py/app/routers/dsh_compat_routes.py` 在容器内本地应答 `/plugins/dsh-connect-workbuddy/*` 与 `/plugins/dsh-connect-trae/*`，数据源为只读挂载的 `/host-dsh-vault` 与 `cordis.patch.yml`；不连接也不部署本机 DSH 服务。
+
+## 附录：账号体系对接架构（2027-01-01）
+
+- **核心与插件的账号对接**：账号行统一存 `platform.json.accounts`（网关轮换唯一取号来源），凭据文件由各供应商插件私有管理（WB=vault、Trae=pool、MiniMax=pool）。对接契约：账号行 `accountId` 必须等于插件侧可匹配的凭据键（WB 按 uid）、`file` 为相对 CRED_DIR 的凭据路径。
+- **账号中枢（account-hub，核心插件不可卸载）**：`GET /api/plugins/account-hub/summary` 聚合各平台账号数/健康数/能力；向下对接各插件的授权登录与凭据导入路由；轮换策略与可用性清单仍由 account-rotation / availability 插件承担，网关选路不变（accounts + accountAvailability）。
+- **插件卸载级联清理**（`backend_py/app/platform_lifecycle.py`）：卸载/停用供应商插件时，插件 `cleanup_credentials` 钩子先清私有凭据，核心兜底清 `models.entries` 绑定、`accounts`、`accountAvailability`、`checkins`，并 `provider_hub.unregister` 注销钩子。
+- **孤儿平台清理**：`python3 scripts/cleanup_orphan_bindings.py [--dry-run]` 幂等清理已删插件在 platform.json 与凭据目录的残留（deepseek-web 已用此脚本清零）。
+- **出站体字段卫生**：`context_length` 是中转选档参数，网关校验后剥离、不进上游体（DSH 原版出站体从无此字段，多一个字段=出站指纹偏差，有 11140 类风控风险）；需要时以独立关键字参数透传给 provider 钩子（签名探测兼容旧插件）。回归：`test_relay_body_hygiene.py`。
