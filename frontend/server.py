@@ -35,7 +35,7 @@ def _log_line(text: str) -> None:
 PROXY_PREFIXES = (
     "/api", "/v1", "/mcp", "/models", "/chat/completions", "/responses",
     "/messages", "/search", "/web_search", "/audio/speech",
-    "/audio/transcriptions", "/audio/voice", "/audio/audio",
+    "/audio/transcriptions", "/audio/voice", "/audio/audio", "/plugins",
 )
 
 # 逐跳首部不得透传

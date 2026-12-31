@@ -372,6 +372,9 @@ button,a,select,input,textarea{touch-action:manipulation}
   </nav>
 </div>
 <div id="modal-root"></div><div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+<script src="vendor/react.production.min.js"></script>
+<script src="vendor/react-dom.production.min.js"></script>
+<script src="dsh-client-shim.js"></script>
 <script>
 function bootstrapCreditAtlas(){
 'use strict';
@@ -1994,7 +1997,60 @@ async function renderPluginManager(){
   var failedIds=Object.keys(errs||{}).filter(function(k){return !list.some(function(p){return p.id===k;});});
   if(failedIds.length){var detmap=(d&&d.errorDetails)||{};var failHtml=failedIds.map(function(k){var det=detmap[k]||{};return '<div style="padding:10px 0;border-top:1px solid rgba(255,255,255,.06)"><b class="mono">'+esc(k)+'</b> <span class="badge no-dot">'+esc(det.stage||'error')+'</span>'+(det.quarantined?' <span class="badge no-dot">已隔离·等待修复</span>':'')+'<div class="mono" style="color:var(--red);white-space:pre-wrap;margin-top:6px">'+esc(errs[k])+'</div>'+(det.traceback?'<details style="margin-top:6px"><summary class="muted">堆栈详情</summary><pre class="mono" style="white-space:pre-wrap;font-size:11px;overflow:auto">'+esc(det.traceback)+'</pre></details>':'')+'</div>';}).join('');html+='<section class="card" style="margin-bottom:16px;border-color:rgba(255,122,156,.35)"><div class="card-head"><div><h3>加载失败 / 已隔离插件</h3><p>加载或启动校验失败后会屏蔽该插件并写入 data/plugin-errors.log；修复源码并重载后自动解除隔离重新校验</p></div></div><div class="card-body">'+failHtml+'</div></section>';}
   html+='<section class="card"><div class="card-head"><div><h3>前端 Slot 扩展点</h3><p>UI 插件可通过 slots 导出挂载到这些位置</p></div></div><div class="card-body"><div class="model-list">'+(slots.map(function(s){return '<span class="model-tag">'+esc(s.name)+' · '+esc(s.description||'')+'</span>'}).join('')||'<span class="muted">无</span>')+'</div></div></section>';
+  html+='<section class="card" id="dsh-plugins-section"><div class="card-head"><div><h3>DSH 模型供应插件</h3><p>安装与管理本机 DSH 的 WorkBuddy / Trae 供应插件；不在中转平台部署 DSH，前端显示由 DSH Client Slot 兼容层加载。</p></div><button class="btn small-btn" data-action="dsh-plugin-sync">'+icon('refresh')+'刷新状态</button></div><div class="card-body" id="dsh-plugins-body"><span class="muted">加载中…</span></div></section>';
+  setTimeout(loadDshPluginsSection,0);
   return html;
+}
+
+// ================= DSH 模型供应插件（安装 / 管理 / 前端 Slot 显示兼容）=================
+var DSH_PLUGIN_STATE=null;var DSH_UI_LOADED={};
+async function loadDshPluginsSection(){
+  var box=document.getElementById('dsh-plugins-body');if(!box)return;
+  try{
+    var st=await api('/api/dsh-plugins/status');var cat=await api('/api/dsh-plugins/catalog');
+    DSH_PLUGIN_STATE=st;
+    var mode=st.bridgeMode||'off';
+    var head='<div class="field-help" style="margin-bottom:10px">桥接模式：<b>'+esc(mode)+'</b>'+(st.writable?' · 可写':' · 只读（未配置 DSH_PROFILE_DIR / DSH_SSH_ALIAS，写操作会返回 503）')
+      +' · DSH 版本 '+esc(st.dsVersion||'-')+' · Profile '+esc(st.profileDir||'-')+'</div>';
+    var rows=(cat.plugins||[]).map(function(p){
+      var cur=(st.installed||[]).find(function(x){return x.id===p.id})||{};
+      var on=!!cur.enabled;
+      return '<tr data-label="'+esc(p.id)+'"><td data-label="插件"><div class="cell-main">'+esc(p.name||p.id)+'</div><div class="cell-sub mono">'+esc(p.id)+' · v'+esc(cur.version||p.installedVersion||'-')+'</div></td>'
+        +'<td data-label="Provider 路由">'+esc((p.providerRoutes||[]).join(', '))+'</td>'
+        +'<td data-label="engines.dsh"><span class="mono">'+esc(p.enginesDsh||'未声明')+'</span></td>'
+        +'<td data-label="状态">'+(on?'<span class="badge ok no-dot">已启用</span>':(cur.installed?'<span class="badge warn no-dot">已安装·停用</span>':'<span class="badge no-dot">未安装</span>'))
+        +(p.compatible===false?' <span class="badge no-dot">版本不兼容</span>':'')+'</td>'
+        +'<td data-label="操作"><div class="row-actions">'
+        +(cur.installed?'<button class="btn small-btn subtle" data-action="dsh-plugin-ui" data-id="'+esc(p.id)+'">前端显示</button>':'<button class="btn small-btn primary" data-action="dsh-plugin-install" data-id="'+esc(p.id)+'">安装</button>')
+        +(cur.installed?'<button class="btn small-btn subtle" data-action="dsh-plugin-toggle" data-id="'+esc(p.id)+'" data-flag="'+(on?'0':'1')+'">'+(on?'停用':'启用')+'</button>':'')
+        +(cur.installed?'<button class="btn small-btn subtle" data-action="dsh-plugin-config" data-id="'+esc(p.id)+'">配置</button>':'')
+        +(cur.installed?'<button class="btn small-btn subtle" data-action="dsh-plugin-update" data-id="'+esc(p.id)+'">更新</button>':'')
+        +(cur.installed?'<button class="btn small-btn danger" data-action="dsh-plugin-uninstall" data-id="'+esc(p.id)+'">卸载</button>':'')
+        +'</div></td></tr>';
+    }).join('');
+    box.innerHTML=head+'<div class="table-wrap"><table class="table responsive-table"><thead><tr><th>插件</th><th>Provider 路由</th><th>engines.dsh</th><th>状态</th><th>操作</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" class="muted">暂无可管理的 DSH 插件</td></tr>')+'</tbody></table></div>'
+      +'<div id="dsh-plugin-ui-root"></div>';
+    // 自动加载已启用插件的前端 Slot（失败降级为元数据，不影响主界面）
+    if(window.DshClientShim){
+      (st.installed||[]).filter(function(x){return x.enabled}).forEach(function(x){loadDshPluginUi(x.id).catch(function(){});});
+    }
+  }catch(e){box.innerHTML='<div class="field-help" style="color:var(--red)">读取 DSH 插件状态失败：'+esc(e.message||String(e))+'</div>'}
+}
+async function loadDshPluginUi(id){
+  if(!window.DshClientShim)return null;
+  if(DSH_UI_LOADED[id])return DSH_UI_LOADED[id];
+  var rec=await window.DshClientShim.loadDshClient(id);
+  DSH_UI_LOADED[id]=rec;
+  return rec;
+}
+function renderDshPluginUi(id){
+  var host=document.getElementById('dsh-plugin-ui-root');if(!host)return;
+  var shim=window.DshClientShim;if(!shim){host.innerHTML='<p class="muted">前端兼容层不可用</p>';return}
+  var html='<div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08)"><h4>前端 Slot 显示 · '+esc(id)+'</h4><div id="dsh-slot-main"></div><div id="dsh-slot-composer"></div><div id="dsh-slot-notice"></div></div>';
+  host.innerHTML=html;
+  var m=document.getElementById('dsh-slot-main');if(m)m.innerHTML=shim.renderSlotReact('main',id)||'<span class="muted">该插件未注册主面板 slot（或需要 DSH Web 桥接提供数据）。</span>';
+  var c=document.getElementById('dsh-slot-composer');if(c)c.innerHTML=shim.renderSlotReact('conversation.composer.dock')||shim.renderSlotReact('conversation.input.right')||'';
+  var n=document.getElementById('dsh-slot-notice');if(n)n.innerHTML=shim.renderSlotReact('shell.quota-notice')||'';
 }
 
 /** 按插件 configSchema 生成配置表单（string/number/integer/boolean/enum/object/array）。 */
@@ -2153,6 +2209,13 @@ if(action==='plugin-config'){await perform(btn,async function(){
 if(action==='plugin-toggle'){await perform(btn,async function(){var en=btn.getAttribute('data-flag')==='1';await api('/api/plugins/'+pathId(id)+'/'+(en?'enable':'disable'),{method:'POST',body:{}});toast(en?'插件已启用':'插件已停用','');await loadView()});return}
 if(action==='plugin-uninstall'){confirmModal({title:'卸载插件',text:'确定卸载插件「'+id+'」吗？',confirmLabel:'确认卸载',danger:true,onConfirm:async function(){await api('/api/plugins/'+pathId(id),{method:'DELETE'});closeModal();toast('插件已卸载','');await loadView()}});return}
 if(action==='plugin-reload'){await perform(btn,async function(){await api('/api/hot-reload/apply',{method:'POST',body:{}});toast('插件已重载','');await loadView()});return}
+if(action==='dsh-plugin-sync'){await perform(btn,async function(){await loadDshPluginsSection();toast('DSH 插件状态已刷新','')});return}
+if(action==='dsh-plugin-install'){await perform(btn,async function(){var cat=await api('/api/dsh-plugins/catalog');var p=(cat.plugins||[]).find(function(x){return x.id===id})||{};var r=await api('/api/dsh-plugins/install',{method:'POST',body:{id:id,source:(p.dshBundle&&p.dshBundle.source)||p.source||''}});if(!r.ok)throw new Error(r.error||'安装失败');toast('DSH 插件已安装',id);await loadView()});return}
+if(action==='dsh-plugin-toggle'){await perform(btn,async function(){var en=btn.getAttribute('data-flag')==='1';var r=await api('/api/dsh-plugins/'+pathId(id)+'/'+(en?'enable':'disable'),{method:'POST',body:{}});if(!r.ok)throw new Error(r.error||'操作失败');if(!en&&window.DshClientShim)window.DshClientShim.unloadDshClient(id);delete DSH_UI_LOADED[id];toast(en?'DSH 插件已启用':'DSH 插件已停用','');await loadView()});return}
+if(action==='dsh-plugin-config'){await perform(btn,async function(){var r=await api('/api/dsh-plugins/'+pathId(id)+'/detail');var cfg=r.patchRow&&r.patchRow.config||{};var body='<div class="modal-body"><p class="field-help" style="margin-top:0">'+esc(id)+' · 配置按 DSH cordis.patch.yml 的 id 行整体重述写入，保留其它行与注释。</p><div class="field"><label>插件配置（YAML / JSON）</label><textarea id="dp-cfg" rows="12" class="mono" style="font-size:11px">'+esc(JSON.stringify(cfg,null,2))+'</textarea></div></div><div class="form-actions"><button type="button" class="btn subtle" data-modal-close>取消</button><button type="button" class="btn primary" id="dp-save">保存配置</button></div>';modal({title:'DSH 插件配置 · '+id,wide:true,body:body});var save=document.getElementById('dp-save');if(save)save.addEventListener('click',async function(){try{var txt=document.getElementById('dp-cfg').value;var obj=JSON.parse(txt||'{}');var res=await api('/api/dsh-plugins/'+pathId(id)+'/config',{method:'PUT',body:{config:obj}});if(!res.ok)throw new Error(res.error||'保存失败');toast('DSH 插件配置已保存','');closeModal();await loadView()}catch(e){toast('配置保存失败',e.message||String(e),'error')}})});return}
+if(action==='dsh-plugin-update'){await perform(btn,async function(){var r=await api('/api/dsh-plugins/'+pathId(id)+'/update',{method:'POST',body:{}});if(!r.ok)throw new Error(r.error||'更新失败');toast('DSH 插件已更新',id);await loadView()});return}
+if(action==='dsh-plugin-uninstall'){confirmModal({title:'卸载 DSH 插件',text:'确定从本机 DSH profile 卸载「'+id+'」吗？会保留备份。',confirmLabel:'确认卸载',danger:true,onConfirm:async function(){var r=await api('/api/dsh-plugins/'+pathId(id),{method:'DELETE'});if(!r.ok)throw new Error(r.error||'卸载失败');if(window.DshClientShim)window.DshClientShim.unloadDshClient(id);delete DSH_UI_LOADED[id];closeModal();toast('DSH 插件已卸载','');await loadView()}});return}
+if(action==='dsh-plugin-ui'){await perform(btn,async function(){try{await loadDshPluginUi(id);renderDshPluginUi(id);toast('DSH 插件前端已挂载',id)}catch(e){toast('前端显示降级',e.message||String(e),'error');renderDshPluginUi(id)}});return}
 if(action==='plugin-install'){var fb='<div class="form-grid"><div class="field"><label>插件 ID</label><input id="pl-id" required placeholder="my-plugin"></div><div class="field full"><label>后端插件代码（Python）</label><textarea id="pl-code" rows="6" required placeholder="def on_load(ctx):\n    ctx.register_route(\&quot;GET\&quot;, \&quot;/api/plugins/my-plugin\&quot;, lambda request: {\&quot;ok\&quot;: True})\n\nplugin = {\&quot;id\&quot;: \&quot;my-plugin\&quot;, \&quot;name\&quot;: \&quot;My Plugin\&quot;, \&quot;version\&quot;: \&quot;1.0.0\&quot;, \&quot;apiVersion\&quot;: 1, \&quot;description\&quot;: \&quot;demo\&quot;, \&quot;capabilities\&quot;: [], \&quot;on_load\&quot;: on_load}"></textarea></div><div class="field full"><label>浏览器端 UI 模块（可选，JavaScript）</label><textarea id="pl-uicode" rows="4" placeholder="export function mount(root, ctx) {}"></textarea></div></div>';formModal({title:'安装插件',subtitle:'源码保存到 data/plugins（权限 0600）；安装后立即热加载，无需重启后端容器。',fields:fb,submitLabel:'安装',onSubmit:async function(form){var fd=new FormData(form);await api('/api/plugins',{method:'POST',body:{id:String(fd.get('id')||document.getElementById('pl-id').value).trim(),code:document.getElementById('pl-code').value,uiCode:document.getElementById('pl-uicode').value}});closeModal();toast('插件已安装','');await loadView()}});return}
 if(action==='security-totp'){await perform(btn,async function(){var r=await api('/api/security/totp/setup',{method:'POST',body:{}});modal({title:'TOTP 双因素认证',body:'<div class="modal-body"><p>密钥：<code>'+esc(r.secret)+'</code></p><p>URI：<code>'+esc(r.uri)+'</code></p><p>当前验证码：<b>'+esc(r.code)+'</b></p><p>在验证器中添加后，输入 6 位码启用：</p><input id="totp-code" placeholder="6 位验证码" style="width:100%;padding:8px"></div><div class="form-actions"><button class="btn primary" id="totp-enable">启用 TOTP</button></div>'});var b=document.getElementById('totp-enable');if(b)b.addEventListener('click',async function(){var v=document.getElementById('totp-code').value;var rr=await api('/api/security/totp/enable',{method:'POST',body:{code:v}});toast('TOTP 已启用','');closeModal();await loadView()})});return}
 if(action==='security-passkey'){await perform(btn,async function(){var r=await api('/api/security/passkey/challenge',{method:'POST',body:{}});toast('Passkey 挑战已生成',r.challenge.slice(0,12)+'…；请在支持 WebAuthn 的设备上完成注册。')});return}

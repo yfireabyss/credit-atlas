@@ -706,6 +706,11 @@ async def relay_chat(request: Request, path: str, body: dict | None = None) -> A
             body = await request.json()
         except Exception:
             raise RelayError(400, "请求体必须是合法 JSON", "invalid_json")
+    try:
+        from .dsh_compat import normalize_openai_body
+        body = normalize_openai_body(body)
+    except Exception:
+        pass
     model = str(body.get("model") or "").strip()
     if not model:
         raise RelayError(400, "缺少 model 字段", "missing_model")
@@ -1099,9 +1104,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                                 saw_finish = True
                             chunk = _normalize_stream_chunk(chunk)
                             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                        if not saw_finish:
+                        # DSH llm-pi-ai 的 StreamChunk 约定：usage 必须在 finish 之前或同帧，
+                        # finish 之后不再发任何内容；这里把缓存的 usage 附在末帧并先于 [DONE] 输出。
+                        if not saw_finish or _stream_usage:
                             tail = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
-                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop" if not saw_finish else None}]}
+                            if _stream_usage:
+                                tail["usage"] = _stream_usage
                             yield f"data: {json.dumps(tail, ensure_ascii=False)}\n\n"
                         yield "data: [DONE]\n\n"
                     except asyncio.CancelledError:

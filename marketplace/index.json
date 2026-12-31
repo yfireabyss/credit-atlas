@@ -24,6 +24,69 @@
           }
         }
       ]
+    },
+    {
+      "id": "dsh-connect-workbuddy",
+      "name": "DSH Connect WorkBuddy",
+      "summary": "DSH 模型供应插件：WorkBuddy 国内/国际双区域、账号池与积分概览",
+      "description": "DSH Cordis bundle（runtime=dsh），安装到本机 DSH profile；不在中转平台部署 DSH。",
+      "author": "dingminhua",
+      "category": "DSH 模型供应",
+      "tags": [
+        "dsh",
+        "workbuddy"
+      ],
+      "runtime": "dsh",
+      "dshBundle": {
+        "source": "link:/home/fireabyss/31-Projects/dsh-connect-workbuddy",
+        "enginesDsh": ">=0.1.7-rc.1 <0.4.0-0",
+        "providerRoutes": [
+          "workbuddy",
+          "workbuddy-global"
+        ],
+        "clientEntry": "lib/client.js"
+      },
+      "versions": [
+        {
+          "version": "5.40.3",
+          "apiVersion": 1,
+          "minCoreVersion": "0.2.6",
+          "publishedAt": "2026-12-31T00:00:00Z",
+          "changelog": "本机在用的 WorkBuddy 供应插件"
+        }
+      ]
+    },
+    {
+      "id": "dsh-connect-trae",
+      "name": "DSH Connect Trae",
+      "summary": "DSH 模型供应插件：Trae 国内/国际/企业三通道、账号池与签到",
+      "description": "DSH Cordis bundle（runtime=dsh），安装到本机 DSH profile；不在中转平台部署 DSH。",
+      "author": "dingminhua",
+      "category": "DSH 模型供应",
+      "tags": [
+        "dsh",
+        "trae"
+      ],
+      "runtime": "dsh",
+      "dshBundle": {
+        "source": "link:/home/fireabyss/31-Projects/dsh-connect-trae",
+        "enginesDsh": "",
+        "providerRoutes": [
+          "trae",
+          "trae-enterprise",
+          "trae-global"
+        ],
+        "clientEntry": "lib/client.js"
+      },
+      "versions": [
+        {
+          "version": "4.20.10",
+          "apiVersion": 1,
+          "minCoreVersion": "0.2.6",
+          "publishedAt": "2026-12-31T00:00:00Z",
+          "changelog": "本机在用的 Trae 供应插件"
+        }
+      ]
     }
   ]
 }

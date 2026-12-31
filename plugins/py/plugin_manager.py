@@ -345,11 +345,20 @@ def _find_item(catalog, pid):
 
 
 def _do_install(adm, ctx, pid, version=None):
-    """从注册表取版本 → 下载 → 验签 → 安装。返回核心结果 dict。"""
+    """从注册表取版本 → 下载 → 验签 → 安装。runtime=dsh 走 DSH profile 桥接。"""
     catalog = _load_catalog(ctx, adm)
     item = _find_item(catalog, pid)
     if item is None:
         return {"ok": False, "error": f"注册表里没有插件 {pid}"}
+    if str(item.get("runtime") or "python") == "dsh":
+        try:
+            from app import dsh_bundle
+            spec = item.get("dshBundle") or {}
+            return dsh_bundle.install(pid, str(spec.get("source") or ""),
+                                       ref=str(spec.get("ref") or ""),
+                                       sha256=str(spec.get("sha256") or ""))
+        except Exception as exc:
+            return {"ok": False, "error": f"DSH 插件安装失败: {str(exc)[:200]}"}
     core_ver = _core_version(adm)
     v = _pick_version(item, core_ver, version)
     if v is None:
@@ -405,7 +414,9 @@ def on_load(ctx):
                 if q and q not in name.lower() and q not in pid.lower() and q not in str(p.get("summary") or "").lower():
                     continue
                 out.append({
-                    "id": pid, "name": name, "summary": p.get("summary") or "",
+                    "id": pid, "name": name, "runtime": p.get("runtime") or "python",
+                    "dshBundle": p.get("dshBundle") or {},
+                    "summary": p.get("summary") or "",
                     "description": p.get("description") or "", "author": p.get("author") or "",
                     "homepage": p.get("homepage") or "", "category": p.get("category") or "",
                     "tags": p.get("tags") or [], "icon": p.get("icon") or "",

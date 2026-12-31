@@ -10,3 +10,4 @@ wasmtime>=30.0
 playwright>=1.49
 # 登录遇 shumei 图形点选时用 PIL 找最小色块（已在宿主脚本实测通过）
 pillow>=10.0
+PyYAML>=6.0
