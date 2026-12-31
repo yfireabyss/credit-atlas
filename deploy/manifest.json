@@ -115,7 +115,7 @@
   "plugins/py/workbuddy_impl/busy.py": "d5b879e3fcdb46c4af641657d4808a3e7a9259619afb1adf34cc5a6d31fb0640",
   "plugins/py/workbuddy_impl/checkin.py": "5a11db8b6373c54314da0af3280e5252736aefd367edba35559754713999060f",
   "plugins/py/workbuddy_impl/collect.py": "2e9010d0de26d3d9f67b957dfdab00c40ec9c483fcea826fbe4e6a56337d61b9",
-  "plugins/py/workbuddy_impl/credential.py": "7a4667c8b2db4281e6985a4eb9b71d1183d774986e8841565944e37f1654c861",
+  "plugins/py/workbuddy_impl/credential.py": "a4f072ab319273cd1729977c9e9c35e9c0752151714b0741fbb67397818fdfe3",
   "plugins/py/workbuddy_impl/direct.py": "e509ed8a0573db528015fc626e8a2e846ce5f61e51af99d9d272643b88d02850",
   "plugins/py/workbuddy_impl/direct_test.py": "6ca3fe1c6aa85adbd6220f9507884bdefbebc9e7fff9c098f4ee6ea380d62e11",
   "plugins/py/workbuddy_impl/free_quota.py": "1cfa812b0058170aa0092feddcde90f2de947b16e83a70a91f06b729c2117abd",
@@ -125,7 +125,7 @@
   "plugins/py/workbuddy_impl/media.py": "71bf09c36356876d42e6ccc57bb185e7ba6077c661f137cfba91e6ce0fcfc2ed",
   "plugins/py/workbuddy_impl/probe.py": "b848623fbaa18d09acab68b9618d588f6ea25832e320cc59e31d06ab5b4296a7",
   "plugins/py/workbuddy_impl/rates.py": "5bbed40fe4a9cd049e62aedb4d5299e5e0c296bb6ceee5521ae99e00e9cf694a",
-  "plugins/py/workbuddy_impl/refresh.py": "2093d7378dbd013081ef9ec18d12c8c9ceaf62252e2a294ef7b7f5c019c0a13d",
+  "plugins/py/workbuddy_impl/refresh.py": "3adbd47921cdb6af20cfd11a38c53aa985eb6515450b4beaaa3930643a2caef2",
   "plugins/py/workbuddy_impl/relay.py": "01dc99fa163379e06f7a290d40b1c38720ed8324d96f2300858a0dd3c3bb6858",
   "plugins/py/workbuddy_impl/search.py": "b71901491e7aeffe277370fb2fddb42fb244f1f10075c62a415a075cf6596f8a",
   "plugins/py/workbuddy_impl/token_store.py": "f580f235d0ed248e5a6d8143a7f53912c7d32c2ca6d18bb23ab536a65c1c955d",
@@ -143,6 +143,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T08:13:54Z",
+ "generatedAt": "2026-12-31T08:19:57Z",
  "version": "0.2.6"
 }
