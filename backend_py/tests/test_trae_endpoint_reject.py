@@ -1,13 +1,12 @@
 """Trae 端点级拒绝（access_rejected [U002]）不得冻结账号+模型。
 
-背景（2026-12-30 实测）：上游对 user_input 的真实上限是 256 KiB
-（261964 字节通过、262164 字节起回 HTTP 403 code=4011 access_rejected [U002]）。
-旧护栏按 1 MiB 放行，于是超限请求打到上游 → 回 403/4011 → 网关按「限流」给
-每个账号+模型记一次 30 分钟冻结 → 该模型在所有账号上一起死掉，
-后续请求一律「所有账号当前均在限流/冷却中」。
+背景（实测）：上游对 user_input 的真实上限是 1 MiB
+（1048576 字节通过、1048578 字节起回 HTTP 403 code=4011 access_rejected [U002]）。
+超限请求打到上游 → 回 403/4011 → 网关按「限流」给每个账号+模型记一次 30 分钟冻结
+→ 该模型在所有账号上一起死掉，后续请求一律「所有账号当前均在限流/冷却中」。
 
 修复两处：
-1. 插件护栏阈值对齐上游真实上限 256 KiB（超限在本地直接 400，不打上游）。
+1. 插件护栏阈值对齐上游真实上限 1 MiB（超限在本地直接 400，不打上游）。
 2. access_rejected 归类为 transient（端点级拒绝），不冻结、不冷却、不写不可用记录。
 """
 import asyncio
@@ -30,10 +29,10 @@ def _direct_mod():
     return mod
 
 
-def test_trae_guard_limit_matches_upstream_256kib():
+def test_trae_guard_limit_matches_upstream_1mib():
     mod = _direct_mod()
-    assert mod.TRAE_MAX_USER_INPUT_BYTES == 262_144
-    body = {"user_input": {"messages": [{"type": "text", "text_content": "x" * 200000}], "query": "q" * 200000}}
+    assert mod.TRAE_MAX_USER_INPUT_BYTES == 1_048_576
+    body = {"user_input": {"messages": [{"type": "text", "text_content": "x" * 900000}], "query": "q" * 900000}}
     import pytest
     with pytest.raises(RuntimeError) as ei:
         mod.check_user_input_size(body)

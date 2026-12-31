@@ -100,13 +100,13 @@ def flatten_messages(messages: list) -> tuple[str, str]:
 def last_user_text(messages: list) -> str:
     """本轮（最后一条 user 消息）的纯文本。
 
-    上游 agent-v3 只对 `user_input` 字段做 256 KiB 字节校验（实测边界 261810 字节通过、
-    262500 字节起回 403 code=4011 access_rejected [U002]），而 `render_context.variables`
+    上游 agent-v3 只对 `user_input` 字段做字节校验（上限 1 MiB：实测 1048576 字节通过、
+    1048578 字节起回 403 code=4011 access_rejected [U002]），而 `render_context.variables`
     没有这个限制（实测 3 MB 正文、1,004,973 prompt_tokens 仍返回 200），而且模型确实会读
     variables 里的内容（暗号探针：历史放 variables，模型能准确答出暗号）。
 
     所以长对话的正确放法是：**历史进 variables，本轮进 user_input**。
-    全量历史塞进 user_input 会被 256 KiB 卡死，表现就是「对话太长」。
+    全量历史塞进 user_input 会顶到上限，表现就是「对话太长」。
     """
     for raw in reversed(messages or []):
         if not isinstance(raw, dict):
@@ -183,17 +183,21 @@ def _tool_specs(payload: dict) -> dict:
     }
 
 
-# 上游对 user_input 的真实上限是 256 KiB（实测边界：261964 字节通过、262164 字节起回
-# HTTP 403 code=4011 access_rejected [U002]）。原先按 1 MiB 放行，于是 256 KiB~1 MiB 的
-# 请求全部撞到上游 403，被网关按「限流」记到账号+模型上，把该模型在所有账号上一起冻死。
+# 上游对 user_input 的真实上限是 **1 MiB**（与 DSH 原生插件同口径）：
+# 实测 `JSON.stringify(user_input)` 1048576 字节 → 200，1048578 字节 → HTTP 403
+# code=4011 access_rejected [U002]。
 #
-# ⚠️ DSH 原生插件用的是 1 MiB（2026-12-27 实测 1048576→200 / 1048578→403）。两边数据不一致：
-# 极可能是「不同账号/套餐不同限」。这里取**保守值**（实测更小的那个），宁可本地 400 也不
-# 撞上游 403 烧号池；护栏阈值可由 TRAE_MAX_USER_INPUT_BYTES 环境变量按账号调高。
-TRAE_MAX_USER_INPUT_BYTES = int(os.getenv("TRAE_MAX_USER_INPUT_BYTES", "262144"))
+# ⚠️ 4011 与真实限流**同码**，网关若把它按「限流」处理，会给每个账号+模型记一次冷却，
+# 把该模型在所有账号上一起冻死（后续请求一律「所有账号当前均在限流/冷却中」）。
+# 所以超限必须在**本端**拦住：先按字节预算裁剪旧历史并摘要，实在放不下才报客户端错。
+#
+# 2026-12-31 白天曾在本账号上测到 256 KiB 边界（261810 通过 / 262500 拒绝），与 DSH 的
+# 1 MiB 不一致；该差异经修复后统一为 1 MiB，护栏阈值随之对齐。
+# 阈值仍可用环境变量按账号/套餐覆盖（TRAE_MAX_USER_INPUT_BYTES）。
+TRAE_MAX_USER_INPUT_BYTES = int(os.getenv("TRAE_MAX_USER_INPUT_BYTES", "1048576"))
 
-# DSH 原生裁剪目标：留出 ~68 KiB 余量，避免卡在硬边界上。
-TRAE_PROMPT_TARGET_BYTES = int(os.getenv("TRAE_PROMPT_TARGET_BYTES", str(max(1, TRAE_MAX_USER_INPUT_BYTES - 68000))))
+# DSH 原生裁剪目标 980000：留出 ~68 KiB 余量，避免卡在硬边界上。
+TRAE_PROMPT_TARGET_BYTES = int(os.getenv("TRAE_PROMPT_TARGET_BYTES", "980000"))
 # 单次摘要请求的 user_input 预算（低于硬边界并留余量）。
 TRAE_SUMMARY_CHUNK_BYTES = int(os.getenv("TRAE_SUMMARY_CHUNK_BYTES", "800000"))
 # 摘要本身最终保留给模型的最大字节数，避免摘要挤掉近期对话。
@@ -207,7 +211,7 @@ _TRAE_EFFORT_MAP = {"light": "low", "medium": "medium", "high": "high",
 
 
 def user_input_bytes(body: dict) -> int:
-    """Trae agent-v3 网关按「序列化后的 user_input 字节数」判上限（实测 256 KiB）。"""
+    """Trae agent-v3 网关按「序列化后的 user_input 字节数」判上限（实测 1 MiB）。"""
     return len(json.dumps(body.get("user_input"), ensure_ascii=False).encode("utf-8"))
 
 
@@ -287,7 +291,7 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         raise ValueError("Trae credential has no userId")
     prompt, system_prompt = flatten_messages(payload.get("messages") or [])
     # 本轮：最后一条 user 消息。历史（prompt 全文）留在 variables 里，user_input 只放本轮，
-    # 这样 256 KiB 的 user_input 校验不再被长对话的历史撑爆。
+    # 这样 user_input 的字节校验不再被长对话的历史撑爆。
     current = last_user_text(payload.get("messages") or []) or prompt
     tool_info = _tool_specs(payload)
     conversation_id = derive_conversation_id(payload.get("messages") or [], uid)
@@ -320,7 +324,7 @@ def build_body(payload: dict, model: str, credential: dict, device_id: str) -> d
         "agent_type": "solo_agent", "function": "solo_agent", "config_name": model, "model_name": model, "config_source": 1,
         "agent_version": "v3", "mode_type": 2, "is_solo_mode": True, "session_type": "side_chat", "permission_profile_id": "auto_approval",
         "extra": {"auth_token": credential.get("accessToken"), "user_scope": "marscode"}, "query": query,
-        # user_input 只放本轮（上游对它的字节数限 256 KiB）；全量历史在 render_context.variables 里。
+        # user_input 只放本轮（上游对它的字节数限 1 MiB）；全量历史在 render_context.variables 里。
         "user_input": {"id": os.urandom(12).hex(), "messages": [{"type": "text", "text_content": current}]},
         "history_id_list": [], "missing_history": None,
         "available_tool_list": tool_info["available"] + [""] * max(0, 16 - len(tool_info["available"])),

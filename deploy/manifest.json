@@ -99,7 +99,7 @@
   "plugins/py/trae_impl/_data_paths.py": "dd3600981a161ed1a20d1de07d71b34930cb595b127e83f2f5b685f2eb4bb849",
   "plugins/py/trae_impl/checkin.py": "8c6ec608a6b14c0b1d19844d19c066d6277de207ea2af8f5aa3634dbfbaa82b4",
   "plugins/py/trae_impl/collect.py": "9db6d6340d4661cc35bf0d7eb4b57036cd1553c02608d7993284605f9d8c5563",
-  "plugins/py/trae_impl/direct.py": "b3e1477c81db500638c0e227284c3ce3b14bfbf5e7cad915058c387fa596e665",
+  "plugins/py/trae_impl/direct.py": "39fad2e05044343a921410285c667be3fa1062f6df998539cd8247ded9bdc83d",
   "plugins/py/trae_impl/identity.py": "0951a34758ff426d20e3fda12045b6815386b1a6339066b56aa41141eec920b2",
   "plugins/py/trae_impl/images.py": "9db9f4c6c65fa3fcca1a570fd99a130924993b6e54871ec5b7e783eb5f6453e9",
   "plugins/py/trae_impl/login.py": "58bd317682dc564e5388937aa8131bf5944af5b474f75ea048c9f6f179c13b9e",
@@ -146,6 +146,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T09:40:50Z",
+ "generatedAt": "2026-12-31T10:44:54Z",
  "version": "0.2.6"
 }
