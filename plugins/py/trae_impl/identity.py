@@ -451,3 +451,8 @@ def login_device_params(edition: str = "cn") -> dict:
     """授权链接中 machine_id/device_id 相关参数的唯一来源。"""
     ident = resolve_trae_identity(edition)
     return {"machine_id": machine_id_of(ident), "device_id": device_id_of(ident)}
+
+
+def credential_device_id(credential: dict) -> str:
+    """出站请求体里 device_id 字段的唯一来源。"""
+    return device_id_of(resolve_trae_identity(str((credential or {}).get("edition") or "cn")))
