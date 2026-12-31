@@ -16,7 +16,7 @@
   "backend_py/app/config.py": "f633ba8a13b5a332d6acdc81a805aa3c258ce5069f16eb6844c5bb6f1dba6b48",
   "backend_py/app/data_paths.py": "f8923f37125879b8affee80bfb32ca2271e71c294fcc05e614cf4efc05f7bb5b",
   "backend_py/app/db.py": "8ad26fe1086d2b821bdcaa0a8c94dd57975581abe39e241e19f53441b49494c3",
-  "backend_py/app/dsh_bundle.py": "c1f6df070cfad3798a3824cce00851c3f2110b3c19a5f032f89f2692a31e7bb1",
+  "backend_py/app/dsh_bundle.py": "cd65575dd810848fcdc21d7a61a0d704d881e5940887a04b9a809a66503c4757",
   "backend_py/app/dsh_compat.py": "d1789e1438e743914d483e755b12b28dd6689acec2da8aa7da6e67d87b3f86f5",
   "backend_py/app/error_log.py": "29cc49ded7e2038d6eb8619c2cb033db85c71dc1becce3bacd8dd50a9d940b4c",
   "backend_py/app/gateway.py": "381c9aa1e5f69461c0cd9429e7faf86f4f1728a0c0116d3da5ef3b4c79cdc69e",
@@ -64,8 +64,8 @@
   "backend_py/app/version.py": "f60d6d071deb4bcc9f96497c06803d30d1df797629d5998930e7cb85e6ab0412",
   "frontend/Dockerfile": "ef5a91a3ecc217bb8f68f828fd8417e6ba2d05d93a2b2388f383f8bcafc820d9",
   "frontend/console.html": "f99585f0fdf97aa42868fce506e0f72946a0662df83d1c2ea081bb2bea6dc86d",
-  "frontend/dsh-client-shim.js": "b2b14fc3228ccdba63cf28f00c221299a12d158602844f4aa28455ac36c6838c",
-  "frontend/server.py": "180d7ae6bbb730282d16f4fa6a428a1ce681ab60050e64f1bb7764fa99aa5503",
+  "frontend/dsh-client-shim.js": "903499cf48aceb38948e6fc592250525574540f1d74c930a5a4925d30d49795a",
+  "frontend/server.py": "8fd2f2a62566444e078c92262f27f07ae288ea708dd2bdabb57edf4f672a7ada",
   "frontend/vendor/react-dom.production.min.js": "35f4f974f4b2bcd44da73963347f8952e341f83909e4498227d4e26b98f66f0d",
   "frontend/vendor/react.production.min.js": "d949f1c3687aedadcedac85261865f29b17cd273997e7f6b2bfc53b2f9d4c4dd",
   "plugins/README.md": "b9d73891747f6fe2a25953b7cde100d442e409df61db25b8a7d33963177cbba7",
@@ -153,6 +153,6 @@
   "scripts/pack_plugin.py": "04c68feba391ca90abe9d1956df21989674602e17d05fb9d5397b3714ce3cf91",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T09:51:37Z",
+ "generatedAt": "2026-12-31T10:22:21Z",
  "version": "0.2.6"
 }

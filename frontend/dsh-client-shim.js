@@ -144,7 +144,21 @@
     $mount: function () {}
   };
 
+  var localeDict = Object.create(null);
   var localeService = {
+    register: function (ns, dict) {
+      localeDict[ns] = dict || {};
+      return function () { delete localeDict[ns]; };
+    },
+    bind: function (ns) {
+      return function (key, params) {
+        var d = localeDict[ns] || {};
+        var zh = (d.zh && d.zh[key]) || (d.en && d.en[key]);
+        if (typeof zh === 'function') { try { return zh(params || {}); } catch (e) {} }
+        if (typeof zh === 'string') return zh;
+        return String(key || '');
+      };
+    },
     t: function (key) { return String(key || ''); },
     translate: function (key) { return String(key || ''); },
     locale: function () { return 'zh-CN'; }
@@ -165,6 +179,8 @@
       },
       on: function () { return function () {}; },
       logger: { info: function () {}, warn: function () {}, error: function () {} },
+      get: function () { return undefined; },
+      set: function () { return function () {}; },
       pluginId: pluginId,
       dispose: function () { while (disposers.length) { try { disposers.pop()(); } catch (e) {} } }
     };
@@ -173,6 +189,7 @@
   }
 
   var loaded = Object.create(null);
+  var loadErrors = Object.create(null);
 
   global.__ModuleLoader__ = {
     load: function (mod) {
@@ -186,13 +203,16 @@
     if (loaded[pluginId]) return loaded[pluginId];
     if (!factories[pluginId]) {
       var src = assetUrl || ('/api/dsh-plugins/' + encodeURIComponent(pluginId) + '/client');
-      await new Promise(function (resolve, reject) {
-        var s = document.createElement('script');
-        s.src = src;
-        s.onload = resolve;
-        s.onerror = function () { reject(new Error('加载插件前端失败: ' + src)); };
-        document.head.appendChild(s);
-      });
+      var headers = {};
+      try {
+        var tok = global.localStorage && global.localStorage.getItem('credit_atlas_token');
+        if (tok) headers.Authorization = 'Bearer ' + tok;
+      } catch (e) {}
+      var resp = await fetch(src, { headers: headers, credentials: 'include' });
+      if (!resp.ok) throw new Error('加载插件前端失败 HTTP ' + resp.status);
+      var code = await resp.text();
+      // client.js 注册 window.__ModuleLoader__.load({id, factory})；用 Function 执行同源代码
+      (0, eval)(code);
     }
     var factory = factories[pluginId];
     if (typeof factory !== 'function') throw new Error('插件前端未注册工厂: ' + pluginId);
@@ -232,6 +252,7 @@
   }
 
   global.DshClientShim = {
+    loadErrors: loadErrors,
     loadDshClient: loadDshClient,
     unloadDshClient: unloadDshClient,
     renderSlotReact: renderSlotReact,

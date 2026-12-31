@@ -159,13 +159,23 @@ def _load_json(text: str) -> dict:
         raise DshBridgeError(f"package.json 解析失败: {exc}", 500)
 
 
+class _DshYamlLoader(yaml.SafeLoader if yaml else object):
+    """容忍 DSH patch 的 `!!js <expr>` 标签（只读解析，不执行表达式）。"""
+    pass
+
+
+if yaml is not None:
+    _DshYamlLoader.add_constructor("tag:yaml.org,2002:js",
+                                   lambda loader, node: "$JS:" + str(loader.construct_scalar(node)))
+
+
 def _load_patch(text: str) -> list:
     if not text.strip():
         return []
     if yaml is None:
         raise DshBridgeError("缺少 PyYAML 依赖", 500)
     try:
-        obj = yaml.safe_load(text)
+        obj = yaml.load(text, Loader=_DshYamlLoader)
         return obj if isinstance(obj, list) else []
     except Exception as exc:
         raise DshBridgeError(f"cordis.patch.yml 解析失败: {exc}", 500)
