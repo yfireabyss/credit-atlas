@@ -1,15 +1,16 @@
 # Credit Atlas 插件开发规范（Python v1，最新架构）
 
 > 本文按当前源码实读重写，与 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 共同构成核心/插件边界权威文档。
-> 当前版本 `VERSION=0.2.6`；最新架构提交 `899e80a`「四个平台出站请求身份全部收敛到各自插件的统一底层服务」。
+> 当前版本 `VERSION=0.2.6`；开发版标识 `0.2.6.<提交码>`。
 
 ## 0. 核心 / 插件边界总纲
 
 **核心负责决策与调度；插件负责协议与凭据；向上游供应商发送请求时的「身份赋予」接口必须在插件内。**
 
 - 核心 `backend_py/app` 不含任何平台协议代码、不含平台身份派生（无 `device.py`、无 `core("device")`）、不含平台请求头拼装；`BUILTIN_PROVIDERS` 已不存在，供应商清单全部来自插件 manifest。
-- 每个供应商插件内部设**唯一底层身份服务**，所有出站请求头、设备标识、签名、query 身份参数、Cookie 装配都从该服务取；插件内其它模块禁止就地拼身份头。
+- 每个供应商插件内部设**唯一底层身份服务**，所有出站请求头、设备标识、签名、query 身份参数、Cookie 装配都从该服务取；插件内其它模块禁止就地拼身份头，也禁止另建第二条派生路径。
 - 插件不得自起定时器、不得按账号池轮换或跨账号重试、不得自行判断续期/签到窗口、不得直接改 `platform.json` 的 `healthy/status`（由核心 `apply_probe` 写回）。
+- 插件不得自己写「失败粒度」规则：粒度由核心 `availability.classify_failure` 与 `gateway._note_unavailable` 统一裁定，插件只提供原始错误文本。
 
 ---
 
@@ -24,7 +25,10 @@ plugins/
 ```
 
 - 内置只读目录 `PLUGIN_DIR=/app/plugins/py`（宿主 `./plugins/py`）；用户可写目录 `USER_PLUGIN_DIR=/app/data/plugins`（宿主 `./data/plugins`）。
-- 加载入口 `api.lifespan` → `PluginManager(settings).load()` → `plugin_runtime.reload_plugins()` → `register_plugin_routes()`；热加载 `POST /api/hot-reload/apply` 触发 `load(force=True)`，按文件指纹变化原子替换路由表，不重启容器。
+- 加载入口 `api.lifespan` → `PluginManager(settings).load()` → `plugin_runtime.reload_plugins()` → `register_plugin_routes()`。
+- 热加载有两条触发路径，都**不需要重启容器**：
+  1. 自动：`api._hot_reload_loop` 每个 worker 每 2～10 秒检查文件指纹，变化即重载；
+  2. 人工：`POST /api/hot-reload/apply` 强制重载（支持 `{dryRun:true}` 预演）。
 - 插件 ID 只允许 `[a-zA-Z0-9_-]{1,64}`；`apiVersion` 仅支持 `1`。
 
 ### 1.1 当前内置插件清单（13 个，按源码实测）
@@ -94,12 +98,14 @@ plugin = {
 
 `plugins/py/*_impl/_core.py::core(name)` 提供容器与仓库双布局导入，允许列表：`platform_state`、`accounts`、`gateway`、`account_login`、`config`、`error_log`、`data_paths`、`token_store`、`availability`。
 
-**`core()` 不提供 `device`，不提供任何身份派生模块**；身份派生必须是插件自己的 `*Impl/identity.py` 或 `headers.py`。插件不得 import `app.api` 或 `routers/*`。
+**`core()` 不提供 `device`，不提供任何身份派生模块**；身份派生必须是插件自己的 `*_impl/identity.py` 或 `headers.py`。插件不得 import `app.api` 或 `routers/*`。
+
+> 白名单是硬约束：`backend_py/tests/test_plugin_conformance.py::test_plugins_core_whitelist` 会扫描所有插件源码里的 `core("...")` 调用，出现白名单外的模块名即测试失败。
 
 ### 2.3 路由命名空间与安全
 
 - 核心保留路由：`/api/platform/*`（除下表明确由插件提供的子路径）、`/api/users`、`/api/auth/*`、`/v1/*`；插件不得重复注册。
-- 插件自有管理/调试路由统一 `/api/plugins/<id>/*`；另有 4 个平台专有 `/api/platform/*` 子路径由插件提供（见 §5）。
+- 插件自有管理/调试路由统一 `/api/plugins/<id>/*`；另有平台专有 `/api/platform/*` 子路径由插件提供（见 §5）。
 - 其余匿名只读白名单及管理员 JWT 判定见 `backend_py/app/plugin_manager.py` 与 `routers/plugins.py`。
 - 禁止硬编码容器/宿主 IP（`scripts/guard.sh` 第 5 步拦截）。
 
@@ -128,7 +134,9 @@ plugin = {
 
 | 核心模块 | 职责 | 插件不得自行实现 |
 |---|---|---|
-| `gateway.py::_relay_provider` | 虚拟 Key 鉴权、模型路由、选号/冷却/并发/亲和、流式首块确认、15s keep-alive、401/429 判定、请求日志 | 账号轮换、冷却、重试、并发控制、超时调度、流式保活；**平台请求头与身份** |
+| `gateway.py::_relay_provider` | 虚拟 Key 鉴权、模型路由、选号/冷却/并发/亲和、流式首块确认、15s keep-alive、失败分类与冻结、请求日志 | 账号轮换、冷却、重试、并发控制、超时调度、流式保活；**平台请求头与身份** |
+| `availability.py` | 失败归类与不可用列表：`classify_failure`/`mark_unavailable`/`blocked`/`clear_on_success` | 自己决定失败粒度、自己写 `accountAvailability` |
+| `accounts.py::account_health` | 账号「实际可不可用」统一口径（`healthState`/`usable`/`healthReason`） | 自己算健康度 |
 | `refresh_scheduler.py` | 续期唯一决策者：>12h→到期前 12h、≤12h→到期前 1h；`_REFRESH_DUE_LOCK`；白名单 `account_ids` | 判断到期窗口、决定何时续期、自起定时器 |
 | `checkins.py` | 签到调度：每日错峰、每日每账号成功一次、`checkin_after_grant`、历史写回 | 自己决定何时签到、自己写签到历史 |
 | `account_probe.py` | 探测框架与 `apply_probe` 写回 `healthy/status` | 自己改 `platform.json` 的 `healthy/status` |
@@ -203,7 +211,7 @@ plugin = {
 | `prepare_account` | `sync (acc) -> handle \| None` | 为单账号准备协议凭据/会话句柄；**身份头在这一层由插件身份服务给出** |
 | `stream_attempt` | `(handle, model_id, body, timeout_ms) -> AsyncIterator[dict]` | 单账号协议级流式 attempt，产出归一化 OpenAI SSE chunk |
 | `complete_attempt` | `async (handle, model_id, body, timeout_ms) -> (result, usage)` | 单账号协议级非流式 attempt |
-| `on_success` / `on_rate_limit` | `sync (acc, entry, model_id[, msg])` | 成功/429 回调（免费配额窗口、配额重置窗口）；核心同时做冻结与冷却 |
+| `on_success` / `on_rate_limit` | `sync (acc, entry, model_id[, msg])` | 成功/限流回调（免费配额窗口登记）；核心同时做冻结与冷却 |
 | `login_start` / `login_poll` / `login_submit_code` / `login_callback` / `login_get` | async / sync | 授权链路各阶段；核心 `account_login.py` 调 `login_start`/`login_poll`/`login_submit_code`/`persist_account` |
 | `persist_account` | `sync (acc) -> dict` | 授权成功后写凭据池与账号行；不得触发签到/调度 |
 | `save_credential` | `sync (account, account_id, token, body, aid) -> {ok}` | 手动导入 accessToken 时写供应商凭据文件 |
@@ -227,18 +235,28 @@ plugin = {
 
 ## 7. 出站身份服务的强制边界（重点）
 
-**核心不提供「赋予身份」的接口。所有向上游供应商发送请求时附带的身份，必须在插件里构造。**
+**核心不提供「赋予身份」的接口。所有向上游供应商发送请求时附带的身份，必须在插件里构造；同一平台的全部身份构造必须收敛到该平台的唯一身份服务。**
 
 ### 7.1 四平台唯一身份服务
 
 | 平台 | 唯一入口 | 职责要点 |
 |---|---|---|
 | WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | 与官方桌面客户端 5.11.6 逐字段对齐；`read_salt`/`ensure_salt` 一机一盐、`derive_device_id`/`device_identity_pair` 派生、`chat_headers`/`billing_headers`/`auth_headers`/`search_headers`/`refresh_headers`/`catalog_headers`/`busy_headers`/`growth_*_headers` 等是全插件唯一请求头出处；`X-Device-Token` 来自官方 Turing Shield SDK，存账号行与 vault |
-| Trae | `plugins/py/trae_impl/identity.py` | `resolve_trae_identity` 唯一身份链（桌面 `storage.json` → CLI `crash-reporter-id` 容器内持久化）；`chat_headers`/`checkin_headers`/`probe_headers`/`rates_headers`/`collect_headers`/`login_headers`/`refresh_headers`、`device_identity_pair`、`login_device_params`、`checkin_device_id_of`、`derive_market_user_id`、`derive_session_id` |
+| Trae | `plugins/py/trae_impl/identity.py` | `resolve_trae_identity` 唯一身份链（桌面 `storage.json` → CLI `crash-reporter-id` 容器内持久化）；`chat_headers`/`checkin_headers`/`probe_headers`/`rates_headers`/`collect_headers`/`login_headers`/`refresh_headers`、`device_identity_pair`、`login_device_params`、`credential_device_id`、`checkin_device_id_of`、`derive_market_user_id`、`derive_session_id` |
 | MiniMax | `plugins/py/minimax_impl/identity.py` | 所有出站 headers/query/签名的唯一来源；`json_headers`/`profile_headers`/`probe_headers`/`collect_headers`/`media_headers`/`websocket_headers`/`oauth_headers`/`profile_request`/`relay_headers`/`signin_signed_request`（`yy`、`x-timestamp`、`x-signature` 与有序 query，对齐 `dsh-minimax-connect@0.2.0`） |
 | DeepSeek web | `plugins/py/deepseek_web_impl/direct.py` | `anonymous_headers`（未登录请求）、`_auth_headers`（`Authorization: Bearer` + `x-device-id` + Cookie）；`x-device-id` 必须与登录浏览器 `deepseek-device-id:chat` 逐字一致，缺失显式报错，禁止造假 UUID |
 
-### 7.2 核心与插件在身份上的唯一接触点
+### 7.2 插件内不得出现的第二路径
+
+以下是历史上出过问题的写法，**一律禁止**：
+
+- 在 `direct.py` / `probe.py` / `collect.py` 里另写一份 `device_id_of(...) or uid`、`machine_id_of(...) or sha256(uid)` 之类的兜底派生；
+- 在模块里就地写 `headers = {"Authorization": ..., "x-device-id": ...}` 而不调用身份服务；
+- 在插件里新增第二个 `identity.py` 或把身份逻辑挪回核心。
+
+正确做法：模块需要什么身份参数，就向该平台的唯一身份服务要一个专用函数（如 `chat_headers` / `probe_headers` / `checkin_headers`），身份服务内部决定字段与派生。
+
+### 7.3 核心与插件在身份上的唯一接触点
 
 核心 `routers/accounts.py` / `routers/account_login.py` 只做**字段存取与钩子转发**：
 
@@ -251,17 +269,39 @@ plugin = {
 
 ---
 
-## 8. 统一错误日志与缓存
+## 8. 失败粒度与免费额度（插件必须知道的口径）
+
+核心 `availability.classify_failure` + `gateway._note_unavailable` 统一裁定粒度。插件只负责把上游原始错误文本如实回传，不得自行判断粒度，也不得自行写 `accountAvailability`。
+
+| 上游失败 | 粒度 | 说明 |
+|---|---|---|
+| 401 凭据级失效 / 账号受限（WorkBuddy `code=11140`） | 账号级 | 整个账号退出轮换，等重新授权或探测恢复 |
+| 429 频率限制 | 账号 + 模型 | 只冻结该账号该模型 |
+| **免费模型额度用尽（`code=14018`）** | 账号 + 该免费模型 | **不得写成账号级 balance**；恢复时间按 24 小时免费窗口 |
+| **收费模型余额不足（402）** | 账号级 | 除免费模型外该账号全部不可用 |
+| 平台禁言 | 账号级 | 按上游解封时间 |
+
+插件侧配合点：
+
+- 免费模型的额度耗尽应通过 `on_rate_limit` 钩子登记 24 小时窗口（WorkBuddy `free_quota.note_free_model_window`）。
+- 窗口到期由插件 `tick`（`free_quota_tick`）发一次最小请求重新计时；激活成功后要**解除该账号该模型的模型级不可用记录**，否则窗口虽然转了，账号仍被挡在轮换外。
+- `free_quota_tick` 发起请求前必须自查：账号存在、`enabled`、`status` 正常、该账号该模型没有生效中的不可用记录；不满足就跳过并延后重试，不得盲打上游。
+
+---
+
+## 9. 统一错误日志与缓存
 
 - 错误日志统一 `DATA_DIR/logs/`：`core/errors.log`、`plugins/<id>/errors.log`、`plugins/<id>/load-errors.log`，另 `logs/service.log` 为 uvicorn 轮转日志。入口 `error_log.error(...)` / `error_log.plugin_load_error(...)`；`origin` 取 `core`/`api_relay`/`upstream`/`plugin`/`plugin_load`/`local_execution`。任何 `except Exception` 不得静默 `pass`。查询 `GET /api/logs/errors`。
 - 缓存统一 `DATA_DIR/cache/`：`core/`（核心 `core_cache()`）与 `plugins/<id>/`（插件 `ctx.cache`），只写自己目录；内存态不落盘。归档 `DATA_DIR/archive/` 统一 `data_paths.resolve()` 读。查询/清理 `GET /api/cache/status`、`POST /api/cache/clear`。
 
 ---
 
-## 9. 开发自检清单
+## 10. 开发自检清单
 
-1. 新增的能力是「平台协议/凭据/身份」吗？→ 写进对应插件及其 `*Impl/identity.py`。
+1. 新增的能力是「平台协议/凭据/身份」吗？→ 写进对应插件及其唯一身份服务。
 2. 新增的能力是「调度/窗口/权限/存储/协议转换」吗？→ 写进核心领域模块并更新 `ARCHITECTURE.md`。
 3. 是否注册了 `provider_hub` 钩子并在钩子矩阵中登记？
-4. 是否误用了核心保留路由、重复拼了身份头、自起了定时器？
-5. `python3 scripts/gen_manifest.py` → `bash scripts/guard.sh` → 提交到 `main`（不改 `VERSION`）。
+4. 是否误用了核心保留路由、重复拼了身份头、另建了第二条身份路径、自起了定时器？
+5. 是否把免费模型的额度耗尽当成了账号级失效？
+6. `python3 scripts/gen_manifest.py` → `bash scripts/guard.sh` → 提交到 `main`（不改 `VERSION`）。
+7. 验证一律走平台自己的 API（`/api/platform/*` 或 `/v1/chat/completions`），不写脚本直打上游。

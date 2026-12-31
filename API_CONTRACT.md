@@ -1,6 +1,8 @@
 # Credit Atlas 前后端 API 契约（最新架构）
 
-> 权威边界见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md)；字段与错误码见 [`docs/API_SPEC.md`](docs/API_SPEC.md)、[`docs/API.md`](docs/API.md)、[`docs/openapi.yaml`](docs/openapi.yaml)。
+> 权威边界见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md)；字段与错误码见 [`docs/API_SPEC.md`](docs/API_SPEC.md)、[`docs/API.md`](docs/API.md)。
+>
+> 本文所列路由均为源码实读结果：核心 262 条 `@router.*`、插件 50 条 `register_route`。
 
 前后端完全分离：前端容器 `credit-atlas-frontend` 只提供 `frontend/console.html` 与同源反代；业务实现全部在后端容器 `credit-atlas-mcp`（`backend_py/app` 核心 + `plugins/py` 插件）；MySQL 容器 `credit-atlas-mysql` 只由后端访问。
 
@@ -15,10 +17,11 @@
 | 网关鉴权 | 虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`），只存 SHA-256 |
 | 响应 | 成功为资源对象 / `{data:[...]}` / `{ok:true,...}`；失败为 `{error:"..."}`；网关 `/v1/*` 错误为 `{error:{message,type,code}}` |
 | 流式 | `GET /api/monitor/stream?token=<JWT>` 为 `text/event-stream`；`/v1/chat/completions` SSE 按 OpenAI 格式 |
+| 账号健康字段 | 账号列表每行带 `healthState`（healthy/unprobed/invalid/cooldown/expired/disabled/absent/unknown）、`usable`（布尔）、`healthReason` |
 
 ## 2. 接口归属总表（核心 vs 插件）
 
-**核心提供**全部管理面主路由、插件管理 CRUD、OpenAI/Anthropic 兼容网关与协议转换；**插件提供**自有 `/api/plugins/<id>/*` 调试/状态路由，以及 4 个平台专有 `/api/platform/*` 子路径。向上游供应商发请求时的身份赋予接口**全部在插件内部**，不作为 HTTP 接口暴露，也不在核心提供。
+**核心提供**全部管理面主路由、插件管理 CRUD、OpenAI/Anthropic 兼容网关与协议转换；**插件提供**自有 `/api/plugins/<id>/*` 调试/状态路由，以及平台专有 `/api/platform/*` 子路径。向上游供应商发请求时的身份赋予接口**全部在插件内部**，不作为 HTTP 接口暴露，也不在核心提供。
 
 ### 2.1 核心提供的接口分组
 
@@ -64,12 +67,34 @@
 ### 2.3 未实现的接口（不得写入对接清单）
 
 - 前端 `server.py` 反代列表含 `/mcp`，控制台帮助页写有 `GET /mcp/sse`、`POST /mcp/message`，但 `backend_py/app` **当前没有** `/mcp/*` 路由实现，`docs/openapi.yaml` 亦无对应路径。
-- `API.md` 旧版的 `POST /api/logout`、`GET /api/accounts`、`GET /api/poll/status`、`POST /api/credentials/verify`、`POST /api/credentials/update`、`POST /api/platform/models/import`、`POST /api/platform/audit` 等历史路径需以 §2.1 实测清单为准。
+- 旧版文档里的 `POST /api/logout`、`GET /api/accounts`、`GET /api/poll/status`、`POST /api/credentials/verify`、`POST /api/credentials/update`、`POST /api/platform/models/import`、`POST /api/platform/audit` 等历史路径已不存在，以 §2.1 实测清单为准。
 
-## 3. 同步开发流程
+## 3. 账号可用性字段契约
+
+`GET /api/platform/accounts` 与 `GET /api/platform/overview` 中的每个账号行都带：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `healthState` | string | `healthy` / `unprobed` / `invalid` / `cooldown` / `expired` / `disabled` / `absent` / `unknown` |
+| `usable` | boolean | 是否真正参与轮换（与网关选号口径一致） |
+| `healthReason` | string | 不可用原因（中文短句，含上游错误摘要） |
+
+判定口径（`backend_py/app/accounts.py::account_health`）：`present` → `enabled` → `cooldownUntil` → `expiresAtMs` → 账号级不可用记录 → `status`/`healthy`。`/api/platform/overview` 的 `accounts.healthy`、`byPlatform[].healthy`、`onlineAccountCount` 全部按 `usable === true` 统计。
+
+## 4. 失败粒度契约（对外行为）
+
+| 场景 | 粒度 | 对外错误 |
+|---|---|---|
+| 收费模型余额不足 | 整个账号（免费模型除外）退出轮换 | 402 `insufficient_balance` |
+| 免费模型额度用尽 | 只该账号该模型退出轮换 | 429 `free_quota_exhausted` |
+| 429 频率限制 | 只该账号该模型 | 429 `rate_limited` |
+| 401 凭据失效 / 账号受限 | 整个账号 | 503 `upstream_auth_invalid` |
+| 全部候选不可用 | — | 429/503 `model_unavailable` |
+
+## 5. 同步开发流程
 
 1. 前后端以本契约 + `docs/API_SPEC.md` 为唯一接口标准；涉及「核心还是插件」归属按 §2 判定，身份赋予逻辑只在插件内实现。
 2. 改 `frontend/console.html`：宿主文件即刻生效，不重建镜像、不重启容器。
-3. 改 `plugins/py/*.py` 或 `*_impl/*.py`：`POST /api/hot-reload/apply` 在线生效；插件加载失败自动隔离，错误见 `GET /api/plugins` 与 `DATA_DIR/logs/plugins/<id>/load-errors.log`。
-4. 改核心 `backend_py/app/*.py`：`docker compose up -d --build credit-atlas-mcp`（MySQL 卷不动）。
+3. 改 `plugins/py/*.py` 或 `*_impl/*.py`：**自动热加载**（每个 worker 2～10 秒内检测），或 `POST /api/hot-reload/apply` 立即应用；插件加载失败自动隔离，错误见 `GET /api/plugins` 与 `DATA_DIR/logs/plugins/<id>/load-errors.log`。
+4. 改核心 `backend_py/app/*.py`：`docker compose up -d --build credit-atlas-mcp`（MySQL 卷不动）。部署脚本 `scripts/update.sh` 会自动判定：只有镜像内文件变化才重建重启，其余一律热更新。
 5. 提交前 `python3 scripts/gen_manifest.py` + `bash scripts/guard.sh`；`main` 不改 `VERSION`。

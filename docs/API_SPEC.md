@@ -59,7 +59,7 @@
 |---|---|---|---|
 | GET/POST | `/api/platform/providers` | admin | 供应商插件清单 / 新增自定义供应商（`routers/providers.py`） |
 | PATCH/DELETE | `/api/platform/providers/{provider_id}` | admin | 启停 / 删除自定义供应商 |
-| GET | `/api/platform/accounts` | admin | 账号列表（`routers/accounts.py`） |
+| GET | `/api/platform/accounts` | admin | 账号列表（`routers/accounts.py`），每行含 `healthState`/`usable`/`healthReason` |
 | POST | `/api/platform/accounts/import` | admin | 导入凭据；成功后核心立即探测与签到一次 |
 | PATCH/DELETE | `/api/platform/accounts/{account_id}` | admin | 修改权重/启停/签到开关/`device` / 删除凭据 |
 | POST | `/api/platform/accounts/{account_id}/device` | admin | 设置设备身份 `mode=derived|custom`；ID 由插件 `device_identity` 给出 |
@@ -67,7 +67,7 @@
 | POST | `/api/platform/accounts/{account_id}/device/rotate` | admin | 轮换会话种子与 generation，新 ID 由插件给出 |
 | POST | `/api/platform/accounts/{account_id}/checkin` | admin | 手动单账号签到一次 |
 | POST | `/api/platform/accounts/{account_id}/probe` | admin | 单账号只读探测 |
-| POST | `/api/platform/accounts/probe` | admin | 全量/指定账号探测 |
+| POST | `/api/platform/accounts/probe` | admin | 全量/指定账号探测（并发 4） |
 | POST | `/api/platform/accounts/model-probe` | admin | 模型级只读探测 |
 | POST | `/api/platform/accounts/{account_id}/reauthorize` | admin | 重新发起授权 |
 | POST | `/api/platform/accounts/{account_id}/refresh` | admin | 单账号立即续期；无 refreshToken 返回 `409` |
@@ -85,7 +85,7 @@
 | POST | `/api/platform/account-login/{login_id}/poll` | admin | 轮询授权；成功后核心落库、探测、签到并附 `checkin` |
 | POST | `/api/platform/account-login/{login_id}/code` | admin | 提交授权码 |
 | POST | `/api/platform/account-login/{login_id}/cancel` | admin | 取消会话 |
-| GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康 |
+| GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康（按 `usable` 统计） |
 
 ### 4.2 插件提供（平台专有子路径）
 
@@ -179,7 +179,19 @@
 
 `GET /api/plugins/{plugin_id}` 两段路径留给插件状态路由，与管理 CRUD 子路径互不冲突。
 
-## 8. 响应示例
+## 8. 账号可用性字段
+
+`GET /api/platform/accounts`、`GET /api/platform/overview` 的账号行统一携带：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `healthState` | string | `healthy`/`unprobed`/`invalid`/`cooldown`/`expired`/`disabled`/`absent`/`unknown` |
+| `usable` | boolean | 是否参与轮换 |
+| `healthReason` | string | 原因说明 |
+
+判定实现：`backend_py/app/accounts.py::account_health`。
+
+## 9. 响应示例
 
 ```http
 POST /api/login
