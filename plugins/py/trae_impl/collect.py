@@ -42,15 +42,8 @@ def _display_name(raw: str, uid: str = "") -> str:
 
 
 def _headers(cred: dict) -> dict:
-    rid = str(uuid.uuid4())
-    trace = rid.replace("-", "")[:32]
-    token = cred.get("accessToken") or ""
-    return {
-        "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "icube-ai",
-        "User-Agent": "Trae/0.1.51", "x-app-id": TRAE_APP_ID, "x-app-version-code": "0.1.51",
-        "x-ide-version-code": "0.1.51", "x-custom-trace-id": trace, "request-traffic-type": "prod",
-        "Content-Type": "application/json", "Origin": "https://www.trae.cn", "Referer": "https://www.trae.cn/",
-    }
+    from .identity import collect_headers
+    return collect_headers(cred)
 
 
 def _creds() -> list[dict]:

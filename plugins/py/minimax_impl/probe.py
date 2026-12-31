@@ -12,6 +12,7 @@ from __future__ import annotations
 import httpx
 
 from . import pool
+from . import identity
 
 MEMBERSHIP_URL = "https://agent.minimax.cn/matrix/api/v1/commerce/get_membership_info"
 USERINFO_URL = "https://agent.minimax.cn/v1/api/user/info"
@@ -27,7 +28,7 @@ async def probe_minimax(acc: dict) -> dict:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
                 MEMBERSHIP_URL,
-                headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+                headers=identity.probe_headers(token),
                 json={},
             )
     except Exception as exc:

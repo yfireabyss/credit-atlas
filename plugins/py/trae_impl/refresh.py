@@ -105,7 +105,8 @@ async def _locked_refresh_trae(force: bool = False, ahead_ms: int | None = None,
     for name, c in picked.items():
         host = str(c.get("host") or "https://api.trae.cn").rstrip("/")
         url = f"{host}{EXCHANGE_PATH}"
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        from .identity import refresh_headers
+        headers = refresh_headers(c)
         body = {"ClientID": TRAE_CLIENT_ID, "ClientSecret": "-",
                 "RefreshToken": str(c.get("refreshToken") or ""), "UserID": str(c.get("userId") or "")}
         priv = str(c.get("devicePrivateKey") or "")

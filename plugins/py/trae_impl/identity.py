@@ -19,6 +19,8 @@ import hashlib
 import json
 import os
 import socket
+import struct
+import uuid
 
 try:
     from ._core import core
@@ -269,3 +271,183 @@ def machine_id_of(identity: dict) -> str:
 
 def device_id_of(identity: dict) -> str:
     return str(identity.get("deviceId") or "")
+
+
+# ─────────────────────── 统一请求身份服务 ───────────────────────
+# 所有 Trae 出站请求的头都必须从这里取：不允许各模块自行拼身份/设备字段。
+TRAE_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
+TRAE_VERSION = "3.4.38"
+TRAE_VERSION_CODE = "20261124"
+TRAE_IDE_VERSION = "0.1.52"
+TRAE_UA = "VSCode 1.107.1 (TRAE SOLO CN)"
+TRAE_MARKET_CLIENT = "VSCode 1.107.1"
+
+
+def trae_account_id(credential: dict) -> str:
+    """DSH 原生 traeAccountId：sha256(edition\\0<userId>)[:24]。"""
+    edition = str((credential or {}).get("edition") or "cn")
+    fusion = (credential or {}).get("uidFusionInfo") if isinstance((credential or {}).get("uidFusionInfo"), dict) else {}
+    uid = str((fusion or {}).get("newUid") or (fusion or {}).get("businessUid")
+              or (credential or {}).get("userId") or (credential or {}).get("accountName") or "unknown")
+    return hashlib.sha256(f"{edition}\0{uid}".encode("utf-8")).hexdigest()[:24]
+
+
+def checkin_device_id(user_id: str, credential: dict | None = None) -> str:
+    """每账号签到设备号（16 位数字），唯一派生链 = resolve_trae_identity()。"""
+    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    account_id = trae_account_id(credential) if credential else str(user_id)
+    return checkin_device_id_of(device_id_of(ident), account_id)
+
+
+def _seeded_stream(seed: str, salt: str, nbytes: int) -> bytes:
+    prefix = f"{salt}:{seed}".encode()
+    out = bytearray()
+    counter = 0
+    while len(out) < nbytes:
+        out += hashlib.sha256(prefix + struct.pack(">I", counter)).digest()
+        counter += 1
+    return bytes(out[:nbytes])
+
+
+def derive_market_user_id(user_id: str) -> str:
+    raw = bytearray(_seeded_stream(str(user_id), "market", 16))
+    raw[6] = (raw[6] & 0x0F) | 0x40
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    h = raw.hex()
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+
+
+def derive_session_id(user_id: str) -> str:
+    return _seeded_stream(str(user_id), "sess", 32).hex()
+
+
+def _device_identity(credential: dict) -> tuple[str, str]:
+    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    return machine_id_of(ident), device_id_of(ident)
+
+
+def chat_headers(credential: dict, encrypted: dict) -> dict:
+    """对话（agent-v3）请求头（唯一构造处）。"""
+    uid = str((credential or {}).get("userId") or "")
+    machine_id, device_id = _device_identity(credential or {})
+    req_id = str(uuid.uuid4())
+    trace = req_id.replace("-", "")[:32]
+    token = (credential or {}).get("accessToken")
+    return {
+        "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "stable_cn",
+        "User-Agent": "TraeClient/TTNet", "x-app-id": TRAE_APP_ID, "Package-Type": "stable_cn",
+        "x-device-cpu": "Intel", "x-device-brand": "All%20Series", "x-os-version": "Linux",
+        "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
+        "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
+        "x-ide-version-type": "stable", "App-Version": TRAE_VERSION, "X-User-Region": "CN",
+        "X-Harness": "1", "X-Bridge-Transport": "aha", "X-Agent-Host-Type": "0", "X-Lgw-Req-Sdk-Type": "3",
+        "x-machine-id": machine_id, "x-device-id": device_id, "x-device-type": "linux",
+        "x-custom-trace-id": trace, "x-flow-traceparent": f"04-{trace}-{trace[:16]}-01",
+        "Traceparent": f"00-{trace}-{trace[:16]}-01", "request-traffic-type": "prod",
+        "Content-Type": "application/json", "X-Cloudide-Token": token, "x-uid": uid,
+        "x-request-id": req_id, "x-trae-request-id": req_id, "Accept": "text/event-stream",
+        "X-Request-Pin": encrypted["pin"], "X-Requested-At": encrypted["requestedAt"],
+        "X-Requested-At-Ms": str(int(__import__("time").time() * 1000)),
+    }
+
+
+def _detail_param_headers(credential: dict, ua: str, accept: str = "application/json") -> dict:
+    uid = str((credential or {}).get("userId") or "")
+    token = str((credential or {}).get("accessToken") or "")
+    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    req_id = str(uuid.uuid4())
+    trace = req_id.replace("-", "")[:32]
+    return {
+        "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "icube-ai",
+        "User-Agent": ua, "x-app-id": TRAE_APP_ID,
+        **identity_headers(ident),
+        "x-device-type": "linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
+        "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
+        "x-ide-version-type": "stable", "x-custom-trace-id": trace,
+        "x-flow-traceparent": f"04-{trace}-{trace[:16]}-01", "request-traffic-type": "prod",
+        "Content-Type": "application/json", "X-Cloudide-Token": token, "x-uid": uid,
+        "x-request-id": req_id, "x-trae-request-id": req_id, "Accept": accept,
+    }
+
+
+def probe_headers(credential: dict) -> dict:
+    return _detail_param_headers(credential, f"Trae/{TRAE_VERSION}")
+
+
+def rates_headers(credential: dict) -> dict:
+    return _detail_param_headers(credential, f"Trae/{TRAE_VERSION}")
+
+
+def collect_headers(credential: dict) -> dict:
+    """用量/余额采集请求头（旧版本 0.1.51 形状，但设备身份仍来自统一身份链）。"""
+    rid = str(uuid.uuid4())
+    trace = rid.replace("-", "")[:32]
+    token = (credential or {}).get("accessToken") or ""
+    machine_id, device_id = _device_identity(credential or {})
+    return {
+        "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token, "x-plugin-channel": "icube-ai",
+        "User-Agent": "Trae/0.1.51", "x-app-id": TRAE_APP_ID, "x-app-version-code": "0.1.51",
+        "x-ide-version-code": "0.1.51", "x-custom-trace-id": trace, "request-traffic-type": "prod",
+        "Content-Type": "application/json", "Origin": "https://www.trae.cn", "Referer": "https://www.trae.cn/",
+        "x-machine-id": machine_id, "x-device-id": device_id,
+    }
+
+
+def checkin_headers(user_id: str, access_token: str, credential: dict | None = None) -> dict:
+    trace = uuid.uuid4().hex
+    return {
+        "Content-Type": "application/json",
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN",
+        "User-Agent": TRAE_UA,
+        "Authorization": f"Cloud-IDE-JWT {access_token}",
+        "X-Market-Client-Id": TRAE_MARKET_CLIENT,
+        "X-Market-User-Id": derive_market_user_id(user_id),
+        "X-User-Region": "CN",
+        "X-Device-Id": checkin_device_id(user_id, credential),
+        "X-Lgw-Req-Sdk-Type": "3",
+        "Package-Type": "stable_cn",
+        "X-Lscbd-Aid": "787976",
+        "X-Lscbd-Platform": "windows",
+        "App-Version": TRAE_IDE_VERSION,
+        "X-Tt-Trace-Id": f"00-{trace}-01",
+        "Vscode-Sessionid": derive_session_id(user_id),
+        "X-Request-Id": str(uuid.uuid4()),
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "no-cors",
+        "Sec-Fetch-Site": "none",
+    }
+
+
+def login_headers(kind: str, token: str = "") -> dict:
+    h = {"Content-Type": "application/json", "Accept": "application/json"}
+    if kind == "userinfo" and token:
+        h["Authorization"] = f"Cloud-IDE-JWT {token}"
+        h["x-cloudide-token"] = token
+    return h
+
+
+def refresh_headers(credential: dict | None = None) -> dict:
+    h = {"Content-Type": "application/json", "Accept": "application/json"}
+    if credential is not None:
+        ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+        h.update(identity_headers(ident))
+        h["User-Agent"] = f"Trae/{TRAE_VERSION}"
+    return h
+
+
+def device_identity_pair(uid: str, credential: dict | None = None) -> dict:
+    """账号行 device 字段的唯一设备身份入口。"""
+    if not uid:
+        return {}
+    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
+    mid = machine_id_of(ident)
+    if not mid:
+        return {}
+    return {"machineId": mid, "sessionId": checkin_device_id(uid, credential)}
+
+
+def login_device_params(edition: str = "cn") -> dict:
+    """授权链接中 machine_id/device_id 相关参数的唯一来源。"""
+    ident = resolve_trae_identity(edition)
+    return {"machine_id": machine_id_of(ident), "device_id": device_id_of(ident)}

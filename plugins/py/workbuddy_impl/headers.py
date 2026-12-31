@@ -170,6 +170,14 @@ def device_headers(doc: dict, salt: str = "") -> dict:
     return out
 
 
+def device_identity_pair(uid: str, salt: str) -> dict:
+    """唯一设备身份派生入口（账号行 device 字段 / 请求头 / 插件 hook 共用）。"""
+    if not uid or not salt:
+        return {}
+    return {"machineId": derive_device_id(str(uid), "machine", salt),
+            "sessionId": derive_device_id(str(uid), "session", salt)}
+
+
 def _settings_salt() -> str:
     """从 settings 取本机设备盐（首次自动生成一次；读不懂返回空串）。"""
     try:
@@ -305,6 +313,35 @@ def billing_headers(doc: dict, device_token: str = "", accept_language: bool = T
         headers["X-Device-Token-Error"] = str(ident["xDeviceTokenError"])
     headers.update(device_headers(doc, salt or _settings_salt()))
     return {k: v for k, v in headers.items() if v not in ("", None)}
+
+
+def auth_headers(domain: str = "", token: str = "", json_body: bool = False) -> dict:
+    """授权链路（state / token / 账号资料 / refresh）的唯一请求头入口。"""
+    h = {
+        "Accept": "application/json",
+        "User-Agent": (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
+                       + (f" CLI/{CLI_VERSION}" if CLI_VERSION else "")),
+        "Accept-Language": accept_language_of({"auth": {"domain": domain}}),
+    }
+    if json_body:
+        h["Content-Type"] = "application/json"
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    if domain:
+        h["X-Domain"] = domain
+    return h
+
+
+def search_headers(doc: dict, agentic: bool = False) -> dict:
+    """联网搜索的唯一请求头入口（Authorization/Accept 由请求类型决定）。"""
+    auth = doc.get("auth") or {}
+    return {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {auth.get('accessToken') or ''}",
+        "Accept": "text/event-stream" if agentic else "application/json",
+        "User-Agent": (f"WorkBuddy/{APP_VERSION} WorkBuddy/{APP_VERSION}"
+                       + (f" CLI/{CLI_VERSION}" if CLI_VERSION else "")),
+    }
 
 
 def refresh_headers(doc: dict, refresh_token: str) -> dict:

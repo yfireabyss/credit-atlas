@@ -4,10 +4,11 @@ import hashlib, json, os, time
 from typing import Any
 
 from ._core import core
+from . import headers as _headers
 
 WB_CN_BASE = "https://www.codebuddy.cn"
 #: 授权链路的 UA：与官方桌面客户端同一形状（计费/对话路径也用它）。
-AUTH_UA = "WorkBuddy/5.11.6 WorkBuddy/5.11.6 CLI/2.63.2"
+AUTH_UA = _headers.auth_headers().get("User-Agent", "")
 WB_GLOBAL_BASE = "https://www.workbuddy.ai"
 WB_API_PREFIX = "/v2/plugin"
 
@@ -34,8 +35,7 @@ async def start_workbuddy_login(region: Any = "cn") -> dict[str, Any]:
             # 授权请求也要自称官方 WorkBuddy 客户端：httpx 默认发 `User-Agent: python-httpx/x.y.z`，
             # 那是「一个脚本客户端」的信号，且与我们在计费/对话路径上的自称矛盾
             # （同一枚 token 两条路径两种身份）。官方桌面版 UA 见 headers.APP_VERSION 一族。
-            headers={"Content-Type": "application/json", "Accept": "application/json",
-                     "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
+            headers=_headers.auth_headers(json_body=True),
             json={},
         )
     except Exception as exc:
@@ -67,7 +67,7 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
     try:
         status, doc = await al._request_json(
             "GET", f"{session['base']}{WB_API_PREFIX}/auth/token?state={session['state']}",
-            headers={"Accept": "application/json", "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
+            headers=_headers.auth_headers(),
         )
     except Exception:
         return {"done": False}
@@ -89,8 +89,7 @@ async def poll_workbuddy(session: dict[str, Any]) -> dict[str, Any]:
         try:
             _st, j = await al._request_json(
                 "GET", f"{session['base']}{path}",
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
-                         "X-Domain": domain, "User-Agent": AUTH_UA, "Accept-Language": "zh-CN"},
+                headers=_headers.auth_headers(domain=domain, token=access_token),
                 timeout=20.0,
             )
             p = j.get("data") if isinstance(j, dict) and isinstance(j.get("data"), dict) else {}

@@ -1,46 +1,31 @@
 """Trae 每日签到（由 Trae 供应商插件提供）。
 
-签到（`checkin_credits/claim`）与对话是**两套不同的请求头**：
-- 对话走 SOLO/agent-v3 的加密协议头（icube-ai / stable_cn）；
-- 签到必须带完整客户端头（VSCode 1.107.1 (TRAE SOLO CN) + Market/Device/Session 等），
-  其中 X-Device-Id 是**基于 user_id 确定性派生的 15 位数字**，不是凭据里 32 位 hex 的 device id。
-  带错/不带 X-Device-Id 的领取会被上游以 HTTP 200 + code 9004（参数错误）拒绝；
-  账号本身未签到却会拿到 9074（设备级限流）。
-本模块按 user_id 稳定派生 设备号 / 市场用户 id / 会话 id，并发送完整客户端头。
+所有请求头/设备身份统一由 trae_impl/identity.py 提供，本模块只做签到业务流程。
 """
 from __future__ import annotations
-import hashlib
 import json
-import struct
-import uuid
 
 import httpx
 
 from ._core import core
+from . import identity as _identity
 
 TRAE_IDE_VERSION = "0.1.52"
 TRAE_UA = "VSCode 1.107.1 (TRAE SOLO CN)"
 TRAE_MARKET_CLIENT = "VSCode 1.107.1"
+TRAE_IDE_VERSION = _identity.TRAE_IDE_VERSION
+TRAE_UA = _identity.TRAE_UA
+TRAE_MARKET_CLIENT = _identity.TRAE_MARKET_CLIENT
 
 
 def _seeded_stream(seed: str, salt: str, nbytes: int) -> bytes:
-    """确定性伪随机流：SHA256(utf8(salt:seed) ++ counterBE32)，与参考实现同算法。"""
-    prefix = f"{salt}:{seed}".encode()
-    out = bytearray()
-    counter = 0
-    while len(out) < nbytes:
-        out += hashlib.sha256(prefix + struct.pack(">I", counter)).digest()
-        counter += 1
-    return bytes(out[:nbytes])
+    return _identity._seeded_stream(seed, salt, nbytes)
 
 
 def trae_account_id(credential) -> str:
     """DSH 原生 traeAccountId：sha256(edition\0<userId>)[:24]。"""
-    edition = str((credential or {}).get("edition") or "cn")
-    fusion = (credential or {}).get("uidFusionInfo") if isinstance((credential or {}).get("uidFusionInfo"), dict) else {}
-    uid = str((fusion or {}).get("newUid") or (fusion or {}).get("businessUid")
-              or (credential or {}).get("userId") or (credential or {}).get("accountName") or "unknown")
-    return hashlib.sha256(f"{edition}\0{uid}".encode("utf-8")).hexdigest()[:24]
+    from .identity import trae_account_id as _impl
+    return _impl(credential)
 
 
 def derive_checkin_device_id(user_id: str, credential: dict | None = None) -> str:
@@ -49,48 +34,23 @@ def derive_checkin_device_id(user_id: str, credential: dict | None = None) -> st
     种子 = `trae-checkin\0<安装 deviceId>\0<账号id>`；安装 deviceId 走
     identity.resolve_trae_identity() 的唯一链路（桌面 storage → CLI 身份）。
     """
-    from .identity import resolve_trae_identity, device_id_of, checkin_device_id_of
-    ident = resolve_trae_identity(str((credential or {}).get("edition") or "cn"))
-    account_id = trae_account_id(credential) if credential else str(user_id)
-    return checkin_device_id_of(device_id_of(ident), account_id)
+    from .identity import checkin_device_id as _impl
+    return _impl(user_id, credential)
 
 
 def derive_market_user_id(user_id: str) -> str:
-    raw = bytearray(_seeded_stream(str(user_id), "market", 16))
-    raw[6] = (raw[6] & 0x0F) | 0x40
-    raw[8] = (raw[8] & 0x3F) | 0x80
-    h = raw.hex()
-    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+    from .identity import derive_market_user_id as _impl
+    return _impl(user_id)
 
 
 def derive_session_id(user_id: str) -> str:
-    return _seeded_stream(str(user_id), "sess", 32).hex()
+    from .identity import derive_session_id as _impl
+    return _impl(user_id)
 
 
 def build_checkin_headers(user_id: str, access_token: str, credential: dict | None = None) -> dict:
-    trace = uuid.uuid4().hex
-    return {
-        "Content-Type": "application/json",
-        "Accept": "*/*",
-        "Accept-Language": "zh-CN",
-        "User-Agent": TRAE_UA,
-        "Authorization": f"Cloud-IDE-JWT {access_token}",
-        "X-Market-Client-Id": TRAE_MARKET_CLIENT,
-        "X-Market-User-Id": derive_market_user_id(user_id),
-        "X-User-Region": "CN",
-        "X-Device-Id": derive_checkin_device_id(user_id, credential),
-        "X-Lgw-Req-Sdk-Type": "3",
-        "Package-Type": "stable_cn",
-        "X-Lscbd-Aid": "787976",
-        "X-Lscbd-Platform": "windows",
-        "App-Version": TRAE_IDE_VERSION,
-        "X-Tt-Trace-Id": f"00-{trace}-01",
-        "Vscode-Sessionid": derive_session_id(user_id),
-        "X-Request-Id": str(uuid.uuid4()),
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "no-cors",
-        "Sec-Fetch-Site": "none",
-    }
+    from .identity import checkin_headers
+    return checkin_headers(user_id, access_token, credential)
 
 
 async def _post(client: httpx.AsyncClient, url: str, headers: dict, timeout: float = 30.0) -> httpx.Response:

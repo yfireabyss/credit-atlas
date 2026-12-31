@@ -62,23 +62,8 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
             host = str(cred.get("host") or "").replace("https://", "").replace("http://", "")
             global_ = host.endswith("trae.ai")
             base = TRAE_SG_CHAT_BASE if global_ else TRAE_CN_CHAT_BASE
-            req_id = str(uuid.uuid4())
-            trace = req_id.replace("-", "")[:32]
-            uid = str(cred.get("userId") or "")
-            from .identity import resolve_trae_identity, identity_headers
-            _dev = identity_headers(resolve_trae_identity(str(cred.get("edition") or "cn")))
-            headers = {
-                "Authorization": f"Cloud-IDE-JWT {cred.get('accessToken')}",
-                "X-Ide-Token": cred.get("accessToken"), "x-plugin-channel": "icube-ai",
-                "User-Agent": f"Trae/{TRAE_VERSION}", "x-app-id": TRAE_APP_ID,
-                **_dev,
-                "x-device-type": "linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
-                "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
-                "x-ide-version-type": "stable", "x-custom-trace-id": trace,
-                "x-flow-traceparent": f"04-{trace}-{trace[:16]}-01", "request-traffic-type": "prod",
-                "Content-Type": "application/json", "X-Cloudide-Token": cred.get("accessToken"),
-                "x-uid": uid, "x-request-id": req_id, "x-trae-request-id": req_id, "Accept": "application/json",
-            }
+            from .identity import rates_headers
+            headers = rates_headers(cred)
             merged: dict[str, float] = {}
             contexts: dict[str, dict] = {}
             any_ok = False

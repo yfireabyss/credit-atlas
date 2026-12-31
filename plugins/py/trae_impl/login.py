@@ -93,10 +93,10 @@ async def start_trae_login(_region: Any = None) -> dict[str, Any]:
     trace_id = str(uuid.uuid4())
     # 设备身份只走 identity.resolve_trae_identity()（桌面 storage.json → CLI 身份），
     # 与 DSH 原生 Trae 插件同一条链路；不再随机生成。
-    from .identity import resolve_trae_identity, device_id_of, machine_id_of
-    _ident = resolve_trae_identity("cn")
-    machine_id = machine_id_of(_ident)
-    device_id = device_id_of(_ident)
+    from .identity import login_device_params
+    _dev = login_device_params("cn")
+    machine_id = _dev["machine_id"]
+    device_id = _dev["device_id"]
     try:
         device_priv, device_pub = _gen_device_key()
     except Exception:  # 无 cryptography 时退化为不带公钥（老流程）
@@ -308,8 +308,9 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
     }
     base_host = str(session.get("exchangeHost") or TRAE_HOST).rstrip("/")
     try:
+        from .identity import login_headers
         status, doc = await al._request_json("POST", f"{base_host}{TRAE_EXCHANGE_PATH}",
-                                             headers={"Content-Type": "application/json", "Accept": "application/json"},
+                                             headers=login_headers("exchange"),
                                              json=body)
     except Exception as exc:
         return {"done": True, "error": f"Trae 换取令牌请求失败：{str(exc)[:120]}"}
@@ -333,8 +334,7 @@ async def poll_trae(session: dict[str, Any]) -> dict[str, Any]:
     try:
         _st, j = await al._request_json(
             "POST", f"{TRAE_HOST}/cloudide/api/v3/trae/GetUserInfo",
-            headers={"Content-Type": "application/json", "Accept": "application/json",
-                     "Authorization": f"Cloud-IDE-JWT {token}", "x-cloudide-token": token},
+            headers=login_headers("userinfo", token),
             json={"ReqSource": "IDE", "IDEVersion": TRAE_APP_VERSION, "GetUIDFusionInfo": True},
             timeout=20.0,
         )

@@ -334,8 +334,7 @@ def on_load(ctx):
             uid = str((acc or {}).get("accountId") or "")
             if not salt or not uid:
                 return {}
-            return {"machineId": _hd.derive_device_id(uid, "machine", salt),
-                    "sessionId": _hd.derive_device_id(uid, "session", salt)}
+            return _hd.device_identity_pair(uid, salt)
         except Exception as exc:
             _log_error("workbuddy_device_identity_failed", exc)
             return {}

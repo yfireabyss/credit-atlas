@@ -69,6 +69,14 @@ HEADERS = {
 }
 
 
+def anonymous_headers(extra: dict | None = None) -> dict:
+    """未登录（取验证码图/HIF 等）请求的统一身份头入口。"""
+    h = dict(HEADERS)
+    if extra:
+        h.update(extra)
+    return h
+
+
 # ---------- 客户端认证头 x-hif-leim / x-hif-dliq ----------
 # 真机在 completion 请求上带这两个头，值由站点自己的认证主机发（TTL 600s），
 # 不是签名字，直接取即可；取不到就省略（照常发请求）。
@@ -87,12 +95,7 @@ async def _hif_headers() -> dict:
                 out[f"x-hif-{key}"] = val
                 continue
             try:
-                r = await c.get(url, headers={
-                    "accept": "*/*", "accept-language": "zh-CN", "origin": API,
-                    "referer": API + "/", "user-agent": HEADERS["user-agent"],
-                    "x-client-version": HEADERS["x-client-version"],
-                    "x-client-platform": "web", "x-client-bundle-id": "com.deepseek.chat",
-                })
+                r = await c.get(url, headers=anonymous_headers())
                 j = r.json()
                 v = str(((j.get("data") or {}).get("biz_data") or {}).get("value") or "").strip()
                 if v:

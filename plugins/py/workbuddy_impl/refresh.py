@@ -15,6 +15,7 @@ import time
 import httpx
 
 from ._core import core
+from . import headers as _headers
 
 
 
@@ -136,15 +137,7 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
             continue
 
         base = _base_of(au.get("domain") or "")
-        headers = {
-            "Accept": "application/json, text/plain, */*",
-            "X-Requested-With": "XMLHttpRequest",
-            "Origin": base,
-            "Referer": f"{base}/",
-            "User-Agent": "WorkBuddy",
-            "X-Refresh-Token": str(au.get("refreshToken") or ""),
-            "X-Auth-Refresh-Source": "workbuddy",
-        }
+        headers = _headers.refresh_headers(doc, str(au.get("refreshToken") or ""))
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(f"{base}/v2/plugin/auth/token/refresh", headers=headers)
