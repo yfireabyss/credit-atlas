@@ -247,3 +247,74 @@ def test_free_model_all_accounts_exhausted_returns_free_quota_exhausted():
     # 纯频率限制（不是额度用尽）仍报限流
     assert gateway._public_upstream_error("HTTP 429 频率限制",
                                            {"binding": {"creditMultiplier": 0}})[2] == "rate_limited"
+
+
+# ── 健康度 vs 不可用清单：两回事 ───────────────────────────────────────────
+
+def test_account_health_ignores_model_level_records(tmp_path, monkeypatch):
+    """账号某个模型额度用尽/限流（模型级记录）不影响账号健康度。"""
+    _setup(tmp_path, monkeypatch)
+    from app import accounts as acc_mod
+    a = {"id": "a1", "platform": "workbuddy", "account": "acc-a1", "healthy": True,
+         "status": "active", "lastProbeAt": "2026-12-31T01:00:00.000Z"}
+    data = {"accountAvailability": {
+        av.make_key(a, "hy4.1-flash"): {
+            "platform": "workbuddy", "accountId": "a1", "modelKey": "hy4.1-flash",
+            "reason": "rate_limit", "recoverAtMs": int(time.time() * 1000) + 3600000,
+        },
+    }}
+    h = acc_mod.account_health(a, data)
+    assert h["state"] == "healthy" and h["healthy"] is True and h["usable"] is True
+
+
+def test_account_health_marks_account_unhealthy_on_account_level_record(tmp_path, monkeypatch):
+    """账号级记录（积分用尽 balance / 凭据失效 auth / 禁言）才让账号不健康。"""
+    _setup(tmp_path, monkeypatch)
+    from app import accounts as acc_mod
+    a = {"id": "a1", "platform": "workbuddy", "account": "acc-a1", "healthy": True,
+         "status": "active", "lastProbeAt": "2026-12-31T01:00:00.000Z"}
+    av.mark_unavailable(a, None, "balance", "insufficient balance", int(time.time() * 1000) + 3600000, scope="account")
+    h = acc_mod.account_health(a, {"accountAvailability": av.availability_map()})
+    assert h["state"] == "invalid" and h["healthy"] is False
+
+
+def test_account_health_failure_cooldown_is_not_unhealthy(tmp_path, monkeypatch):
+    """轮换失败阈值冷却是调度层让位，不是账号不健康。"""
+    _setup(tmp_path, monkeypatch)
+    from app import accounts as acc_mod
+    a = {"id": "a1", "platform": "workbuddy", "account": "acc-a1", "healthy": True,
+         "status": "active", "lastProbeAt": "2026-12-31T01:00:00.000Z",
+         "cooldownUntil": int(time.time() * 1000) + 600000, "cooldownReason": "failure"}
+    h = acc_mod.account_health(a, {"accountAvailability": {}})
+    assert h["healthy"] is True and h["usable"] is False and h["state"] == "healthy"
+
+
+def test_trae_paid_plan_402_is_model_gate_not_balance():
+    """Trae 402「套餐不覆盖该模型」是模型级门禁，不是余额不足，不能把账号踢出轮换。"""
+    msg = ('HTTP 402 · 402: {"message":"Trae requires a paid plan for this model; '
+           'the current account\'s plan does not cover it · plan 5 · Trae code 1005"}')
+    assert av.classify_failure(msg) == "model_gate"
+    assert gateway._is_balance_error(msg) is False
+    assert gateway._upstream_gate_code(msg) == 1005
+    assert gateway._public_upstream_error(msg, {})[2] == "model_plan_required"
+
+
+def test_model_gate_marks_only_account_model_scope(tmp_path, monkeypatch):
+    """模型门禁只写「账号+该模型」的不可用记录，不写账号级。"""
+    _setup(tmp_path, monkeypatch)
+    a = _acc()
+    msg = 'Trae agent-v3 流内错误：{"code": 1005, "message": "", "extra": "{\\"plan\\":5}"}'
+    gateway._note_unavailable(a, "seed-code", msg, {"binding": {"creditMultiplier": 0}})
+    data = {"accountAvailability": av.availability_map()}
+    assert av.make_key(a, None, "account") not in data["accountAvailability"]
+    assert av.blocked(data, a, "seed-code") is not None
+    assert av.blocked(data, a, "other-model") is None
+
+
+def test_free_model_quota_text_not_account_balance():
+    """免费模型「额度已用尽」是模型级 rate_limit，不是账号级 balance。"""
+    msg = ('WorkBuddy HTTP 429 · {"error":{"data":{"code":14018,'
+           '"msg":"额度已用尽，请访问以下链接，购买加量包以获取更多额度"}}}')
+    assert av.classify_failure(msg) == "balance"   # 14018 明确是账号积分用尽
+    # 但只有「额度已用尽」没有 14018 的免费模型场景按 rate_limit（模型级）
+    assert av.classify_failure("模型额度已用尽") == "rate_limit"

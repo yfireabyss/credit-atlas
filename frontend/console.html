@@ -654,7 +654,7 @@ async function renderAccounts(){
   // 与后端必然不一致，页面就会出现两个不一样的「今日积分」。
   var ovCheckins={};try{var ovRaw=await api('/api/platform/overview');ovCheckins=(ovRaw&&ovRaw.checkins)||{}}catch(e){}
   var enabled=cache.accounts.filter(function(a){return a.enabled!==false}).length;
-  var healthy=cache.accounts.filter(function(a){return a.usable===true}).length;
+  var healthy=cache.accounts.filter(function(a){return a.accountHealthy===true}).length;
   var expiring=cache.accounts.filter(function(a){return a.expiringSoon===true||(a.expiresAtMs&&a.expiresAtMs>Date.now()&&a.expiresAtMs-Date.now()<=7*86400000)}).length;
   var h=pageHead('账号管理','添加账号、可用性检测、重新授权、续期、删除、启停、路由权重、自动管理与签到都在这一页管理。','<button class="btn primary" data-action="add-account">'+icon('plus')+'添加账号</button><button class="btn" data-action="probe-all-accounts">'+icon('shield')+'一键检测全部账号</button><button class="btn" data-action="run-checkins">'+icon('play')+'全部账号签到</button><button class="btn" data-action="refresh-view">'+icon('refresh')+'刷新状态</button>');
   var cards='<article class="card kpi" style="--accent:var(--blue)"><div class="kpi-top"><span>账号总数</span><i class="kpi-icon">'+icon('accounts')+'</i></div><div class="kpi-value" id="kpi-account-total">'+fmt(cache.accounts.length)+'</div><div class="kpi-foot"><b id="kpi-account-enabled">'+fmt(enabled)+'</b> 个已启用</div></article>'
@@ -812,7 +812,7 @@ function updateAccountKpis(){
   var set=function(id,v){var el=document.getElementById(id);if(el)el.textContent=fmt(v)};
   set('kpi-account-total',list.length);
   set('kpi-account-enabled',list.filter(function(a){return a.enabled!==false}).length);
-  set('kpi-account-healthy',list.filter(function(a){return a.usable===true}).length);
+  set('kpi-account-healthy',list.filter(function(a){return a.accountHealthy===true}).length);
   set('kpi-account-expiring',list.filter(function(a){return a.expiringSoon===true||(a.expiresAtMs&&a.expiresAtMs>now&&a.expiresAtMs-now<=7*86400000)}).length);
   set('kpi-account-refreshable',list.filter(function(a){return a.refreshable===true}).length);
 }

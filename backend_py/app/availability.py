@@ -424,38 +424,72 @@ def reset_all() -> int:
     return n[0]
 
 
+def has_model_gate_code(msg: str) -> bool:
+    """模型级门禁码（套餐未覆盖 1005 / 模型不可用 4023 / 该路由不支持 4001）。
+
+    这类错误只说明「这个账号不能用这个模型」，与账号本身是否健康、是否有积分无关：
+    只把该账号该模型记入不可用清单，绝不能把整个账号踢出轮换。
+    """
+    import re as _re
+    text = str(msg or "")
+    if _re.search(r"(?:Trae\s+)?code\s*[:=]?\s*(1005|4023|4001)\b", text, _re.I):
+        return True
+    if _re.search(r'["\']code["\']\s*:\s*(1005|4023|4001)\b', text):
+        return True
+    if "model config not found" in text or "is unavailable for current mode" in text:
+        return True
+    if "requires a paid plan for this model" in text or "plan does not cover it" in text:
+        return True
+    return False
+
+
 def classify_failure(msg: str) -> str:
-    """把上游失败归类：rate_limit / auth / balance / muted / transient。"""
+    """把上游失败归类：rate_limit / auth / balance / muted / transient / model_gate。
+
+    粒度规则（用户硬要求）：
+    - 只有上游明确说「账号积分/余额用尽」才把整个账号记入不可用清单（balance → 账号级）；
+    - 其余任何错误（单模型额度用尽、限流、模型门禁、临时失败）都只影响「该账号+该模型」；
+    - 账号被上游封控（WorkBuddy 11140）属于账号级。
+    """
     text = str(msg or "")
     lower = text.lower()
-    # WorkBuddy 账号级风控：HTTP 403 + code=11140 + displayMsg「账号存在异常行为，已被限制使用」。
-    # 与 DSH 原生插件的 account_restricted 同义：账号级、不可自愈，只有重新授权/申诉才有机会，
-    # 不能按模型级 403 处理（那样会把整池账号轮流打一圈）。
+    # 1) 模型级门禁（1005 套餐不覆盖 / 4023 模型不可用 / 4001 路由不支持）：
+    #    必须最先判，否则 402 会被下面的 balance 关键词吞掉，把整个账号踢出轮换。
+    if has_model_gate_code(text):
+        return "model_gate"
+    # 2) WorkBuddy 账号级风控：HTTP 403 + code=11140 + 「账号存在异常行为，已被限制使用」。
     if is_account_restricted(text):
         return "auth"
-    # 先判「账号整体没积分」：各平台常把它包在 429 里返回（如 WorkBuddy code=14018「额度已用尽」），
-    # 必须先于限流判定，否则会被误判成模型级限流、其余收费模型仍被继续打。
-    if ("额度已用尽" in text or "额度用尽" in text or "积分已用尽" in text or "余额已用尽" in text
+    # 3) 账号整体没积分（余额不足 / 积分用尽）→ 账号级 balance。
+    #    至少要有明确的余额/积分语义；不能光凭 HTTP 402 就判（Trae 1005 也返回 402）。
+    if ("insufficient_balance" in lower or "insufficient balance" in lower
+            or "insufficient_quota" in lower
+            or "余额不足" in text or "额度不足" in text or "积分不足" in text
+            or "积分已用尽" in text or "余额已用尽" in text
+            or "insufficient credit" in lower
             or '"code":14018' in text or '"code": 14018' in text or "购买加量包" in text
-            or "402" in text or "insufficient_balance" in lower or "insufficient balance" in lower
-            or "1008" in text or "额度不足" in text or "余额不足" in text):
+            or "1008" in text):
         return "balance"
-    # access_rejected [U002]：上游端点级拒绝（请求特征/流量画像被拒），既不是额度用尽也不是
-    # 凭据失效，也不是「这个账号+模型被限流」——冻结 30 分钟会把该模型在所有账号上一起打死。
-    # 按临时失败处理：短冷却后自动重试，不写长冻结。
+    # 4) 免费模型的口径「额度已用尽」＝该模型今日额度用完（模型级），不是账号没积分。
+    if "额度已用尽" in text or "额度用尽" in text:
+        return "rate_limit"
+    # 5) 端点级拒绝 access_rejected [U002]：请求级问题，不冻结、不写不可用。
     if "access_rejected" in lower:
         return "transient"
-    # 先判限流：Trae 4011 / access_rejected 带 401/403 但属限流
-    if ("4011" in text or "access_rejected" in lower or "429" in text
-            or "频率" in text or "限流" in text or "rate limit" in lower
-            or "too many requests" in lower or "ratelimit" in lower):
+    # 6) 频率限制（429 / 6004 / 4011）。
+    if ("4011" in text or "429" in text or "频率" in text or "限流" in text
+            or "rate limit" in lower or "too many requests" in lower or "ratelimit" in lower):
         return "rate_limit"
+    # 7) 平台禁言（账号级处罚）。
     if "禁言" in text or "muted" in lower:
         return "muted"
+    # 8) 凭据失效（401 / invalid token / invalid_token / 1001）。
     if ("401" in text or "403" in text or "unauthorized" in lower or "invalid token" in lower
-            or "invalid access token" in lower or "invalid_grant" in lower or "invalid api key" in lower
-            or "authentication failed" in lower or "凭据失效" in text or "登录失效" in text
-            or "未登录" in text or "please login" in lower or "forbidden" in lower):
+            or "invalid_token" in lower or "invalid access token" in lower or "invalid_grant" in lower
+            or "invalid api key" in lower or "authentication failed" in lower
+            or "凭据失效" in text or "登录失效" in text or "未登录" in text
+            or "please login" in lower or "forbidden" in lower or "code=1001" in lower
+            or "not able to authenticate" in lower):
         return "auth"
     return "transient"
 

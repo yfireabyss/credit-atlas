@@ -201,36 +201,34 @@ def _account_phone(acc: dict, pmap: dict) -> str:
 
 
 def account_health(acc: dict, data: dict | None = None, now_ms: int | None = None) -> dict:
-    """账号「实际可不可用」的统一口径（后端唯一计算处，前端只读结果）。
+    """账号「健康度」的唯一计算处（前端只读结果）。
 
-    不能只看 ``healthy`` 字段：它是上一次探活（且常是 billing 探活）的残留，
-    可能同时出现「healthy=true 但账号级 chat auth 记录仍在」「禁言冷却未到期」
-    「凭据已过期」「已停用」等情况。真正参与轮换的条件与 gateway._account_dead +
-    availability.blocked 保持一致。
+    **健康度回答的是账号本身还能不能用，与「账号-模型不可用清单」是两回事**：
+    - 模型级记录（某账号某个模型额度用尽/限流/模型门禁）不影响账号健康度，账号仍是健康的；
+    - 只有账号本身被上游封控/失效才算不健康：凭据缺失、已停用、凭据过期、
+      账号级凭据失效（401）、账号级积分用尽（balance）、平台禁言/账号受限（muted/blocked）。
 
-    返回 {"state": healthy|unprobed|invalid|cooldown|expired|disabled|absent|unknown,
-          "usable": bool, "reason": str}
+    轮换失败阈值冷却（cooldownReason=failure）只是调度层的临时让位，不是账号不健康：
+    此时 `healthy` 仍为 True，但 `usable` 为 False（暂时不参与轮换）。
+
+    返回 {"state": healthy|unprobed|invalid|expired|disabled|absent|unknown,
+          "healthy": bool, "usable": bool, "reason": str}
     """
     now = int(now_ms if now_ms is not None else time.time() * 1000)
     if not isinstance(acc, dict):
-        return {"state": "unknown", "usable": False, "reason": ""}
+        return {"state": "unknown", "healthy": False, "usable": False, "reason": ""}
     if acc.get("present") is False:
-        return {"state": "absent", "usable": False, "reason": "凭据缺失"}
+        return {"state": "absent", "healthy": False, "usable": False, "reason": "凭据缺失"}
     if acc.get("enabled", True) is False:
-        return {"state": "disabled", "usable": False, "reason": "已停用"}
-    try:
-        cd = int(acc.get("cooldownUntil") or 0)
-    except Exception:
-        cd = 0
-    if cd > now:
-        return {"state": "cooldown", "usable": False,
-                "reason": str(acc.get("cooldownReason") or "冷却中")}
+        return {"state": "disabled", "healthy": False, "usable": False, "reason": "已停用"}
     try:
         exp = int(acc.get("expiresAtMs") or 0)
     except Exception:
         exp = 0
     if exp and exp <= now:
-        return {"state": "expired", "usable": False, "reason": "凭据已过期"}
+        return {"state": "expired", "healthy": False, "usable": False, "reason": "凭据已过期"}
+    # 账号级不可用记录（modelKey="*"）：只有账号级记录才影响健康度。
+    # 模型级记录（该账号某个模型不可用）只影响那个模型的轮换，账号本身仍然健康。
     if isinstance(data, dict):
         try:
             from . import availability as _av
@@ -239,22 +237,36 @@ def account_health(acc: dict, data: dict | None = None, now_ms: int | None = Non
             if isinstance(rec, dict):
                 reason = str(rec.get("reason") or "")
                 until = int(rec.get("recoverAtMs") or 0)
-                if reason == "auth" or until == 0 or until > now:
-                    label = {"auth": "凭据或账号失效", "balance": "额度不足", "muted": "平台禁言"}.get(reason, reason or "不可用")
+                if until == 0 or until > now:
+                    label = {"auth": "凭据或账号失效", "balance": "积分已用尽",
+                             "muted": "平台禁言", "blocked": "账号受限"}.get(reason, reason or "不可用")
                     detail = str(rec.get("error") or "").strip()
-                    return {"state": "invalid", "usable": False,
+                    return {"state": "invalid", "healthy": False, "usable": False,
                             "reason": label + (("：" + detail[:160]) if detail else "")}
         except Exception:
             pass
+    # 账号级冷却：平台禁言（muted）属于被封控 → 不健康；轮换失败阈值冷却（failure）只是
+    # 调度让位，账号本身健康。
+    try:
+        cd = int(acc.get("cooldownUntil") or 0)
+    except Exception:
+        cd = 0
+    cd_reason = str(acc.get("cooldownReason") or "")
+    if cd > now and cd_reason == "muted":
+        return {"state": "invalid", "healthy": False, "usable": False,
+                "reason": "平台禁言：" + str(acc.get("lastProbeError") or "")[:160]}
     status = str(acc.get("status") or "").strip().lower()
     if acc.get("healthy") is False or status in ("invalid", "expired", "disabled"):
-        return {"state": "invalid", "usable": False,
+        return {"state": "invalid", "healthy": False, "usable": False,
                 "reason": str(acc.get("lastProbeError") or acc.get("lastError") or "账号状态异常")[:200]}
     if acc.get("healthy") is True:
         if not acc.get("lastProbeAt"):
-            return {"state": "unprobed", "usable": False, "reason": "尚未检测"}
-        return {"state": "healthy", "usable": True, "reason": ""}
-    return {"state": "unknown", "usable": False, "reason": str(acc.get("status") or "")}
+            return {"state": "unprobed", "healthy": False, "usable": False, "reason": "尚未检测"}
+        cooling = cd > now
+        return {"state": "healthy", "healthy": True, "usable": not cooling,
+                "reason": ("轮换冷却中" if cooling else "")}
+    return {"state": "unknown", "healthy": False, "usable": False,
+            "reason": str(acc.get("status") or "")}
 
 
 def _decorate_accounts(accounts: list, data: dict | None = None) -> list:
@@ -281,7 +293,8 @@ def _decorate_accounts(accounts: list, data: dict | None = None) -> list:
         row["displayName"] = phone or row.get("account") or row.get("accountId") or row.get("id") or ""
         h = account_health(row, data, now_ms)
         row["healthState"] = h["state"]
-        row["usable"] = h["usable"]
+        row["accountHealthy"] = h["healthy"]   # 账号本身是否健康（稳态，不受轮换冷却影响）
+        row["usable"] = h["usable"]            # 此刻能否参与轮换（含冷却让位）
         row["healthReason"] = h["reason"]
         out.append(row)
     return out

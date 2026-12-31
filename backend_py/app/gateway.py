@@ -203,8 +203,12 @@ def _upstream_gate_code(msg: str) -> int | None:
     m = re.search(r'"code"\s*:\s*(1005|4023|4001)\b', text)
     if m:
         return int(m.group(1))
+    if re.search(r'\bcode\s*[:=]\s*(1005|4023|4001)\b', text, re.I):
+        return int(re.search(r'\bcode\s*[:=]\s*(1005|4023|4001)\b', text, re.I).group(1))
     if "model config not found" in text or "is unavailable for current mode" in text:
         return 4023
+    if "requires a paid plan for this model" in text or "plan does not cover it" in text:
+        return 1005
     return None
 
 
@@ -268,7 +272,12 @@ def _note_unavailable(acc: dict, model_id: str, msg: str, entry: dict | None = N
         settings = (_gp() or {}).get("settings") or {}
         now_ms = int(time.time() * 1000)
         scope = "model"
-        if kind == "rate_limit":
+        if kind == "model_gate":
+            # 模型级门禁（套餐不覆盖 / 该模型对本账号不可用）：只影响该账号+该模型，
+            # 账号本身仍健康、其它模型照常轮换。冻结 6 小时（不会自动变好，等套餐/目录变化）。
+            scope = "model"
+            recover_ms = now_ms + int(settings.get("modelGateCooldownMs") or 6 * 3600 * 1000)
+        elif kind == "rate_limit":
             recover_ms = _parse_reset_simple(msg) or (now_ms + int(settings.get("accountModelCooldownMs") or 1800000))
         elif kind == "muted":
             scope = "account"
@@ -335,13 +344,30 @@ def _mark_account_cooldown(acc: dict, until_ms: int | None, reason: str = "muted
 
 
 def _is_balance_error(msg: str) -> bool:
-    """上游返回额度不足（402 / insufficient_balance / 1008）：可与普通 401 区分，避免被后续无效账号覆盖。"""
+    """上游返回「账号积分/余额用尽」（402 insufficient_balance / 1008 / 积分已用尽）。
+
+    注意：**不能只凭 HTTP 402 判定**——Trae 1005「套餐不覆盖该模型」也是 402，
+    那是模型级门禁不是余额不足；免费模型的「额度已用尽」是该模型今日额度用完（模型级）。
+    """
     m = str(msg or "")
     lower = m.lower()
-    return ("402" in m or "insufficient_balance" in lower or "insufficient balance" in lower
-            or "1008" in m or "额度不足" in m or "余额不足" in m
-            or "额度已用尽" in m or "额度用尽" in m or "积分已用尽" in m or "余额已用尽" in m
-            or '"code":14018' in m or '"code": 14018' in m or "购买加量包" in m)
+    if _model_gate_error(m):
+        return False
+    return ("insufficient_balance" in lower or "insufficient balance" in lower
+            or "insufficient_quota" in lower or "insufficient credit" in lower
+            or "余额不足" in m or "额度不足" in m or "积分不足" in m
+            or "积分已用尽" in m or "余额已用尽" in m
+            or '"code":14018' in m or '"code": 14018' in m or "购买加量包" in m
+            or "1008" in m)
+
+
+def _model_gate_error(msg: str) -> bool:
+    """模型级门禁（套餐未覆盖 / 该模型对本账号不可用）：只算该账号该模型不可用，不是账号没积分。"""
+    try:
+        from . import availability as _av
+        return _av.has_model_gate_code(msg)
+    except Exception:
+        return False
 
 
 _DEAD_STATUS = {"disabled", "invalid", "expired"}
@@ -904,6 +930,13 @@ async def _relay_provider(request: Request, vkey: dict, entry: dict, model: str,
                 log_request(vkey.get("id"), platform_id, model, 402, int((time.monotonic() - started) * 1000),
                             path=path, error="所有账号额度不足", owner=vkey.get("owner"))
                 raise RelayError(402, "上游账号额度不足，请充值或切换账号", "insufficient_balance")
+            if "model_gate" in reasons:
+                # 模型级门禁（套餐不覆盖 / 该模型对本账号不可用）：所有账号都不支持这个模型，
+                # 换账号也没用 —— 明确告诉用户是套餐/模型问题，别报「账号失效」。
+                log_request(vkey.get("id"), platform_id, model, 403, int((time.monotonic() - started) * 1000),
+                            path=path, error="所有账号均无权使用该模型（套餐门禁）", owner=vkey.get("owner"))
+                raise RelayError(403, "当前账号套餐不覆盖该模型（模型级门禁），请更换模型或升级账号套餐",
+                                 "model_plan_required")
             accounts = []
     except RelayError:
         raise
