@@ -56,7 +56,7 @@ python3 scripts/gen_manifest.py --verify
 - 立即刷新费率：`POST /api/platform/rates/refresh`。
 - 立即续期：`POST /api/platform/accounts/{id}/refresh`（无 refreshToken 返回 `409`）、`POST /api/platform/accounts/refresh`（`{"force":true}` 全量）。
 - 立即保活：`POST /api/platform/accounts/keepalive/run`（`{"force":true}` 忽略空闲判定）。
-- 立即热加载插件：`POST /api/hot-reload/apply`（`{"dryRun":true}` 预演）；也可直接改宿主 `plugins/py/*.py`，2～10 秒内自动生效。
+- 立即热加载插件：`POST /api/hot-reload/apply`（`{"dryRun":true}` 预演）；也可直接改宿主 `plugins/<插件id>/backend/plugin.py`，2～10 秒内自动生效。
 - 查看错误：`GET /api/logs/errors?scope=core|plugin&plugin_id=<id>&limit=100`、`GET /api/poll/history`、`/health` 的插件摘要与容器日志 `[poll error]`。
 
 ## 5. 账号与凭据维护
@@ -107,6 +107,6 @@ python3 scripts/gen_manifest.py --verify
 
 ## 9. 部署注意事项（scp 与镜像构建）
 
-用 `scp` 传源码到部署主机时属主会变成 `root` 且权限 `600`，镜像构建读不到会出现 0 字节文件并导致 `ImportError/AttributeError`。若确需传文件，之后必须 `chmod 644` 所有新/改的 `backend_py/app/*.py`、`plugins/py/**/*.py`；构建前 `find backend_py/app -name '*.py' -size 0` 自查。正式部署统一走 `scripts/update.sh`。
+用 `scp` 传源码到部署主机时属主会变成 `root` 且权限 `600`，镜像构建读不到会出现 0 字节文件并导致 `ImportError/AttributeError`。若确需传文件，之后必须 `chmod 644` 所有新/改的 `backend_py/app/*.py`、`plugins/<插件id>/backend/**/*.py`；构建前 `find backend_py/app -name '*.py' -size 0` 自查。正式部署统一走 `scripts/update.sh`。
 
 **绝不能 `rm -rf` 部署目录下的 `plugins/` 或 `frontend/`**：这两个目录是容器的 bind mount 挂载点，删掉会让容器内的挂载变成已删除 inode，容器里目录瞬间为空、插件全部加载失败。`update.sh` 的 `replace_dir()` 已改为保留目录 inode、只替换内部内容。

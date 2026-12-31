@@ -6,15 +6,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
-PLUGINS_PY = ROOT / "plugins" / "py"
+PLUGINS_PY = ROOT / "plugins"
 
 HARDCODED_IP = re.compile(r"172\.19\.|192\.168\.(?:188\.11|1\.5)")
 
 
 def test_console_html_exists_and_same_origin():
-    html_file = FRONTEND / "console.html"
-    assert html_file.is_file() and html_file.stat().st_size > 10000
-    html = html_file.read_text(encoding="utf-8")
+    html_file = FRONTEND / "index.html"
+    assert html_file.is_file() and html_file.stat().st_size > 1000
+    assert (FRONTEND / "js" / "app.js").stat().st_size > 10000
+    html = html_file.read_text(encoding="utf-8") + (FRONTEND / "js" / "app.js").read_text(encoding="utf-8")
     # boot 为 JSON 对象，同源 apiBase 为空字符串（等价于 apiBase:""）
     assert ('apiBase:""' in html) or ('"apiBase":""' in html)
     assert 'window.__ATLAS_BOOT__={"adminUser":"管理员","apiBase":""}' in html
@@ -39,7 +40,7 @@ def _load_plugin(path: Path):
 
 
 def _plugin_files():
-    return sorted(p for p in PLUGINS_PY.glob("*.py") if p.name != "__init__.py")
+    return sorted(p for p in PLUGINS_PY.glob("*/backend/plugin.py"))
 
 
 def test_python_plugins_import_and_contract():
@@ -91,7 +92,7 @@ def test_python_plugins_on_load_registers_expected_route():
 
 def test_reauthorize_requires_typed_confirmation():
     """重新授权必须先二次确认：输入「确认」二字并点击确定按钮后才继续。"""
-    html = (FRONTEND / "console.html").read_text(encoding="utf-8")
+    html = (FRONTEND / "index.html").read_text(encoding="utf-8") + (FRONTEND / "js" / "app.js").read_text(encoding="utf-8")
     assert "function confirmReauthorizeTyping" in html
     # 入口在 openReauthorizeModal 中先调用确认，未确认直接返回
     idx = html.index("async function openReauthorizeModal")

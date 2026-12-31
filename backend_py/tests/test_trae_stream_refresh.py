@@ -7,7 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def _load_pkg(name="trae_impl"):
-    """按真实包方式加载 plugins/py/trae_impl（让相对 import 生效）。"""
+    """按真实包方式加载 plugins/trae/backend/trae_impl（让相对 import 生效）。"""
     import importlib
     p = str(ROOT.parent / "plugins" / "py")
     if p not in sys.path:

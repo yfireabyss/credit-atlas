@@ -1,0 +1,14 @@
+{
+  "id": "analytics",
+  "name": "Token 与积分统计插件",
+  "version": "1.0.0",
+  "description": "用量分析、余额账本、积分明细与到期统计",
+  "capabilities": [
+    "usage",
+    "credits",
+    "balances"
+  ],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

@@ -5,7 +5,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
 from workbuddy_impl import tokens
 
 
@@ -35,7 +35,7 @@ def test_plugin_registers_count_tokens_hook():
     import importlib.util
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
-    spec = importlib.util.spec_from_file_location("wb_ct_under_test", root / "plugins" / "py" / "workbuddy.py")
+    spec = importlib.util.spec_from_file_location("wb_ct_under_test", root / "plugins" / "workbuddy" / "backend" / "plugin.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     box = {}

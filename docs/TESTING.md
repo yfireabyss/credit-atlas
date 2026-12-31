@@ -16,7 +16,7 @@ python3 scripts/gen_manifest.py --verify # 源码指纹校验
 4. `scripts/check_openapi.py` 校验 `docs/openapi.yaml` 结构（`openapi: 3.0.3` + 关键路径）；
 5. 硬编码容器/宿主 IP 检查（`172.19.`、`192.168.188.11`、`192.168.1.5`）；
 6. `pytest -q backend_py/tests`；
-7. `scripts/check_console_api.py` 前端控制台调用覆盖（扫描 `frontend/console.html` 的 `/api/*`，与 `api.py`、`routers/*.py`、`plugins/py/*.py` 的路由比对）。
+7. `scripts/check_console_api.py` 前端控制台调用覆盖（扫描 `frontend/index.html（拆分为 css/app.css、css/bt-layout.css、js/app.js、js/nav.js）` 的 `/api/*`，与 `api.py`、`routers/*.py`、`plugins/<插件id>/backend/plugin.py` 的路由比对）。
 
 当前基线：**396 passed / 2 skipped**。
 

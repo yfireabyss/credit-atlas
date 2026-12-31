@@ -14,11 +14,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-PLUGINS = Path(__file__).resolve().parents[2] / "plugins" / "py"
+PLUGINS = Path(__file__).resolve().parents[2] / "plugins" / "plugin-manager" / "backend"
 if str(PLUGINS) not in sys.path:
     sys.path.insert(0, str(PLUGINS))
 
-import plugin_manager as pm_plugin  # noqa: E402
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("plugin_manager", str(PLUGINS / "plugin.py"))
+pm_plugin = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(pm_plugin)
 
 
 class _Cache:
@@ -172,7 +175,7 @@ def test_admin_guard_and_self_protection():
     import asyncio
 
     mod = plugin_manager_mod = None
-    spec = __import__("importlib.util").util.spec_from_file_location("pm_plugin_mod", str(PLUGINS / "plugin_manager.py"))
+    spec = __import__("importlib.util").util.spec_from_file_location("pm_plugin_mod", str(PLUGINS / "plugin.py"))
     m = __import__("importlib.util").util.module_from_spec(spec)
     spec.loader.exec_module(m)
 

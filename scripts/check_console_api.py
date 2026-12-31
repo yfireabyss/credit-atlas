@@ -15,11 +15,12 @@ if os.path.isdir(routers_dir):
             rsrc = open(os.path.join(routers_dir, fn), encoding="utf-8").read()
             routes.update(re.findall(r'@router\.(?:get|post|put|patch|delete)\("(/api/[^"]+)"', rsrc))
 # 插件路由：register_route("GET", "/api/...", handler)
-plug_dir = os.path.join(ROOT, "plugins", "py")
+plug_dir = os.path.join(ROOT, "plugins")
 if os.path.isdir(plug_dir):
     for fn in os.listdir(plug_dir):
-        if fn.endswith(".py"):
-            psrc = open(os.path.join(plug_dir, fn), encoding="utf-8").read()
+        fp = os.path.join(plug_dir, fn, "backend", "plugin.py")
+        if os.path.isfile(fp):
+            psrc = open(fp, encoding="utf-8").read()
             routes.update(re.findall(r'register_route\(\s*["\'](?:GET|POST|PUT|PATCH|DELETE)["\']\s*,\s*["\'](/api/[^"\']+)["\']', psrc))
 def norm(p):
     p = re.sub(r"\{[^}]+\}", "*", p); p = re.sub(r"/\*.*", "", p); return p

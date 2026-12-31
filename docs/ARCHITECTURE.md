@@ -25,11 +25,11 @@
 | 容器 | 技术栈 | 端口 | 职责 | 入口 |
 |---|---|---|---|---|
 | `credit-atlas-mcp` | Python 3.12 + FastAPI + PyMySQL | 3100 | 管理 API、网关、插件运行时、后台调度 | `backend_py/app/main.py` → `app.main:app` |
-| `credit-atlas-frontend` | Python 标准库静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `frontend/console.html`，反代 `/api`、`/v1`、`/mcp` 等 | `frontend/server.py` |
+| `credit-atlas-mcp（3100 单端口统一提供前端与 API）` | Python 标准库静态服务 + 反向代理 | 8080 → 宿主 18080 | 提供 `frontend/index.html（拆分为 css/app.css、css/bt-layout.css、js/app.js、js/nav.js）`，反代 `/api`、`/v1`、`/mcp` 等 | `frontend/server.py` |
 | `credit-atlas-mysql` | `mysql:8.4.4` | 内部 3306 | `credit_mcp` 业务库 | — |
 
 - 容器间一律按 Compose 服务名 DNS 寻址：`MYSQL_HOST=credit-atlas-mysql:3306`、`API_TARGET=http://credit-atlas-mcp:3100`；源码不硬编码容器/宿主 IP（守卫第 5 步拦截）。
-- 前端 `./frontend:/app:ro` 整目录只读挂载，`server.py` 每次请求 `read_bytes()` 读 `console.html`，改宿主文件即刻生效，无需重建镜像或重启容器。
+- 前端 `./frontend:/app:ro` 整目录只读挂载，`server.py` 每次请求 `read_bytes()` 读 `index.html`，改宿主文件即刻生效，无需重建镜像或重启容器。
 - 后端应用装配：`backend_py/app/api.py`（`FastAPI` 实例、`cors_and_error_middleware`、`lifespan`、路由 `include_router`、旧函数名重导出）。**应用启动时 `lifespan` 先加载插件，再抢调度锁启动后台任务。**
 - 多 worker 下由 `api._acquire_scheduler_lock()`（`DATA_DIR/.scheduler.lock` + `fcntl.flock`）保证只有一个进程跑后台调度循环。
 
@@ -117,7 +117,7 @@
 | `plugin_manager.py` | 插件加载、校验、隔离、路由注册、配置校验、provider 钩子暂存提交 | — |
 | `plugin_runtime.py` | `PLUGIN_MANAGER`/`PLUGIN_RESULT`/`HOT_RELOAD_STATE`/`APP`、`reload_plugins`/`register_plugin_routes`/`dispatch_plugin_route`/`find_ui_module` | `api.py` 只调用 |
 | `provider_hub.py` | 供应商钩子注册表：`register`/`get`/`all`/`clear`/`tag_of`/`display_name`/`get_model_probe`/`tick_loop` | 只存钩子，不执行平台协议 |
-| `rotation_hub.py` | 轮换引擎扩展点：`register`/`clear`/`get`/`order_accounts`/`record_rotation`/`resolve_policy` | 策略实现在 `plugins/py/account_rotation.py` |
+| `rotation_hub.py` | 轮换引擎扩展点：`register`/`clear`/`get`/`order_accounts`/`record_rotation`/`resolve_policy` | 策略实现在 `plugins/<插件id>/backend/account_rotation.py` |
 | `rotation_fallback.py` | 轮换插件缺席时的兜底选号（积分余额最多优先） | — |
 | `checkins.py`、`keepalive.py`、`account_probe.py`、`rate_refresh.py`、`model_sync.py`、`refresh_scheduler.py`、`collectors.py`、`model_catalog.py`、`provider_state.py`、`local_gateway.py`、`store.py`、`db.py`、`config.py`、`cache_store.py`、`data_paths.py`、`error_log.py`、`protocols.py`、`audio.py`、`token_store.py`、`_token_crypto.py`、`version.py`、`update_check.py` | 各自领域服务，职责见源码 docstring | 详见 `docs/PLUGIN_SPEC.md` §8 |
 
@@ -127,7 +127,7 @@
 
 依赖方向单向：`routers/*` → `api_deps` + 领域模块；领域模块不得反向 `import api` 或 `routers/*`。
 
-插件通过 `plugins/py/*_impl/_core.py::core(name)` 取核心内部模块，允许列表：`platform_state`、`accounts`、`gateway`、`account_login`、`config`、`error_log`、`data_paths`、`token_store`、`availability`。**`core()` 不含 `device`，也不含任何平台身份服务。**
+插件通过 `plugins/<插件id>/backend/*_impl/_core.py::core(name)` 取核心内部模块，允许列表：`platform_state`、`accounts`、`gateway`、`account_login`、`config`、`error_log`、`data_paths`、`token_store`、`availability`。**`core()` 不含 `device`，也不含任何平台身份服务。**
 
 ---
 
@@ -160,10 +160,9 @@
 
 | 平台注册键 / 显示名 | 插件入口 | 实现目录 |
 |---|---|---|
-| `workbuddy` / `WorkBuddy` | `plugins/py/workbuddy.py` | `workbuddy_impl/` |
-| `trae` / `Trae` | `plugins/py/trae.py` | `trae_impl/` |
-| `minimax` / `MiniMax` | `plugins/py/minimax.py` | `minimax_impl/` |
-| `deepseek-web` / `DeepSeek web端` | `plugins/py/deepseek_web.py` | `deepseek_web_impl/` |
+| `workbuddy` / `WorkBuddy` | `plugins/<插件id>/backend/workbuddy.py` | `workbuddy_impl/` |
+| `trae` / `Trae` | `plugins/<插件id>/backend/trae.py` | `trae_impl/` |
+| `minimax` / `MiniMax` | `plugins/<插件id>/backend/minimax.py` | `minimax_impl/` |
 
 实际注册钩子矩阵（按源码 `hooks = {...}` 实测）：
 
@@ -195,7 +194,7 @@
 ### 3.3 其它扩展点
 
 - `account-rotation` 插件通过 `register("account-rotation", hooks)` 向 `rotation_hub` 注册 `order_accounts` / `record_rotation` / `resolve_rotation_policy`；核心 `gateway` 调用，缺席时回退 `rotation_fallback`。
-- UI 插件 `plugins/ui/availability.js`、`plugins/ui/hello-ui.js`、`plugins/ui/plugin-manager.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
+- UI 插件 `plugins/<插件id>/ui/availability.js`、`plugins/<插件id>/ui/hello-ui.js`、`plugins/<插件id>/ui/plugin-manager.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
 
 ---
 
@@ -213,10 +212,10 @@
 
 | 平台 | 唯一身份服务文件 | 提供什么 | 约束来源 |
 |---|---|---|---|
-| WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | `read_salt` / `ensure_salt` / `derive_device_id` / `device_identity_pair` / `identity_headers` / `chat_headers` / `billing_headers` / `auth_headers` / `refresh_headers` / `catalog_headers` / `busy_headers` / `growth_*_headers` / `uuid7_hex` / `uuid4_dash` | **以 DSH 的 WB 插件（dsh-connect-workbuddy 5.40.3，本机配置 usageIdentity=true）为唯一基准，逐字段完全一致**：chat/refresh/授权 UA=`CLI/2.63.2 CodeBuddy/2.63.2`，产品路径 UA=`WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`；chat 头含 legacyCommon + `X-CodeBuddy-Request: 1` + 归属头（`X-Agent-Purpose: conversation`、`X-IDE-Name/Type: WorkBuddy`、`X-IDE-Version: 5.8.3`、`X-Product: WorkBuddy`）+ 设备派生对（salt 来自 `DATA_DIR/.workbuddy-device.json`）+ `X-Conversation-ID` 用 DSH `deriveStableConversationId`（前缀派生亲和键）+ 其余 id 为 UUIDv7 32hex（`X-Request-ID=messageId`）；**不发** `X-Agent-Intent/Runtime/Type`、trace 家族、`acp-connection-id`；CN 对话基址 `https://copilot.tencent.com`；出站体在 `direct.prepare_body` 里逐条复刻 DSH `prepareChatBody`（补 system 头 / 渠道指纹中性化 / 工具 schema 归一化 / reasoning_content→reasoning 镜像）；**不发** `cache_retention`；刷新 `X-Auth-Refresh-Source: workbuddy`；`X-Device-Token` 由官方 Turing Shield SDK 签出，core 不碰 |
-| Trae | `plugins/py/trae_impl/identity.py` | `read_trae_identity` / `read_trae_cli_identity` / `resolve_trae_identity` / `identity_headers` / `checkin_device_id_of` / `checkin_device_id` / `machine_id_of` / `device_id_of` / `credential_device_id` / `trae_account_id` / `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` / `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` / `login_device_params` | 桌面 `storage.json` → CLI `crash-reporter-id` 持久化状态；CRT 身份在容器内首次生成后固定 |
-| MiniMax | `plugins/py/minimax_impl/identity.py` | `json_headers` / `profile_headers` / `probe_headers` / `collect_headers` / `media_headers` / `websocket_headers` / `oauth_headers` / `profile_request` / `relay_headers` / `signin_signed_request` | 对齐 DSH 原生 `dsh-minimax-connect@0.2.0`；cn 区签到必须带 `yy`/`x-timestamp`/`x-signature` 与有序 query |
-| DeepSeek web | `plugins/py/deepseek_web_impl/direct.py` | `anonymous_headers` / `_auth_headers`（并附 `x-device-id`、Cookie、`Bearer`） | `x-device-id` 必须与登录浏览器 `localStorage["deepseek-device-id:chat"]` 逐字一致；缺失时显式报错，不降级造假 UUID |
+| WorkBuddy | `plugins/<插件id>/backend/workbuddy_impl/headers.py` | `read_salt` / `ensure_salt` / `derive_device_id` / `device_identity_pair` / `identity_headers` / `chat_headers` / `billing_headers` / `auth_headers` / `refresh_headers` / `catalog_headers` / `busy_headers` / `growth_*_headers` / `uuid7_hex` / `uuid4_dash` | **以 DSH 的 WB 插件（dsh-connect-workbuddy 5.40.3，本机配置 usageIdentity=true）为唯一基准，逐字段完全一致**：chat/refresh/授权 UA=`CLI/2.63.2 CodeBuddy/2.63.2`，产品路径 UA=`WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`；chat 头含 legacyCommon + `X-CodeBuddy-Request: 1` + 归属头（`X-Agent-Purpose: conversation`、`X-IDE-Name/Type: WorkBuddy`、`X-IDE-Version: 5.8.3`、`X-Product: WorkBuddy`）+ 设备派生对（salt 来自 `DATA_DIR/.workbuddy-device.json`）+ `X-Conversation-ID` 用 DSH `deriveStableConversationId`（前缀派生亲和键）+ 其余 id 为 UUIDv7 32hex（`X-Request-ID=messageId`）；**不发** `X-Agent-Intent/Runtime/Type`、trace 家族、`acp-connection-id`；CN 对话基址 `https://copilot.tencent.com`；出站体在 `direct.prepare_body` 里逐条复刻 DSH `prepareChatBody`（补 system 头 / 渠道指纹中性化 / 工具 schema 归一化 / reasoning_content→reasoning 镜像）；**不发** `cache_retention`；刷新 `X-Auth-Refresh-Source: workbuddy`；`X-Device-Token` 由官方 Turing Shield SDK 签出，core 不碰 |
+| Trae | `plugins/<插件id>/backend/trae_impl/identity.py` | `read_trae_identity` / `read_trae_cli_identity` / `resolve_trae_identity` / `identity_headers` / `checkin_device_id_of` / `checkin_device_id` / `machine_id_of` / `device_id_of` / `credential_device_id` / `trae_account_id` / `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` / `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` / `login_device_params` | 桌面 `storage.json` → CLI `crash-reporter-id` 持久化状态；CRT 身份在容器内首次生成后固定 |
+| MiniMax | `plugins/<插件id>/backend/minimax_impl/identity.py` | `json_headers` / `profile_headers` / `probe_headers` / `collect_headers` / `media_headers` / `websocket_headers` / `oauth_headers` / `profile_request` / `relay_headers` / `signin_signed_request` | 对齐 DSH 原生 `dsh-minimax-connect@0.2.0`；cn 区签到必须带 `yy`/`x-timestamp`/`x-signature` 与有序 query |
+| DeepSeek web | `plugins/<插件id>/backend/deepseek_web_impl/direct.py` | `anonymous_headers` / `_auth_headers`（并附 `x-device-id`、Cookie、`Bearer`） | `x-device-id` 必须与登录浏览器 `localStorage["deepseek-device-id:chat"]` 逐字一致；缺失时显式报错，不降级造假 UUID |
 
 ### WorkBuddy 授权登录（对齐 DSH `dsh-connect-workbuddy` 5.40.3 oauth 流程）
 
@@ -321,7 +320,7 @@
 
 ### 6.2 控制台
 
-- 控制台 `frontend/console.html` 单文件，由 `credit-atlas-frontend`（18080）提供并反代 `/api`、`/v1`、`/mcp`、`/models`、`/chat/completions`、`/responses`；后端 3100 根路径跳转前端。
+- 控制台 `frontend/index.html（拆分为 css/app.css、css/bt-layout.css、js/app.js、js/nav.js）` 单文件，由 `credit-atlas-mcp（3100 单端口统一提供前端与 API）`（18080）提供并反代 `/api`、`/v1`、`/mcp`、`/models`、`/chat/completions`、`/responses`；后端 3100 根路径跳转前端。
 
 ### 6.3 热加载与免重启部署（当前架构的重要一节）
 
@@ -356,3 +355,10 @@
 4. 是否重复实现「遍历 accounts 找账号」「打开 platform.json」「拼平台请求头」？→ 一律改为调用 `accounts.py`、`platform_state.py`、插件统一身份服务。
 5. 是不是「失败粒度」？→ 免费模型的额度用尽只封该账号该模型；只有收费模型的余额不足才封整个账号。
 6. 改代码后运行 `python3 scripts/gen_manifest.py` 与 `bash scripts/guard.sh`；`main` 分支不改 `VERSION`，发版规则见 `AGENTS.md`。
+
+## 附录：当前容器化与前端结构（2026-12-31）
+
+- 部署形态：Compose 仅 `credit-atlas-mcp` 与 `credit-atlas-mysql`；3100 单端口统一提供前端与 API；前端静态容器已移除。
+- 前端结构：`frontend/index.html` + `css/app.css` + `css/bt-layout.css` + `js/app.js` + `js/nav.js` + `dsh-client-shim.js` + `vendor/react*.js`；宝塔面板式左窄栏 + 右顶部标签。
+- 插件结构：`plugins/<插件id>/{backend/plugin.py, ui/ui.js, manifest.json}`；13 个内置插件均自带 UI 配置界面；包内实现位于 `backend/<stem>_impl/`。
+- DSH 兼容：`backend_py/app/routers/dsh_compat_routes.py` 在容器内本地应答 `/plugins/dsh-connect-workbuddy/*` 与 `/plugins/dsh-connect-trae/*`，数据源为只读挂载的 `/host-dsh-vault` 与 `cordis.patch.yml`；不连接也不部署本机 DSH 服务。

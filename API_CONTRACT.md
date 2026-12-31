@@ -4,7 +4,7 @@
 >
 > 本文所列路由均为源码实读结果：核心 262 条 `@router.*`、插件 50 条 `register_route`。
 
-前后端完全分离：前端容器 `credit-atlas-frontend` 只提供 `frontend/console.html` 与同源反代；业务实现全部在后端容器 `credit-atlas-mcp`（`backend_py/app` 核心 + `plugins/py` 插件）；MySQL 容器 `credit-atlas-mysql` 只由后端访问。
+前后端完全分离：前端容器 `credit-atlas-mcp（3100 单端口统一提供前端与 API）` 只提供 `frontend/index.html（拆分为 css/app.css、css/bt-layout.css、js/app.js、js/nav.js）` 与同源反代；业务实现全部在后端容器 `credit-atlas-mcp`（`backend_py/app` 核心 + `plugins/py` 插件）；MySQL 容器 `credit-atlas-mysql` 只由后端访问。
 
 ## 1. 基础约定
 
@@ -95,7 +95,7 @@
 ## 5. 同步开发流程
 
 1. 前后端以本契约 + `docs/API_SPEC.md` 为唯一接口标准；涉及「核心还是插件」归属按 §2 判定，身份赋予逻辑只在插件内实现。
-2. 改 `frontend/console.html`：宿主文件即刻生效，不重建镜像、不重启容器。
-3. 改 `plugins/py/*.py` 或 `*_impl/*.py`：**自动热加载**（每个 worker 2～10 秒内检测），或 `POST /api/hot-reload/apply` 立即应用；插件加载失败自动隔离，错误见 `GET /api/plugins` 与 `DATA_DIR/logs/plugins/<id>/load-errors.log`。
+2. 改 `frontend/index.html（拆分为 css/app.css、css/bt-layout.css、js/app.js、js/nav.js）`：宿主文件即刻生效，不重建镜像、不重启容器。
+3. 改 `plugins/<插件id>/backend/plugin.py` 或 `*_impl/*.py`：**自动热加载**（每个 worker 2～10 秒内检测），或 `POST /api/hot-reload/apply` 立即应用；插件加载失败自动隔离，错误见 `GET /api/plugins` 与 `DATA_DIR/logs/plugins/<id>/load-errors.log`。
 4. 改核心 `backend_py/app/*.py`：`docker compose up -d --build credit-atlas-mcp`（MySQL 卷不动）。部署脚本 `scripts/update.sh` 会自动判定：只有镜像内文件变化才重建重启，其余一律热更新。
 5. 提交前 `python3 scripts/gen_manifest.py` + `bash scripts/guard.sh`；`main` 不改 `VERSION`。

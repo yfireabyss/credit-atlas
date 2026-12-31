@@ -16,7 +16,7 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for p in (os.path.join(ROOT, "backend_py"), os.path.join(ROOT, "plugins", "py")):
+for p in (os.path.join(ROOT, "backend_py"), os.path.join(ROOT, "plugins")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -237,7 +237,7 @@ def test_plugin_login_poll_skips_non_state_results(monkeypatch):
 # ---------------- 热重载 ----------------
 
 def test_token_store_reload_in_hot_reload_lists():
-    wb_src = open(os.path.join(ROOT, "plugins", "py", "workbuddy.py"), encoding="utf-8").read()
+    wb_src = open(os.path.join(ROOT, "plugins", "workbuddy", "backend", "plugin.py"), encoding="utf-8").read()
     assert "token_store_mod = importlib.reload(token_store_mod)" in wb_src
-    mm_src = open(os.path.join(ROOT, "plugins", "py", "minimax.py"), encoding="utf-8").read()
+    mm_src = open(os.path.join(ROOT, "plugins", "minimax", "backend", "plugin.py"), encoding="utf-8").read()
     assert "mm_token_store = importlib.reload(_mm_token_store)" in mm_src

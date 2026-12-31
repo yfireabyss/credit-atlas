@@ -23,7 +23,7 @@ REJECT = "Trae HTTP 403 · code=4011 access_rejected [U002]"
 
 def _direct_mod():
     spec = importlib.util.spec_from_file_location(
-        "trae_direct_limit", os.path.join(ROOT, "plugins", "py", "trae_impl", "direct.py"))
+        "trae_direct_limit", os.path.join(ROOT, "plugins", "trae", "backend", "trae_impl", "direct.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

@@ -12,9 +12,6 @@ import types
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
-
-
 def _load(name: str, path: str):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
@@ -27,19 +24,19 @@ def _load(name: str, path: str):
 
 
 def _direct():
-    return _load("trae_direct_dsh", os.path.join(ROOT, "plugins", "py", "trae_impl", "direct.py"))
+    return _load("trae_direct_dsh", os.path.join(ROOT, "plugins", "trae", "backend", "trae_impl", "direct.py"))
 
 
 def _tool_schema():
-    return _load("trae_tool_schema_dsh", os.path.join(ROOT, "plugins", "py", "trae_impl", "tool_schema.py"))
+    return _load("trae_tool_schema_dsh", os.path.join(ROOT, "plugins", "trae", "backend", "trae_impl", "tool_schema.py"))
 
 
 def _images():
-    return _load("trae_images_dsh", os.path.join(ROOT, "plugins", "py", "trae_impl", "images.py"))
+    return _load("trae_images_dsh", os.path.join(ROOT, "plugins", "trae", "backend", "trae_impl", "images.py"))
 
 
 def _storage_crypto():
-    return _load("trae_storage_crypto_dsh", os.path.join(ROOT, "plugins", "py", "trae_impl", "storage_crypto.py"))
+    return _load("trae_storage_crypto_dsh", os.path.join(ROOT, "plugins", "trae", "backend", "trae_impl", "storage_crypto.py"))
 
 
 # ───────────────────────── 工具 schema 规范化（DSH raw-chat.ts 同口径） ─────────────────────────
@@ -201,7 +198,6 @@ def test_build_body_degrades_instead_of_raising():
 
 def test_parse_trae_prompt_window_uses_model_detail_list():
     import importlib
-    sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
     rates = importlib.import_module("trae_impl.rates")
     row = {"model_detail_list": [
         {"model_name": "m__dev", "prompt_max_tokens": 318000, "max_tokens": 32000},
@@ -217,7 +213,6 @@ def test_parse_trae_prompt_window_uses_model_detail_list():
 
 def test_normalize_version_code_matrix():
     import importlib
-    sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
     identity = importlib.import_module("trae_impl.identity")
     assert identity.normalize_trae_version_code("20261124") == "20261124"
     assert identity.normalize_trae_version_code("2.3.119685") == "20261124"   # 非数字 → 回退
@@ -232,7 +227,6 @@ def test_normalize_version_code_matrix():
 
 def test_refresh_contract_matrix():
     import importlib
-    sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
     refresh = importlib.import_module("trae_impl.refresh")
     assert refresh._contract_of("cn")["clientId"] == "ono9krqynydwx5"
     assert refresh._contract_of("sg")["platformCode"] == "IDE_PC"
@@ -245,7 +239,6 @@ def test_refresh_contract_matrix():
 def test_device_proof_message_uses_newline_separator():
     """分隔符必须是换行：空格拼接会被上游拒 20403，且表现与「密钥不对」一样。"""
     import importlib
-    sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
     refresh = importlib.import_module("trae_impl.refresh")
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec

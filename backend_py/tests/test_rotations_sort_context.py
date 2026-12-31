@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import model_catalog, gateway, rotation_hub, rotation_fallback
 from app.routers import gateway as gateway_router
 
-_PLUGIN_PATH = Path(__file__).resolve().parents[2] / "plugins" / "py" / "account_rotation.py"
+_PLUGIN_PATH = Path(__file__).resolve().parents[2] / "plugins" / "account-rotation" / "backend" / "plugin.py"
 _spec = importlib.util.spec_from_file_location("account_rotation_under_test", _PLUGIN_PATH)
 rotation_state = importlib.util.module_from_spec(_spec)
 assert _spec and _spec.loader

@@ -1,0 +1,19 @@
+{
+  "id": "workbuddy",
+  "name": "WorkBuddy 供应商插件",
+  "version": "1.1.0",
+  "description": "WorkBuddy 平台供应商：账号池、凭据 vault、授权登录、签到、免费配额窗口与直连转发。",
+  "capabilities": [
+    "provider",
+    "credentials",
+    "collectUsage",
+    "collectBalances",
+    "checkin",
+    "refresh",
+    "login",
+    "relay"
+  ],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

@@ -1,0 +1,14 @@
+{
+  "id": "account-rotation",
+  "name": "账号轮换策略插件",
+  "version": "1.0.0",
+  "description": "账号轮换策略（多级优先级/权重/轮询/最久未用/自定义策略）、冷却阈值与轮换运行态；停用后核心回退「同模型积分最多账号优先」",
+  "capabilities": [
+    "rotation",
+    "accounts",
+    "strategies"
+  ],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

@@ -58,8 +58,8 @@ git clone <repo> credit-atlas && cd credit-atlas
 
 | 改动位置 | 是否重启容器 | 生效方式 |
 |---|---|---|
-| `plugins/py/**` | **不重启** | 插件目录指纹变化 → 每个 worker 2～10 秒内自动热加载；部署脚本额外调 `POST /api/hot-reload/apply` |
-| `frontend/**` | **不重启** | 前端 `server.py` 每次请求 `read_bytes()` 读 `console.html`，改完刷新页面即生效 |
+| `plugins/<插件id>/backend/**` | **不重启** | 插件目录指纹变化 → 每个 worker 2～10 秒内自动热加载；部署脚本额外调 `POST /api/hot-reload/apply` |
+| `frontend/**` | **不重启** | 前端 `server.py` 每次请求 `read_bytes()` 读 `index.html`，改完刷新页面即生效 |
 | `deploy/**`、`scripts/**` | **不重启** | 仅影响清单与脚本 |
 | `backend_py/app/**` | 重建镜像并重启服务容器 | 这部分被 `COPY` 进镜像，必须重建 |
 | `backend_py/Dockerfile`、`backend_py/requirements.txt`、`VERSION` | 重建镜像并重启服务容器 | 同上 |

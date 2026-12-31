@@ -19,7 +19,7 @@
 | 角色 | `superadmin` > `admin` > `user`；管理接口按 RBAC `subject/resource/action` 校验 |
 | 限流 | 登录：IP 20/min、账号 10/min；已认证请求 300/min；虚拟 Key 可按 Key 设置分钟限流 |
 
-**归属标记**：下表中「核心」= `backend_py/app/routers/*` 实现；「插件」= `plugins/py/*.py` 通过 `ctx.register_route` 实现。向上游供应商发请求时的身份赋予接口**全部位于插件内部**，不暴露为 HTTP 接口、核心也不提供跨平台身份接口（详见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §4、[`PLUGIN_SPEC.md`](PLUGIN_SPEC.md) §7）。
+**归属标记**：下表中「核心」= `backend_py/app/routers/*` 实现；「插件」= `plugins/<插件id>/backend/plugin.py` 通过 `ctx.register_route` 实现。向上游供应商发请求时的身份赋予接口**全部位于插件内部**，不暴露为 HTTP 接口、核心也不提供跨平台身份接口（详见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §4、[`PLUGIN_SPEC.md`](PLUGIN_SPEC.md) §7）。
 
 ## 2. 认证与安全（核心）
 

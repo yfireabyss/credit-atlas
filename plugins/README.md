@@ -2,11 +2,11 @@
 
 本目录挂载到后端容器 `/app/plugins/py`（只读 bind mount），**插件热插拔加载，无需重启后端容器**：每个 worker 每 2～10 秒检测一次文件指纹，变化即自动热加载并重挂路由；也可 `POST /api/hot-reload/apply` 立即应用。
 
-**Python 是唯一后端插件运行时**：`plugins/py/*.py` 是全部插件入口；前端 UI 插件在 `plugins/ui/*.js`（浏览器端运行）。
+**Python 是唯一后端插件运行时**：`plugins/<插件id>/backend/plugin.py` 是全部插件入口；前端 UI 插件在 `plugins/<插件id>/ui/ui.js`（浏览器端运行）。
 
-- 后端入口：`plugins/py/<id>.py` → `plugin = { id, name, version, apiVersion: 1, description, capabilities, ui?, configSchema?, on_load }`（或 `apply`）。
+- 后端入口：`plugins/<插件id>/backend/<id>.py` → `plugin = { id, name, version, apiVersion: 1, description, capabilities, ui?, configSchema?, on_load }`（或 `apply`）。
 - `ctx` 实际注入：`register_route` / `registerRoute`、`register_provider`、`provider_hub`、`logger`、`config`、`cache`、`db`、`auth`、`store`、`rbac`、`platform`、`app_services`、`effect`、`on`。
-- 前端 UI 插件：`plugins/ui/<id>.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
+- 前端 UI 插件：`plugins/<插件id>/ui/<id>.js` 导出 `mount(root, ctx)`，由 `GET /api/ui/plugins` 清单动态加载。
 
 ## 强制边界
 

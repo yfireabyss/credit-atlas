@@ -5,7 +5,7 @@ import sys
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
 from app import account_login as al
 from app import provider_hub
 from workbuddy_impl import login as wb_login, probe as wb_probe
@@ -119,11 +119,11 @@ def test_provider_list_exposes_login_metadata():
     import importlib.util
     from pathlib import Path
     from app import api
-    plugin_path = Path(__file__).resolve().parents[2] / "plugins" / "py" / "workbuddy.py"
+    plugin_path = Path(__file__).resolve().parents[2] / "plugins" / "workbuddy" / "backend" / "plugin.py"
     spec = importlib.util.spec_from_file_location("wb_provider_list_test", plugin_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    trae_path = Path(__file__).resolve().parents[2] / "plugins" / "py" / "trae.py"
+    trae_path = Path(__file__).resolve().parents[2] / "plugins" / "trae" / "backend" / "plugin.py"
     spec2 = importlib.util.spec_from_file_location("trae_provider_list_test", trae_path)
     mod2 = importlib.util.module_from_spec(spec2)
     spec2.loader.exec_module(mod2)

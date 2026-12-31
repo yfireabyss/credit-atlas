@@ -16,7 +16,7 @@
 
 ## 插件管理器（应用市场）
 
-- 入口：侧栏「插件」分组下的「插件管理器」页面（插件 id `plugin-manager`，`plugins/py/plugin_manager.py` + `plugins/ui/plugin-manager.js`）。
+- 入口：侧栏「插件」分组下的「插件管理器」页面（插件 id `plugin-manager`，`plugins/<插件id>/backend/plugin_manager.py` + `plugins/<插件id>/ui/plugin-manager.js`）。
 - 功能：应用市场（浏览/搜索注册表并安装）、已安装（启停/卸载/配置）、更新（检查更新汇总、单个或一键全部更新）、设置（注册表源列表）。
 - **内置插件（不可删除）**：由插件管理器标注 `protected`，核心强制拒绝卸载（`DELETE /api/plugins/{id}` 返回 409 `plugin_protected`）。
   插件管理器自身（`plugin-manager`）永远受保护，既不可卸载也不可停用（即使清空 `plugin-manager.json` 里的 `protected` 也不能）。

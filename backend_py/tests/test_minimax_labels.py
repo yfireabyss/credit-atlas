@@ -12,7 +12,7 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for p in (os.path.join(ROOT, "backend_py"), os.path.join(ROOT, "plugins", "py")):
+for p in (os.path.join(ROOT, "backend_py"), os.path.join(ROOT, "plugins")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -147,7 +147,7 @@ def _make_signin(body_status, claim_result=None, points=400):
 
 def test_checkin_minimax_registered_as_capability():
     import importlib.util
-    spec = importlib.util.spec_from_file_location("mmplug", os.path.join(ROOT, "plugins", "py", "minimax.py"))
+    spec = importlib.util.spec_from_file_location("mmplug", os.path.join(ROOT, "plugins", "minimax", "backend", "plugin.py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     assert "checkin" in m.plugin["capabilities"]

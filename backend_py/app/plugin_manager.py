@@ -390,36 +390,52 @@ class PluginManager:
         return {"ok": True, "id": pid, "enabled": bool(enabled)}
 
     # ---------- 文件发现 ----------
+    def _bundle_dirs(self) -> list[Path]:
+        """插件根目录 plugins/（每个插件独立目录，内含 backend/ 与 ui/）。"""
+        base = Path(self.builtin_dir).resolve()
+        root = base.parent.parent if base.name == "backend" else base
+        return [root] if root.is_dir() else []
+
     def list_files(self) -> list[dict]:
         found: dict[str, dict] = {}
+        for root in self._bundle_dirs():
+            try:
+                names = sorted(n for n in os.listdir(root)
+                               if (root / n / "backend" / "plugin.py").is_file())
+            except OSError:
+                continue
+            for pid in names:
+                if not ID_RE.fullmatch(pid):
+                    continue
+                found[pid] = {"id": pid, "file": root / pid / "backend" / "plugin.py",
+                              "bundleDir": root / pid, "builtin": True}
+        # 兼容扁平 *.py（用户热安装目录、以及测试夹具目录）；排除一体化入口 plugin.py
         for directory in (self.builtin_dir, self.user_dir):
             try:
-                names = sorted(n for n in os.listdir(directory) if n.endswith(".py") and n != "__init__.py" and not n.startswith("."))
+                names = sorted(n for n in os.listdir(directory)
+                               if n.endswith(".py") and n not in ("__init__.py", "plugin.py")
+                               and not n.startswith("."))
             except OSError:
                 continue
             for name in names:
                 pid = name[:-3]
-                if not ID_RE.fullmatch(pid):
-                    continue
-                file = directory / name
-                # 用户安装目录优先覆盖同名内置插件
-                found[pid] = {"id": pid, "file": file, "builtin": directory == self.builtin_dir}
+                if ID_RE.fullmatch(pid):
+                    found[pid] = {"id": pid, "file": directory / name,
+                                  "builtin": directory == self.builtin_dir}
         return [found[k] for k in sorted(found)]
 
     def ui_module_path(self, plugin_id: str) -> str | None:
         pid = str(plugin_id or "")
         if not ID_RE.fullmatch(pid):
             return None
-        candidates = [self.user_dir / "ui", self.builtin_dir / "ui"]
-        # 内置 Python 插件位于 plugins/py/，前端 UI 模块与旧版共用 plugins/ui/
-        try:
-            candidates.append(self.builtin_dir.parent / "ui")
-        except Exception:
-            pass
-        for directory in candidates:
-            path = directory / f"{pid}.js"
-            if path.is_file() and path.stat().st_size > 0:
-                return str(path)
+        for root in self._bundle_dirs():
+            p = root / pid / "ui" / "ui.js"
+            if p.is_file() and p.stat().st_size > 0:
+                return str(p)
+        for d in (self.user_dir / "ui", self.builtin_dir / "ui"):
+            p = d / f"{pid}.js"
+            if p.is_file() and p.stat().st_size > 0:
+                return str(p)
         return None
 
     @staticmethod
@@ -456,6 +472,20 @@ class PluginManager:
                 try:
                     if p.is_file():
                         out.append(p)
+                except OSError:
+                    pass
+        bdir = item.get("bundleDir")
+        if bdir:
+            for n in ("ui/ui.js", "manifest.json"):
+                p = Path(bdir) / n
+                if p.is_file():
+                    out.append(p)
+            impl = Path(bdir) / "backend" / f"{stem}_impl"
+            if impl.is_dir():
+                try:
+                    for p in sorted(impl.rglob("*")):
+                        if p.is_file() and "__pycache__" not in p.parts:
+                            out.append(p)
                 except OSError:
                     pass
         return out
@@ -747,6 +777,12 @@ class PluginManager:
         if app_services:
             services.update(app_services)
         log = logger or self.logger
+        # 一体化插件目录加入 sys.path：plugin.py 内的 `from <stem>_impl import ...` 可解析
+        for bdir in self._bundle_dirs():
+            for pid in os.listdir(bdir):
+                d = bdir / pid / "backend"
+                if d.is_dir() and str(d) not in sys.path:
+                    sys.path.insert(0, str(d))
         files = self.list_files()
         snapshot = self._snapshot(files)
         if not force and not self.needs_reload() and self.manifests:

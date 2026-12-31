@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
 from workbuddy_impl import headers as wb
 
 UID = "353ff152-81c6-48e9-90de-8f45f9023d79"

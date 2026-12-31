@@ -1,0 +1,24 @@
+{
+  "id": "minimax",
+  "name": "MiniMax 供应商插件",
+  "version": "1.2.0",
+  "description": "MiniMax 直连供应商：Anthropic 兼容端点与主动缓存断点、设备码授权、凭据落库、",
+  "capabilities": [
+    "provider",
+    "credentials",
+    "collectUsage",
+    "collectBalances",
+    "checkin",
+    "login",
+    "relay",
+    "refresh",
+    "cache",
+    "media",
+    "audio",
+    "files",
+    "admin"
+  ],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

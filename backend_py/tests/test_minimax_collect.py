@@ -24,10 +24,10 @@ for p in (str(ROOT / "backend_py"), str(ROOT / "plugins" / "py")):
 def _load():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "minimax_collect_test", ROOT / "plugins" / "py" / "minimax_impl" / "collect.py")
+        "minimax_collect_test", ROOT / "plugins" / "minimax" / "backend" / "minimax_impl" / "collect.py")
     mod = importlib.util.module_from_spec(spec)
     pkg = types.ModuleType("minimax_collect_testpkg")
-    pkg.__path__ = [str(ROOT / "plugins" / "py" / "minimax_impl")]
+    pkg.__path__ = [str(ROOT / "plugins" / "minimax" / "backend" / "minimax_impl")]
     sys.modules["minimax_collect_testpkg"] = pkg
     mod.__package__ = "minimax_collect_testpkg"
     spec.loader.exec_module(mod)
@@ -228,7 +228,7 @@ def test_count_tokens_posts_to_count_tokens_endpoint(monkeypatch):
     """count_tokens 必须打到 .../v1/messages/count_tokens，且不带 stream/thinking。"""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("mm_plugin_ct", ROOT / "plugins" / "py" / "minimax.py")
+    spec = importlib.util.spec_from_file_location("mm_plugin_ct", ROOT / "plugins" / "minimax" / "backend" / "plugin.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 

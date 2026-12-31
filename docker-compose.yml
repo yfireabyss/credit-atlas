@@ -43,7 +43,7 @@ services:
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-credit_mcp}
       MYSQL_USER: ${MYSQL_USER:-credit}
-      PLUGIN_DIR: /app/plugins/py
+      PLUGIN_DIR: /app/plugins/workbuddy/backend
       USER_PLUGIN_DIR: /app/data/plugins
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
       TRAE_POOL: /app/data/credentials/.trae-auth.cn.json
@@ -67,9 +67,6 @@ services:
       DSH_PROFILE_HOST_DIR: ${DSH_PROFILE_HOST_DIR:-}
       DSH_SSH_ALIAS: ${DSH_SSH_ALIAS:-}
       DSH_VERSION: ${DSH_VERSION:-0.3.0-rc.3}
-      DSH_WEB_ORIGIN: http://127.0.0.1:3080
-      DSH_WEB_PROXY: http://172.21.0.1:3081
-      DSH_WEB_AUTH: ${DSH_WEB_AUTH:-}
       # 可选：如仍想用 外部聚合网关做回退（能力同步/非直连模型），取消下面两行注释并按需设置
       # EXTERNAL_GATEWAY_URL: ${EXTERNAL_GATEWAY_URL:-}
       # EXTERNAL_GATEWAY_KEY_FILE: ${EXTERNAL_GATEWAY_KEY_FILE:-/app/data/dsh-gateway-key}
@@ -90,6 +87,7 @@ services:
       - ./plugins:/app/plugins:ro
       - ./data/plugins:/app/data/plugins:rw
       - ${DSH_PROFILE_HOST_DIR:-/dev/null}:/host-dsh-profile:rw
+      - ${DSH_VAULT_HOST_DIR:-/home/fireabyss/.dsh/workbuddy-vault}:/host-dsh-vault:ro
       - ${DSH_PLUGINS_HOST_DIR:-/home/fireabyss/31-Projects}:/home/fireabyss/31-Projects:ro
       - ./frontend:/app/frontend:ro
       # 仅挂载所需凭据（可写）：支持通过 API/MCP 更新凭据（签到方式变更后写回）

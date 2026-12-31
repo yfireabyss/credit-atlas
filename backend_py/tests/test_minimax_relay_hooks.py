@@ -4,11 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend_py"))
-sys.path.insert(0, str(ROOT / "plugins" / "py"))
-
-
 def _load():
-    spec = importlib.util.spec_from_file_location("mm_plugin_relay_test", ROOT / "plugins" / "py" / "minimax.py")
+    spec = importlib.util.spec_from_file_location("mm_plugin_relay_test", ROOT / "plugins" / "minimax" / "backend" / "plugin.py")
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     return mod
 

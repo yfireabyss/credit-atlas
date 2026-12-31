@@ -1,11 +1,11 @@
-"""WorkBuddy 供应商插件（plugins/py/workbuddy.py）契约与路由单测。"""
+"""WorkBuddy 供应商插件（plugins/workbuddy/backend/plugin.py）契约与路由单测。"""
 from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / "plugins" / "py" / "workbuddy.py"
+PLUGIN = ROOT / "plugins" / "workbuddy" / "backend" / "plugin.py"
 
 
 def _load():

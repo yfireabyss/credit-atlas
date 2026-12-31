@@ -11,10 +11,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if os.path.join(ROOT, "plugins", "py") not in sys.path:
-    sys.path.insert(0, os.path.join(ROOT, "plugins", "py"))
-
-from minimax_impl.cache_shaping import (  # noqa: E402
+if os.path.join(ROOT, "plugins") not in sys.path:
+    from minimax_impl.cache_shaping import (  # noqa: E402
     DEFAULT_MAX_BREAKPOINTS,
     apply_cache_breakpoints,
     cache_hit_rate,

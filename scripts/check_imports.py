@@ -4,7 +4,7 @@ import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 files = []
-for base in (os.path.join(ROOT, "backend_py", "app"), os.path.join(ROOT, "plugins", "py")):
+for base in (os.path.join(ROOT, "backend_py", "app"), os.path.join(ROOT, "plugins", "py"), os.path.join(ROOT, "plugins")):
     if os.path.isdir(base):
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if d != "__pycache__"]

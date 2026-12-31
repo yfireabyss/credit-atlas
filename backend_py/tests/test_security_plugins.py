@@ -334,8 +334,9 @@ def test_shipped_python_plugins_load_cleanly(isolated):
     """仓库自带 plugins/py/*.py 全部可加载，且路由 handler 均为单参数 (request)。"""
     import inspect
     pm = isolated["plugin_manager"]
-    shipped = Path(__file__).resolve().parents[2] / "plugins" / "py"
-    mgr = pm.PluginManager(builtin_dir=shipped, user_dir=isolated["user_plugin_dir"])
+    shipped = Path(__file__).resolve().parents[2] / "plugins"
+    mgr = pm.PluginManager(builtin_dir=shipped / "hello-ui" / "backend", user_dir=isolated["user_plugin_dir"])
+    mgr._bundle_dirs = lambda: [shipped]
     result = mgr.load(force=True)
     assert result["errors"] == {}, result["errors"]
     assert len(result["manifests"]) >= 7

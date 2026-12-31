@@ -4,7 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
 from workbuddy_impl import headers as wbh
 from workbuddy_impl import direct as wbd
 

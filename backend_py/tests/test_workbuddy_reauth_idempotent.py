@@ -125,13 +125,13 @@ def test_reauth_does_not_leave_duplicate_rows_when_history_has_duplicates(sandbo
 
 def test_plugin_onload_reloads_login_module():
     """on_load 必须 reload login_mod：漏掉会导致 persist_account 修复部署后不生效。"""
-    src = (ROOT / "plugins" / "py" / "workbuddy.py").read_text(encoding="utf-8")
+    src = (ROOT / "plugins" / "workbuddy" / "backend" / "plugin.py").read_text(encoding="utf-8")
     assert "login_mod = importlib.reload(login_mod)" in src, "on_load 漏了 login_mod 的热重载"
 
 
 def test_plugin_onload_reloads_all_submodules():
     """凡是被改过的子模块都要在热重载清单里出现。"""
-    src = (ROOT / "plugins" / "py" / "workbuddy.py").read_text(encoding="utf-8")
+    src = (ROOT / "plugins" / "workbuddy" / "backend" / "plugin.py").read_text(encoding="utf-8")
     for mod in ("login_mod", "direct_mod", "relay_mod", "refresh_mod", "credential_mod",
                 "checkin_mod", "probe_mod", "rates_mod", "search_mod", "free_quota_mod",
                 "collect_mod", "growth_mod", "busy_mod", "media_mod", "tokens_mod"):

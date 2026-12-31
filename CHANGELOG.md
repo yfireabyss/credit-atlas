@@ -183,7 +183,7 @@
 ## [0.2.6.WBHEADERS2] - 2026-12-30 · 未发布
 
 ### WorkBuddy 请求头统一到单一模块，并修「探活成功但仍被判死」
-- 新增 `plugins/py/workbuddy_impl/headers.py`：把 dsh-connect-workbuddy 的四个头家族（legacyCommon / common / chat / billing / catalog / busy）原样搬进 WB 插件，作为**唯一出处**；WB 的 chat / 探活 / 签到 / 账单采集 / 倍率目录 / 模型负载 / 成长中心全部从它取头，不再各模块就地拼头。
+- 新增 `plugins/<插件id>/backend/workbuddy_impl/headers.py`：把 dsh-connect-workbuddy 的四个头家族（legacyCommon / common / chat / billing / catalog / busy）原样搬进 WB 插件，作为**唯一出处**；WB 的 chat / 探活 / 签到 / 账单采集 / 倍率目录 / 模型负载 / 成长中心全部从它取头，不再各模块就地拼头。
 - `direct.build_headers` 改为 `headers.chat_headers`；`probe` / `checkin` / `collect` 走 `headers.billing_headers`；`rates` 走 `headers.catalog_headers`；`busy` 走 `headers.busy_headers`；`growth` 走 `headers.growth_desktop_headers` / `growth_web_headers`。
 - 修正 chat 头的两处偏差：domain 非空时不再同时发 `X-No-Department-Info`（与 DSH 互斥口径一致）；补 `X-Request-ID`（与 `X-Conversation-Message-ID` 同值）。
 - 修核心 bug：`account_probe.apply_probe` 在探活通过时清掉该账号的账号级不可用记录（此前只有后台 model-probe 一条路径清）。此前「重新授权成功、探活 200」的账号仍被 `availability.blocked` 按 `auth` 永久挡在轮换外，对外表现为 402/503「无可轮换账号」。
@@ -215,7 +215,7 @@
 ## [0.2.6.52eec78] - 2026-12-30 · 未发布
 
 ### 账号轮换策略插件化，核心保留「同模型积分最多优先」兜底
-- 新增插件 `plugins/py/account_rotation.py`：原核心 `rotation_state.py` 的多级优先级 / 权重 / 轮询 / 最久未用 / 自定义策略排序、选号运行态计数、连续失败阈值冷却及 `/api/platform/account-rotation` 等管理路由整体迁出为可热插拔插件。
+- 新增插件 `plugins/<插件id>/backend/account_rotation.py`：原核心 `rotation_state.py` 的多级优先级 / 权重 / 轮询 / 最久未用 / 自定义策略排序、选号运行态计数、连续失败阈值冷却及 `/api/platform/account-rotation` 等管理路由整体迁出为可热插拔插件。
 - 核心新增 `rotation_hub` 扩展点：`gateway._order_accounts` 优先调用插件排序；插件停用、缺失或异常时自动回退 `rotation_fallback`——同模型候选账号中 `balances` 表最新积分余额最多的优先（冷却/不健康账号排后）。
 - 策略字段 `balance` 排序前从余额快照补齐到候选账号副本，修复自定义策略「临期优先/余额多优先」因账号行无余额而恒按 lastUsedAt 回退的问题。
 - WorkBuddy 账号探测：计费/签到接口返回 401/403 时用只读 `/v2/chat/busy` 复核，复核成功判为有效，避免把可用账号批量误标 invalid 导致模型 503「无可轮换账号」。

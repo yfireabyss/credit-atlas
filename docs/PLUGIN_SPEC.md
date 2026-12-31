@@ -41,8 +41,8 @@ plugins/
 | `py/analytics.py` | `analytics` | 基础 | Token 与积分统计 |
 | `py/user_management.py` | `user-management` | 基础 | 多用户与虚拟 Key 管理 |
 | `py/relay.py` | `relay` | 基础 | 模型网关转发状态 |
-| `py/hello_ui.py` | `hello-ui` | UI 示例 | 后端路由 + `plugins/ui/hello-ui.js` |
-| `py/availability.py` | `availability` | 业务 | 可用性列表 + `plugins/ui/availability.js` |
+| `py/hello_ui.py` | `hello-ui` | UI 示例 | 后端路由 + `plugins/<插件id>/ui/hello-ui.js` |
+| `py/availability.py` | `availability` | 业务 | 可用性列表 + `plugins/<插件id>/ui/availability.js` |
 | `py/account_rotation.py` | `account-rotation` | 扩展点 | 账号轮换策略与运行态，向 `rotation_hub` 注册 |
 | `py/workbuddy.py` | `workbuddy` | 供应商 | WorkBuddy + `workbuddy_impl/` |
 | `py/trae.py` | `trae` | 供应商 | Trae + `trae_impl/` |
@@ -54,7 +54,7 @@ plugins/
 ## 2. 后端插件入口契约
 
 ```python
-# plugins/py/<plugin-id>.py
+# plugins/<插件id>/backend/<plugin-id>.py
 def on_load(ctx):
     ctx.register_route("GET", "/api/plugins/<plugin-id>", lambda request: {"ok": True})
 
@@ -97,7 +97,7 @@ plugin = {
 
 ### 2.2 插件访问核心内部模块
 
-`plugins/py/*_impl/_core.py::core(name)` 提供容器与仓库双布局导入，允许列表：`platform_state`、`accounts`、`gateway`、`account_login`、`config`、`error_log`、`data_paths`、`token_store`、`availability`。
+`plugins/<插件id>/backend/*_impl/_core.py::core(name)` 提供容器与仓库双布局导入，允许列表：`platform_state`、`accounts`、`gateway`、`account_login`、`config`、`error_log`、`data_paths`、`token_store`、`availability`。
 
 **`core()` 不提供 `device`，不提供任何身份派生模块**；身份派生必须是插件自己的 `*_impl/identity.py` 或 `headers.py`。插件不得 import `app.api` 或 `routers/*`。
 
@@ -256,10 +256,10 @@ plugin = {
 
 | 平台 | 唯一入口 | 职责要点 |
 |---|---|---|
-| WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | 与官方桌面客户端 5.11.6 逐字段对齐；`read_salt`/`ensure_salt` 一机一盐、`derive_device_id`/`device_identity_pair` 派生、`chat_headers`/`billing_headers`/`auth_headers`/`search_headers`/`refresh_headers`/`catalog_headers`/`busy_headers`/`growth_*_headers` 等是全插件唯一请求头出处；`X-Device-Token` 来自官方 Turing Shield SDK，存账号行与 vault |
-| Trae | `plugins/py/trae_impl/identity.py` | `resolve_trae_identity` 唯一身份链（桌面 `storage.json` → CLI `crash-reporter-id` 容器内持久化）；`chat_headers`/`checkin_headers`/`probe_headers`/`rates_headers`/`collect_headers`/`login_headers`/`refresh_headers`、`device_identity_pair`、`login_device_params`、`credential_device_id`、`checkin_device_id_of`、`derive_market_user_id`、`derive_session_id` |
-| MiniMax | `plugins/py/minimax_impl/identity.py` | 所有出站 headers/query/签名的唯一来源；`json_headers`/`profile_headers`/`probe_headers`/`collect_headers`/`media_headers`/`websocket_headers`/`oauth_headers`/`profile_request`/`relay_headers`/`signin_signed_request`（`yy`、`x-timestamp`、`x-signature` 与有序 query，对齐 `dsh-minimax-connect@0.2.0`） |
-| DeepSeek web | `plugins/py/deepseek_web_impl/direct.py` | `anonymous_headers`（未登录请求）、`_auth_headers`（`Authorization: Bearer` + `x-device-id` + Cookie）；`x-device-id` 必须与登录浏览器 `deepseek-device-id:chat` 逐字一致，缺失显式报错，禁止造假 UUID |
+| WorkBuddy | `plugins/<插件id>/backend/workbuddy_impl/headers.py` | 与官方桌面客户端 5.11.6 逐字段对齐；`read_salt`/`ensure_salt` 一机一盐、`derive_device_id`/`device_identity_pair` 派生、`chat_headers`/`billing_headers`/`auth_headers`/`search_headers`/`refresh_headers`/`catalog_headers`/`busy_headers`/`growth_*_headers` 等是全插件唯一请求头出处；`X-Device-Token` 来自官方 Turing Shield SDK，存账号行与 vault |
+| Trae | `plugins/<插件id>/backend/trae_impl/identity.py` | `resolve_trae_identity` 唯一身份链（桌面 `storage.json` → CLI `crash-reporter-id` 容器内持久化）；`chat_headers`/`checkin_headers`/`probe_headers`/`rates_headers`/`collect_headers`/`login_headers`/`refresh_headers`、`device_identity_pair`、`login_device_params`、`credential_device_id`、`checkin_device_id_of`、`derive_market_user_id`、`derive_session_id` |
+| MiniMax | `plugins/<插件id>/backend/minimax_impl/identity.py` | 所有出站 headers/query/签名的唯一来源；`json_headers`/`profile_headers`/`probe_headers`/`collect_headers`/`media_headers`/`websocket_headers`/`oauth_headers`/`profile_request`/`relay_headers`/`signin_signed_request`（`yy`、`x-timestamp`、`x-signature` 与有序 query，对齐 `dsh-minimax-connect@0.2.0`） |
+| DeepSeek web | `plugins/<插件id>/backend/deepseek_web_impl/direct.py` | `anonymous_headers`（未登录请求）、`_auth_headers`（`Authorization: Bearer` + `x-device-id` + Cookie）；`x-device-id` 必须与登录浏览器 `deepseek-device-id:chat` 逐字一致，缺失显式报错，禁止造假 UUID |
 
 ### 7.2 插件内不得出现的第二路径
 

@@ -11,18 +11,16 @@ import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "plugins" / "py"))
-
 import pytest
 
 
 def _load():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "minimax_checkin_test", ROOT / "plugins" / "py" / "minimax_impl" / "checkin.py")
+        "minimax_checkin_test", ROOT / "plugins" / "minimax" / "backend" / "minimax_impl" / "checkin.py")
     mod = importlib.util.module_from_spec(spec)
     pkg = types.ModuleType("minimax_impl_testpkg")
-    pkg.__path__ = [str(ROOT / "plugins" / "py" / "minimax_impl")]
+    pkg.__path__ = [str(ROOT / "plugins" / "minimax" / "backend" / "minimax_impl")]
     sys.modules["minimax_impl_testpkg"] = pkg
     mod.__package__ = "minimax_impl_testpkg"
     spec.loader.exec_module(mod)

@@ -80,7 +80,7 @@ def test_trae_refresh_marks_revoked_and_syncs(monkeypatch, tmp_path):
     import importlib
     from app import api, provider_hub
     import sys
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
 
     from trae_impl import refresh as trae_refresh
 
@@ -118,7 +118,7 @@ def test_trae_refresh_marks_revoked_and_syncs(monkeypatch, tmp_path):
 def test_workbuddy_refresh_success(monkeypatch, tmp_path):
     import asyncio, json
     import sys
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "py"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
     from workbuddy_impl import refresh as wb_refresh
 
     d = tmp_path / "workbuddy-vault" / "cn"

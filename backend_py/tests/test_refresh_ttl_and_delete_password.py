@@ -99,15 +99,15 @@ def test_delete_account_requires_login_password(monkeypatch):
 def test_plugin_token_store_wrapper_passes_refreshed_at_ms():
     """插件 token_store.put_refresh 必须接受并透传 refreshed_at_ms（曾因缺参导致刷新回写失败）。"""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for sub in ("minimax_impl", "trae_impl"):
-        src = open(os.path.join(root, "plugins", "py", sub, "token_store.py"), encoding="utf-8").read()
+    for pid, sub in (("minimax", "minimax_impl"), ("trae", "trae_impl")):
+        src = open(os.path.join(root, "plugins", pid, "backend", sub, "token_store.py"), encoding="utf-8").read()
         assert "refreshed_at_ms: int = 0" in src, sub
         assert "refreshed_at_ms=refreshed_at_ms" in src, sub
 
 
 def test_minimax_pool_protects_token_fields(tmp_path, monkeypatch):
     """token 字段写保护：非授权写入（清理/同步等）不得改动 refreshToken 等字段。"""
-    from plugins.py.minimax_impl import pool
+    from minimax_impl import pool
     p = tmp_path / "pool.json"
     monkeypatch.setattr(pool, "pool_path", lambda: str(p))
     monkeypatch.setattr(pool, "_token_store", lambda: None)

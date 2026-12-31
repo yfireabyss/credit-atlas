@@ -3,13 +3,10 @@ import asyncio, importlib.util, json, sys, types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "plugins" / "py"))
-
-
 def _load():
-    spec = importlib.util.spec_from_file_location("trae_checkin_test", ROOT / "plugins" / "py" / "trae_impl" / "checkin.py")
+    spec = importlib.util.spec_from_file_location("trae_checkin_test", ROOT / "plugins" / "trae" / "backend" / "trae_impl" / "checkin.py")
     mod = importlib.util.module_from_spec(spec)
-    pkg = types.ModuleType("trae_impl_checkin_test"); pkg.__path__ = [str(ROOT / "plugins" / "py" / "trae_impl")]
+    pkg = types.ModuleType("trae_impl_checkin_test"); pkg.__path__ = [str(ROOT / "plugins" / "trae" / "backend" / "trae_impl")]
     sys.modules["trae_impl_checkin_test"] = pkg
     mod.__package__ = "trae_impl_checkin_test"
     spec.loader.exec_module(mod)

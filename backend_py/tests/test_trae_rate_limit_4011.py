@@ -63,7 +63,7 @@ def test_trae_prompt_too_large_is_client_error_not_account_fault(monkeypatch):
     """超长 prompt 在插件端预检拒绝 → 网关直接 400，不轮换、不冷却、不冻结。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    spec = importlib.util.spec_from_file_location("trae_direct_sz", os.path.join(root, "plugins", "py", "trae_impl", "direct.py"))
+    spec = importlib.util.spec_from_file_location("trae_direct_sz", os.path.join(root, "plugins", "trae", "backend", "trae_impl", "direct.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 

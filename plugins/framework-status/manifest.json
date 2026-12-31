@@ -1,0 +1,12 @@
+{
+  "id": "framework-status",
+  "name": "框架状态插件",
+  "version": "1.0.0",
+  "description": "演示插件式后端的可热插拔状态能力",
+  "capabilities": [
+    "status"
+  ],
+  "entry": "backend/plugin.py",
+  "ui": "ui/ui.js",
+  "apiVersion": 1
+}

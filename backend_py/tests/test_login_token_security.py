@@ -5,8 +5,8 @@ import json
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.routers.account_login import _sanitize_login_result
-from plugins.py.workbuddy_impl import credential as wb_cred
-from plugins.py.trae_impl import login as trae_login
+from workbuddy_impl import credential as wb_cred
+from trae_impl import login as trae_login
 from app import config as app_config
 
 
@@ -33,7 +33,7 @@ def test_workbuddy_manual_import_encrypts_refresh(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config.settings, "cred_dir", str(tmp_path))
     fake = _FakeTS()
     monkeypatch.setattr(wb_cred, "core", lambda name: type("C", (), {"settings": app_config.settings})() if name == "config" else None)
-    import plugins.py.workbuddy_impl.token_store as wb_ts
+    import workbuddy_impl.token_store as wb_ts
     monkeypatch.setattr(wb_ts, "enabled", lambda: True)
     # inject fake via sys.modules? credential module does `from . import token_store as _ts`
     monkeypatch.setattr(wb_ts, "put", fake.put)
@@ -48,7 +48,7 @@ def test_trae_manual_import_encrypts_refresh(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config.settings, "cred_dir", str(tmp_path))
     fake = _FakeTS()
     monkeypatch.setattr(trae_login, "core", lambda name: type("C", (), {"settings": app_config.settings})() if name == "config" else None)
-    import plugins.py.trae_impl.token_store as trae_ts
+    import trae_impl.token_store as trae_ts
     monkeypatch.setattr(trae_ts, "enabled", lambda: True)
     monkeypatch.setattr(trae_ts, "put_refresh", fake.put_refresh)
     out = trae_login.save_credential("u1", "uid2", "at2", {"refreshToken": "rt2"}, "aid2")

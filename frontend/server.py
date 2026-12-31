@@ -163,18 +163,18 @@ class FrontendHandler(BaseHTTPRequestHandler):
         if should_proxy(path.path):
             self._proxy(self.path)
             return
-        # 前端静态资源（React UMD / DSH Client Slot 兼容层）：只读限制在 frontend 目录内
-        rel = path.path.lstrip("/")
-        if rel and (rel.endswith(".js") or rel.endswith(".html")):
-            root = Path(__file__).resolve().parent
-            if "/" in rel and not (rel.startswith("vendor/") and rel.count("/") == 1):
-                self._serve_console()
-                return
+        # 前端静态资源：仅允许 frontend 根目录及 css/js/vendor 单层子目录
+        rel = path.path.lstrip("/") or "index.html"
+        root = Path(__file__).resolve().parent
+        parts = rel.split("/")
+        allowed = (len(parts) == 1 and rel.endswith((".js", ".html", ".css"))) or                   (len(parts) == 2 and parts[0] in ("css", "js", "vendor") and rel.endswith((".js", ".css")))
+        if allowed:
             asset = (root / rel).resolve()
-            allowed = root if "/" not in rel else root / "vendor"
-            if asset.is_file() and asset.parent == allowed:
+            if asset.parent == (root / parts[0] if len(parts) == 2 else root) and asset.is_file():
                 data = asset.read_bytes()
-                ctype = "application/javascript; charset=utf-8" if rel.endswith(".js") else "text/html; charset=utf-8"
+                ctype = ("application/javascript; charset=utf-8" if rel.endswith(".js")
+                         else "text/css; charset=utf-8" if rel.endswith(".css")
+                         else "text/html; charset=utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))

@@ -1,6 +1,6 @@
 # Credit Atlas — 多平台 AI 账号池 · 积分采集 · OpenAI/Anthropic 兼容网关
 
-Python 容器化服务：按账号级并发采集各供应商平台（WorkBuddy / Trae / MiniMax / DeepSeek web 等，随已加载插件启用）的积分与余额，MySQL 持久化，提供 REST API 与带鉴权的移动端自适应 Web 管理界面，并对外提供 OpenAI / Anthropic 兼容的模型网关（账号轮换、限流冷却、模型目录、自动档回退）。
+Python 容器化服务：按账号级并发采集各供应商平台（WorkBuddy / Trae / MiniMax 等，随已加载插件启用）的积分与余额，MySQL 持久化，提供 REST API 与带鉴权的移动端自适应 Web 管理界面，并对外提供 OpenAI / Anthropic 兼容的模型网关（账号轮换、限流冷却、模型目录、自动档回退）。
 
 ## 功能
 
@@ -10,7 +10,9 @@ Python 容器化服务：按账号级并发采集各供应商平台（WorkBuddy 
 - **模型网关**：`/v1/models`、`/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`、`/v1/audio/*`；平台模型目录按插件 manifest 自动注册；账号轮换、冷却与模型级冻结。
 - **失败粒度正确**：免费模型额度用尽只冻结「该账号该模型」；只有收费模型余额不足才把整个账号退出轮换。
 - **访问密钥**：虚拟 Key（`cp_...`）与 MCP API Key（`ak_...`）的创建、冻结、恢复、删除。
-- **控制台**：运行总览、用量分析、请求与审计、账号管理、签到、轮换策略、凭证与设备、余额与账本、模型与路由、系统设置、使用手册。
+- **控制台（宝塔面板式布局）**：左窄栏主栏目（工作台 / 账号与凭据 / 模型网关 / 系统 / 帮助），同栏目功能以标签分布在右侧顶部；源码拆分为 `frontend/index.html`、`css/app.css`、`css/bt-layout.css`、`js/app.js`、`js/nav.js`。
+- **插件一体化目录**：每个插件占 `plugins/<插件id>/`，内含 `backend/plugin.py`、`ui/ui.js`、`manifest.json`，全部 13 个内置插件均自带 UI 配置界面。
+- **DSH 兼容层**：容器内 `backend_py/app/routers/dsh_compat_routes.py` 本地应答 `/plugins/dsh-connect-workbuddy/*` 与 `/plugins/dsh-connect-trae/*`，让 DSH 插件配置页在容器内完成渲染，无需连接或部署本机 DSH 服务。
 - **插件热加载 + 免重启部署**：改插件或前端不重建镜像、不重启容器，服务不中断。
 - **插件管理器（应用市场）**：内置插件 `plugin-manager` 提供注册表浏览/安装/更新/卸载/配置；被标注为「内置」的插件不可删除（含管理器自身），核心强制。
 - **版本化更新**：`VERSION` 版本号、源码指纹校验、`/health` 回报版本、`/api/system/update/check` 自动检测 GitHub Release。
@@ -23,7 +25,7 @@ cd credit-atlas
 ./scripts/install.sh          # 校验源码指纹 → 生成 .env → 构建启动 → 核对 /health 版本
 ```
 
-安装完成后访问 `http://127.0.0.1:18080`（或 `.env` 中 `PUBLIC_BASE_URL`），用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS` 登录。
+安装完成后访问 `http://127.0.0.1:3100`（单端口统一提供前端与 API）（或 `.env` 中 `PUBLIC_BASE_URL`），用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS` 登录。
 
 ## 文档导航
 
@@ -77,7 +79,7 @@ bash scripts/guard.sh              # 部署守卫：语法/import/OpenAPI/硬编
 | [piyush-tyagi-13/llm-keypool](https://github.com/piyush-tyagi-13/llm-keypool) | MIT | 免费额度 key 池轮换 / 冷却思路 | 无代码引入 |
 | [kmmuntasir/nano-llm-proxy](https://github.com/kmmuntasir/nano-llm-proxy) | GPL-3.0 | 上下文长度模型后缀思路 | 仅思路参考，**无代码引入** |
 
-协议适配（WorkBuddy / Trae / MiniMax / DeepSeek web）是对各平台公开客户端接口的独立逆向与实现，不包含上述项目的源码。
+协议适配（WorkBuddy / Trae / MiniMax）是对各平台公开客户端接口的独立逆向与实现，不包含上述项目的源码。
 
 ## 许可
 

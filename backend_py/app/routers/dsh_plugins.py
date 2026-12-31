@@ -83,10 +83,21 @@ async def api_dsh_action(plugin_id: str, request: Request):
 
 @router.put("/api/dsh-plugins/{plugin_id}/config")
 @router.put("/v1/api/dsh-plugins/{plugin_id}/config")
+@router.get("/api/dsh-plugins/{plugin_id}/config")
+@router.get("/v1/api/dsh-plugins/{plugin_id}/config")
 async def api_dsh_config(plugin_id: str, request: Request):
     _, err = _require_admin(request)
     if err:
         return err
+    if request.method == "GET":
+        try:
+            d = _db.detail(plugin_id)
+            cfg = (d.get("patchRow") or {}).get("config") or {}
+            return _json({"ok": True, "id": plugin_id, "config": cfg})
+        except _db.DshBridgeError as exc:
+            return _err(str(exc), exc.status)
+        except Exception as exc:
+            return _err(str(exc)[:200], 500)
     body = await _body(request)
     cfg = body.get("config")
     if not isinstance(cfg, dict):
@@ -118,59 +129,3 @@ async def api_dsh_client_asset(plugin_id: str, request: Request):
         return _err(str(exc)[:200], 500)
 
 
-@router.api_route("/api/plugins/{plugin_id}/{subpath:path}", methods=["GET", "POST"],
-                  include_in_schema=False)
-@router.api_route("/v1/api/plugins/{plugin_id}/{subpath:path}", methods=["GET", "POST"],
-                  include_in_schema=False)
-async def api_dsh_plugin_data(plugin_id: str, subpath: str, request: Request):
-    """DSH 插件 client.js 的 /plugins/<id>/* 数据请求桥：反代到 DSH webserver。"""
-    _, err = _require_auth(request)
-    if err:
-        return err
-    return await _proxy_dsh_plugin_api(plugin_id, subpath, request)
-
-
-@router.api_route("/plugins/{plugin_id}/{subpath:path}", methods=["GET", "POST"],
-                  include_in_schema=False)
-async def dsh_plugin_api(plugin_id: str, subpath: str, request: Request):
-    """同源兼容 DSH 插件 client.js 的绝对路径 /plugins/<id>/*。"""
-    _, err = _require_auth(request)
-    if err:
-        return err
-    return await _proxy_dsh_plugin_api(plugin_id, subpath, request)
-
-
-async def _proxy_dsh_plugin_api(plugin_id: str, subpath: str, request: Request):
-    import httpx
-    from ..api_deps import _body
-    info = _db.bridge_info()
-    origin = info.get("webOrigin") or ""
-    if not origin or info["bridgeMode"] == "off":
-        return _err("DSH Web 桥接未启用（需配置 DSH_WEB_ORIGIN 与 DSH_PROFILE_DIR）", 503)
-    if not _db.ID_RE.fullmatch(plugin_id) or ".." in subpath.split("/"):
-        return _err("非法插件路径", 400)
-    url = origin.rstrip("/") + f"/plugins/{plugin_id}/{subpath}"
-    if request.url.query:
-        url += "?" + request.url.query
-    hdrs = {k: v for k, v in request.headers.items()
-            if k.lower() in ("accept", "content-type", "cookie", "x-dsh-region", "x-dsh-panel")}
-    web_auth = info.get("webAuth") or ""
-    if web_auth:
-        import base64
-        token = web_auth if web_auth.startswith("Basic ") else "Basic " + base64.b64encode(web_auth.encode("utf-8")).decode("ascii")
-        hdrs["Authorization"] = token
-    else:
-        auth = request.headers.get("authorization", "")
-        if auth:
-            hdrs["Authorization"] = auth
-    body = await _body(request) if request.method not in ("GET", "HEAD") else None
-    proxy = os.getenv("DSH_WEB_PROXY", "").strip() or None
-    try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False, proxy=proxy) as client:
-            r = await client.request(request.method, url, headers=hdrs, json=body if isinstance(body, (dict, list)) else None,
-                                     content=None if isinstance(body, (dict, list)) else (str(body).encode("utf-8") if body is not None else None))
-        return Response(content=r.content, status_code=r.status_code,
-                        media_type=r.headers.get("content-type", "application/json"),
-                        headers={"cache-control": "no-store"})
-    except Exception as exc:
-        return _err(f"DSH 插件接口不可用: {str(exc)[:160]}", 502)

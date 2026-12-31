@@ -1,4 +1,4 @@
-"""MiniMax 官方多模态/资源接口单测（plugins/py/minimax_impl/media.py）。
+"""MiniMax 官方多模态/资源接口单测（plugins/minimax/backend/minimax_impl/media.py）。
 
 按 platform.minimax.cn/docs 的官方契约核验请求路径 / 方法 / 关键字段 / 错误判定：
 - 视频 V2：POST /v2/video_generation、GET /v2/query/video_generation/{id}、GET 列表、
@@ -30,10 +30,10 @@ for p in (str(ROOT / "backend_py"), str(ROOT / "plugins" / "py")):
 def _load():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "minimax_media_test", ROOT / "plugins" / "py" / "minimax_impl" / "media.py")
+        "minimax_media_test", ROOT / "plugins" / "minimax" / "backend" / "minimax_impl" / "media.py")
     mod = importlib.util.module_from_spec(spec)
     pkg = types.ModuleType("minimax_media_testpkg")
-    pkg.__path__ = [str(ROOT / "plugins" / "py" / "minimax_impl")]
+    pkg.__path__ = [str(ROOT / "plugins" / "minimax" / "backend" / "minimax_impl")]
     sys.modules["minimax_media_testpkg"] = pkg
     mod.__package__ = "minimax_media_testpkg"
     spec.loader.exec_module(mod)
@@ -335,7 +335,7 @@ def test_oai_and_base_resp_errors_are_surfaced(monkeypatch):
 def _plugin_with_routes():
     """按 on_load 契约加载插件并捕获注册的路由与钩子。"""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("mm_media_plugin_rt", ROOT / "plugins" / "py" / "minimax.py")
+    spec = importlib.util.spec_from_file_location("mm_media_plugin_rt", ROOT / "plugins" / "minimax" / "backend" / "plugin.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     routes, hooks = {}, {}
@@ -365,7 +365,7 @@ class _FakeReq:
 
 def _plugin_with_empty_key():
     import importlib.util
-    spec = importlib.util.spec_from_file_location("mm_media_plugin_rt2", ROOT / "plugins" / "py" / "minimax.py")
+    spec = importlib.util.spec_from_file_location("mm_media_plugin_rt2", ROOT / "plugins" / "minimax" / "backend" / "plugin.py")
     m3 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m3)
     routes3 = {}
