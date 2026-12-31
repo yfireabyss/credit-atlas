@@ -227,3 +227,23 @@ def test_free_model_freeze_does_not_touch_other_models():
     }}
     assert gateway._model_frozen(data, a, "hy4.1-flash") is True
     assert gateway._model_frozen(data, a, "deepseek-v4.1-flash") is False
+
+
+def test_free_model_all_accounts_exhausted_returns_free_quota_exhausted():
+    """免费模型在所有候选账号上都额度用尽 → 429 free_quota_exhausted，不是「余额不足」也不是「账号失效」。"""
+    now = int(time.time() * 1000)
+    a = _acc()
+    data = {"accountAvailability": {
+        av.make_key(a, "hy4.1-flash"): {
+            "platform": "workbuddy", "accountId": a["id"], "modelKey": "hy4.1-flash",
+            "reason": "rate_limit", "recoverAtMs": now + 3600000,
+        },
+    }}
+    assert av.blocked(data, a, "hy4.1-flash", is_free=True) is not None
+    # 额度用尽文案 + 免费模型 → free_quota_exhausted；收费模型 → insufficient_balance
+    msg = "WorkBuddy HTTP 429 · 额度已用尽，请购买加量包"
+    assert gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0}})[2] == "free_quota_exhausted"
+    assert gateway._public_upstream_error(msg, {"binding": {"creditMultiplier": 0.03}})[2] == "insufficient_balance"
+    # 纯频率限制（不是额度用尽）仍报限流
+    assert gateway._public_upstream_error("HTTP 429 频率限制",
+                                           {"binding": {"creditMultiplier": 0}})[2] == "rate_limited"
