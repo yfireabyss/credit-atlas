@@ -141,8 +141,12 @@ def test_workbuddy_manual_import_keeps_refresh_when_store_fails(tmp_path, monkey
     out = wb_cred.save_manual_credential(
         "152****0001", "uid1", "at1",
         {"refreshToken": "rt1", "expiresAtMs": 1800000000000}, "aid1")
-    assert out == {"ok": True, "refreshStored": False}
-    doc = json.loads((tmp_path / "workbuddy-vault/cn/uid1.json").read_text(encoding="utf-8"))
+    assert out["ok"] is True and out["refreshStored"] is False
+    # DSH 同款：vault 文件名 = sha256("workbuddy\0" + (uin ?? uid ?? nickname))[:24]
+    from workbuddy_impl.login import workbuddy_account_id
+    vid = workbuddy_account_id({"uid": "uid1", "nickname": "152****0001"})
+    assert out["vaultAccountId"] == vid
+    doc = json.loads((tmp_path / f"workbuddy-vault/cn/{vid}.json").read_text(encoding="utf-8"))
     assert doc["auth"]["refreshToken"] == "rt1", "入库失败必须回退文件明文，不能丢 refreshToken"
     assert doc["auth"]["expiresAt"] == 1800000000
 
@@ -157,7 +161,9 @@ def test_workbuddy_manual_import_clears_file_refresh_when_stored(tmp_path, monke
         "152****0001", "uid2", "at2",
         {"refreshToken": "rt2", "expiresAtMs": 1800000000000}, "aid2")
     assert out["refreshStored"] is True
-    doc = json.loads((tmp_path / "workbuddy-vault/cn/uid2.json").read_text(encoding="utf-8"))
+    from workbuddy_impl.login import workbuddy_account_id
+    vid = workbuddy_account_id({"uid": "uid2", "nickname": "152****0001"})
+    doc = json.loads((tmp_path / f"workbuddy-vault/cn/{vid}.json").read_text(encoding="utf-8"))
     assert doc["auth"]["refreshToken"] == ""
     assert "rt2" not in json.dumps(doc)
 

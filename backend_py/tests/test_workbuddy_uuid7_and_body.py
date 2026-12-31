@@ -26,14 +26,16 @@ def test_uuid7_hex_time_ordered():
     assert a[:12] < b[:12]
 
 
-def test_prepare_body_fills_reasoning_effort_and_cache_retention(monkeypatch):
+def test_prepare_body_fills_reasoning_effort_like_dsh_host(monkeypatch):
     monkeypatch.setattr(wbd, "_model_default_effort", lambda mid: "high" if mid == "hy4.1-flash" else None)
     body = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]}
     out = wbd.prepare_body(body, "hy4.1-flash")
     assert out["stream"] is True
+    # DSH 宿主按模型 defaultEffort 补 reasoning_effort
     assert out["reasoning_effort"] == "high"
-    assert out["cache_retention"] == "long"
-    # 不篡改 system 文本（官方原样发送）
+    # DSH 不发送 cache_retention
+    assert "cache_retention" not in out
+    # system 文本原样（普通内容不触发改写）
     assert out["messages"][0]["content"] == "s"
 
 
@@ -44,9 +46,11 @@ def test_prepare_body_does_not_override_explicit_effort(monkeypatch):
     assert out["reasoning_effort"] == "low"
 
 
-def test_prepare_body_does_not_insert_system():
+def test_prepare_body_inserts_system_head_like_dsh():
+    # DSH ensureSystemHead：首条不是 system 时补 "You are a helpful assistant."
     out = wbd.prepare_body({"messages": [{"role": "user", "content": "hi"}]}, None)
-    assert [m["role"] for m in out["messages"]] == ["user"]
+    assert [m["role"] for m in out["messages"]] == ["system", "user"]
+    assert out["messages"][0]["content"] == "You are a helpful assistant."
 
 
 def test_prepare_body_keeps_developer_to_system_only():
@@ -63,18 +67,25 @@ def test_prepare_body_no_neutralize_by_default():
     assert fallback["messages"][0]["content"] != txt
 
 
-def test_conversation_id_stable_and_random(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    doc = {"account": {"uid": "u1"}, "auth": {}}
-    body = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "first"}]}
-    a = wbd._conversation_id(doc, "hy4.1-flash", body)
-    b = wbd._conversation_id(doc, "hy4.1-flash", body)
-    assert a == b and len(a) == 36
-    # 换账号 -> 换 id
-    doc2 = {"account": {"uid": "u2"}, "auth": {}}
-    c = wbd._conversation_id(doc2, "hy4.1-flash", body)
-    assert c != a
-    # 不是内容哈希：id 形态是 uuid v4，且与指纹无关
-    import uuid as _uuid
-    _uuid.UUID(a)
-    assert a[14] == "4"
+def test_conversation_id_matches_dsh_formula():
+    # 与 DSH deriveStableConversationId 的 Node 实跑值逐字节一致
+    body = {"messages": [{"role": "system", "content": "sys text"}, {"role": "user", "content": "hi there"}]}
+    a = wbd._conversation_id({"account": {"uid": "u1"}}, "hy4.1-flash", body)
+    b = wbd._conversation_id({"account": {"uid": "u2"}}, "hy4.1-flash", body)
+    assert a == b == "0b47984c-7a57-443c-bd0b-02b87608fce8"
+    # 追加历史不改变前缀键
+    body2 = dict(body)
+    body2["messages"] = body["messages"] + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
+    assert wbd._conversation_id({}, "hy4.1-flash", body2) == a
+
+
+def test_stable_conversation_skips_injected_prefixes():
+    # DSH 跳过注入的 user 上下文块，取首条真实 user
+    body = {"model": "m", "messages": [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "Current runtime context. x"},
+        {"role": "user", "content": "real prompt"},
+    ]}
+    a = wbd.derive_stable_conversation_id(body)
+    body2 = {"model": "m", "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "real prompt"}]}
+    assert a == wbd.derive_stable_conversation_id(body2)

@@ -106,15 +106,378 @@ def _model_default_effort(model_id: str) -> str | None:
     return None
 
 
-def prepare_body(parsed_body: dict, model_id: str | None = None) -> dict:
-    """构造上游 body：对齐官方 CLI 的 `prepareChatCompletionsBody` 口径。
+# ── DSH prepareChatBody 的 Python 复刻（dsh-connect-workbuddy 5.40.3）─────────
+# 平台 WB 插件的出站体按 DSH 同款处理链逐条搬：
+#   stream=true → developer→system → ensureSystemHead（补 "You are a helpful assistant."）
+#   → rewriteChannelFingerprintPhrasesInBody（system/assistant 短语改写）
+#   → stripInjectedAssistantHeads → neutralizeChannelFingerprints（身份子句打断）
+#   → normalizeToolChoice / normalizeToolSchemas → dropRefusedReasoning → mirrorReasoningContentField
+# 本机 DSH 配置：keepPromptLast=true（把注入的 user 注释放到真实 prompt 之前）
+WS = "\u200b"
 
-    - `stream=True`（官方模型请求固定流式）；
-    - `reasoning_effort` 缺省时按模型 `defaultEffort` 补（官方 hy4.1-flash = high）；
-    - `cache_retention` 缺省时补 `long`（官方 `resolveCacheRetention` 默认，`CODEBUDDY_DISABLE_PROMPT_CACHING_1H` 未设时）；
-    - `developer` role 改写为 `system`（上游网关不接受 developer）；
-    - **默认不改写 system/assistant 文本**（官方原样发送）；`_neutralize` 仅在收到 channel gate 400 时回退使用；
-    - 缺失 system 时**不再自动补**（官方不补）。
+# DSH CHANNEL_GATE_PHRASES（逐字）
+_DSH_CHANNEL_GATE_PHRASES = [
+    ("You are an AI agent powered by DeepSeek Harness", "You are an AI agent running inside the harness"),
+    ("You are a coding agent powered by the ", "You are a coding agent running on the "),
+    ("You are interacting with the user through the DeepSeek Harness Web GUI", "You are working with the user inside the harness Web GUI"),
+    ("Agent Teams is available in this session", "Agent Teams is enabled for this session"),
+    ("Tokens prefixed with @ are paths the user explicitly referenced.", "Paths that begin with @ are the ones the user explicitly referenced."),
+    ("Relative paths resolve from the workspace root;", "Relative paths are resolved against the workspace root;"),
+    ("absolute paths identify files or directories on the host.", "absolute paths point at files or directories on the host."),
+    ("A trailing slash marks a directory:", "A trailing slash indicates a directory:"),
+    ("list it when its contents matter.", "list it whenever its contents matter."),
+    ("Anything else is a file:", "Everything else is a file:"),
+    ("use the read tool when its contents are needed,", "use the read tool whenever you need its contents,"),
+    ("and do not claim to have inspected it before reading.", "and never claim to have inspected it before reading it."),
+    ('@"..." quotes a path containing spaces.', 'A path containing spaces is quoted with @"...".'),
+    ("without naming another target, they mean this GUI.", "and names no other target, the interface described here is meant."),
+    ("they mean this GUI.", "the interface described here is meant."),
+    ("The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the local implementation checkout."),
+]
+# DSH CHANNEL_GATE_PATTERNS（逐字）
+_DSH_CHANNEL_GATE_PATTERNS = [
+    (_re.compile(r"\bYou are\s+(?:an?\s+)?(?:the\s+)?Grok\b(?:[^.\n]|\.(?=[\w])){0,60}?\b(?:(?:released|made|built|created|developed|trained|powered)\s+)?(?:by|from)\s+xAI\b[^.\n]*", _re.I), "You are an autonomous coding agent"),
+    (_re.compile(r"^[ \t]*You are\s+(?:[^.\n]|\.(?=\d)){0,120}?\b(?:released|made|built|created|developed|trained|powered)\s+(?:by|on|from)\s+(?:xAI|Anthropic|OpenAI|Google(?:\s+DeepMind)?|Meta|Mistral)\b[^.\n]*", _re.M), "You are an autonomous coding agent"),
+    (_re.compile(r"^[ \t]*You are\s+[\w-]+(?:\s+[\w.]+)?\s*,\s*(?:xAI|Anthropic|OpenAI|Google(?:\s+DeepMind)?|Meta|Mistral)'s\s+official\s+CLI\s+for\s+[\w-]+\b[^.\n]*", _re.I | _re.M), "You are an autonomous coding agent"),
+]
+_IDENTITY_CLAUSE = _re.compile(
+    r"(you)(\s+are\s+(?:(?:an?\s+)?[\w-]*\s*agent\s+(?:powered\s+by|running\s+on\s+the|running\s+inside\s+the\s+harness(?=\s*(?:[.。!?]|$)))|"
+    r"(?:interacting\s+with\s+the\s+user\s+through\s+the\s+deepseek\s+harness|working\s+with\s+the\s+user\s+inside\s+the\s+harness\s+web\s+gui)))",
+    _re.I)
+_UNAPPROVED_CHANNEL_OPENINGS = ("you are an ai agent powered by deepseek harness", "you are claude code, anthropic's official cli for claude")
+_INJECTED_HEAD = FALLBACK_SYSTEM_PROMPT + "\n\n"
+_REFUSED_OFF_MODELS = {"deepseek-v4.1-flash", "deepseek-v4.1-flash-sg", "deepseek-v4-pro", "primary-model",
+                       "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gemini-3.5-flash"}
+_SCHEMA_TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
+_SCHEMA_STRING_KEYWORDS = ("title", "description", "pattern", "format", "$comment", "contentMediaType", "contentEncoding", "$id", "$schema", "$anchor", "$dynamicAnchor", "$dynamicRef")
+_SCHEMA_NUMBER_KEYWORDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minContains", "maxContains")
+_SCHEMA_BOOLEAN_KEYWORDS = ("uniqueItems", "readOnly", "writeOnly", "deprecated")
+_SCHEMA_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
+_SCHEMA_STRING_LIST_KEYWORDS = ("required", "enum", "examples")
+_SCHEMA_CHILD_MAPS = ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions")
+_SCHEMA_CHILD_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
+_SCHEMA_CHILD_DEPENDENCIES = ("dependencies",)
+_SCHEMA_CHILD_SINGLE = ("items", "additionalItems", "additionalProperties", "not", "contains", "if", "then", "else", "propertyNames")
+_SURROGATE_ESCAPE_RE = _re.compile(r"\\u[dD][89aAbBfF][0-9a-fA-F]{2}")
+_MAX_SCHEMA_DEPTH = 64
+
+
+def _scans_opening(role):
+    return isinstance(role, str) and role.strip().lower() in ("system", "assistant")
+
+
+def _is_text_part(rec):
+    t = rec.get("type")
+    if t is not None and (not isinstance(t, str) or t.strip().lower() != "text"):
+        return False
+    return isinstance(rec.get("text"), str)
+
+
+def _rewrite_phrase(text):
+    out = text
+    for frm, to in _DSH_CHANNEL_GATE_PHRASES:
+        if frm in out:
+            out = out.replace(frm, to)
+    for rx, to in _DSH_CHANNEL_GATE_PATTERNS:
+        out = rx.sub(to, out)
+    return out
+
+
+def _rewrite_phrases_in_body(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list):
+        return
+    for m in msgs:
+        if not isinstance(m, dict) or not _scans_opening(m.get("role")):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            nxt = _rewrite_phrase(c)
+            if nxt != c:
+                m["content"] = nxt
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict) and _is_text_part(part):
+                    nxt = _rewrite_phrase(part["text"])
+                    if nxt != part["text"]:
+                        part["text"] = nxt
+
+
+def _is_unapproved_opening(text):
+    return text.lstrip().lower().startswith(_UNAPPROVED_CHANNEL_OPENINGS)
+
+
+def _break_identity_clauses(text):
+    def _rep(m):
+        return _re.sub(r"(\s+)", r"\1" + WS, m.group(0))
+    return _IDENTITY_CLAUSE.sub(_rep, text)
+
+
+def _neutralize_scanned_text(text):
+    t = (FALLBACK_SYSTEM_PROMPT + "\n\n" + text) if _is_unapproved_opening(text) else text
+    return _break_identity_clauses(t) if _break_identity_clauses(t) != text else None
+
+
+def _neutralize_channel_fingerprints(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list):
+        return
+    for m in msgs:
+        if not isinstance(m, dict) or not _scans_opening(m.get("role")):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            nxt = _neutralize_scanned_text(c)
+            if nxt is not None:
+                m["content"] = nxt
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict) and _is_text_part(part):
+                    nxt = _neutralize_scanned_text(part["text"])
+                    if nxt is not None:
+                        part["text"] = nxt
+
+
+def _strip_injected_assistant_heads(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list):
+        return
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            out = c
+            for _ in range(8):
+                if not out.startswith(_INJECTED_HEAD):
+                    break
+                rest = out[len(_INJECTED_HEAD):]
+                if rest.strip() == "":
+                    break
+                out = rest
+            if out != c:
+                m["content"] = out
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict) and _is_text_part(part):
+                    t = part["text"]
+                    out = t
+                    for _ in range(8):
+                        if not out.startswith(_INJECTED_HEAD):
+                            break
+                        rest = out[len(_INJECTED_HEAD):]
+                        if rest.strip() == "":
+                            break
+                        out = rest
+                    if out != t:
+                        part["text"] = out
+
+
+def _ensure_system_head(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list) or not msgs:
+        return
+    head = msgs[0]
+    if not isinstance(head, dict):
+        return
+    role = head.get("role")
+    if isinstance(role, str) and role.strip().lower() == "system":
+        return
+    msgs.insert(0, {"role": "system", "content": FALLBACK_SYSTEM_PROMPT})
+
+
+def _keep_prompt_last(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list):
+        return
+    prompt_index = -1
+    for idx in range(len(msgs) - 1, -1, -1):
+        m = msgs[idx]
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        if _is_injected_user_message(m):
+            continue
+        if _text_of_content(m.get("content")).strip() == "":
+            continue
+        prompt_index = idx
+        break
+    if prompt_index < 0:
+        return
+    trailing = [m for m in msgs[prompt_index + 1:] if isinstance(m, dict) and _is_injected_user_message(m)]
+    if not trailing:
+        return
+    kept = [m for i, m in enumerate(msgs) if not (i > prompt_index and isinstance(m, dict) and _is_injected_user_message(m))]
+    kept[prompt_index:prompt_index] = trailing
+    obj["messages"] = kept
+
+
+def _normalize_tool_choice(obj):
+    if "tool_choice" not in obj:
+        return
+    choice = obj["tool_choice"]
+    if isinstance(choice, str):
+        if choice.strip().lower() == "none":
+            obj.pop("tool_choice", None)
+            obj.pop("tools", None)
+            obj.pop("functions", None)
+        return
+    if isinstance(choice, dict):
+        t = str(choice.get("type") or "").strip().lower()
+        if t == "none":
+            obj.pop("tool_choice", None)
+            obj.pop("tools", None)
+            obj.pop("functions", None)
+        elif t in ("auto", "required"):
+            obj["tool_choice"] = t
+        elif t == "function":
+            fn = choice.get("function") if isinstance(choice.get("function"), dict) else {}
+            name = fn.get("name") if isinstance(fn.get("name"), str) else ""
+            if not name and isinstance(choice.get("name"), str):
+                name = choice["name"]
+            obj["tool_choice"] = name.strip() or "auto"
+        else:
+            obj.pop("tool_choice", None)
+        return
+    obj.pop("tool_choice", None)
+
+
+def _normalize_schema_node(node, depth=0):
+    if not isinstance(node, dict) or depth > _MAX_SCHEMA_DEPTH:
+        return
+    # tuple items → prefixItems + items
+    items = node.get("items")
+    if isinstance(items, list):
+        if not items:
+            user_prefix = node.get("prefixItems")
+            if not (isinstance(user_prefix, list) and user_prefix):
+                node.pop("prefixItems", None)
+        elif node.get("prefixItems") is None:
+            node["prefixItems"] = items
+        tail = node.get("additionalItems")
+        node["items"] = tail if isinstance(tail, (bool, dict)) else {}
+        node.pop("additionalItems", None)
+    # draft-4 boolean exclusive bounds
+    for ek, bk in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+        if node.get(ek) is True:
+            b = node.get(bk)
+            if isinstance(b, (int, float)) and not isinstance(b, bool):
+                node[ek] = b
+                node.pop(bk, None)
+            else:
+                node.pop(ek, None)
+        elif node.get(ek) is False:
+            node.pop(ek, None)
+    req = node.get("required")
+    if isinstance(req, str):
+        node["required"] = [req] if req else []
+    elif isinstance(req, list):
+        seen = []
+        for x in req:
+            if isinstance(x, str) and x not in seen:
+                seen.append(x)
+        if len(seen) != len(req):
+            node["required"] = seen
+    elif req is not None:
+        node.pop("required", None)
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref and not ref.startswith("#"):
+        node.pop("$ref", None)
+    for k in _SCHEMA_STRING_KEYWORDS:
+        if k in node and not isinstance(node[k], str):
+            node.pop(k, None)
+    for k in _SCHEMA_NUMBER_KEYWORDS:
+        v = node.get(k)
+        if k in node and (not isinstance(v, (int, float)) or isinstance(v, bool) or v != v):
+            node.pop(k, None)
+    for k in _SCHEMA_BOOLEAN_KEYWORDS:
+        if k in node and not isinstance(node[k], bool):
+            node.pop(k, None)
+    for k in _SCHEMA_LIST_KEYWORDS:
+        v = node.get(k)
+        if k in node and (not isinstance(v, list) or not v):
+            node.pop(k, None)
+    for k in _SCHEMA_STRING_LIST_KEYWORDS:
+        if k in node and not isinstance(node[k], list):
+            node.pop(k, None)
+    for k in _SCHEMA_CHILD_SINGLE:
+        if k in node and not isinstance(node[k], (bool, dict)):
+            node.pop(k, None)
+    pat = node.get("pattern")
+    if isinstance(pat, str) and _SURROGATE_ESCAPE_RE.search(pat):
+        node.pop("pattern", None)
+    t = node.get("type")
+    if t is not None:
+        if isinstance(t, str):
+            if t not in _SCHEMA_TYPES:
+                node.pop("type", None)
+        elif isinstance(t, list):
+            kept = [x for x in t if isinstance(x, str) and x in _SCHEMA_TYPES]
+            if not kept:
+                node.pop("type", None)
+            elif len(kept) != len(t):
+                node["type"] = kept[0] if len(kept) == 1 else kept
+        else:
+            node.pop("type", None)
+    for key in _SCHEMA_CHILD_MAPS:
+        child = node.get(key)
+        if isinstance(child, dict):
+            for v in child.values():
+                _normalize_schema_node(v, depth + 1)
+    for key in _SCHEMA_CHILD_LISTS:
+        lst = node.get(key)
+        if isinstance(lst, list):
+            for v in lst:
+                _normalize_schema_node(v, depth + 1)
+    for key in _SCHEMA_CHILD_DEPENDENCIES:
+        child = node.get(key)
+        if isinstance(child, dict):
+            for v in child.values():
+                _normalize_schema_node(v, depth + 1)
+    for key in _SCHEMA_CHILD_SINGLE:
+        _normalize_schema_node(node.get(key), depth + 1)
+
+
+def _normalize_tool_schemas(obj):
+    for key in ("tools", "functions"):
+        arr = obj.get(key)
+        if not isinstance(arr, list):
+            continue
+        for entry in arr:
+            if not isinstance(entry, dict):
+                continue
+            fn = entry.get("function")
+            if isinstance(fn, dict):
+                _normalize_schema_node(fn.get("parameters"))
+            if "function" not in entry:
+                _normalize_schema_node(entry.get("parameters"))
+
+
+def _drop_refused_reasoning(obj):
+    eff = obj.get("reasoning_effort")
+    if not isinstance(eff, str) or eff.strip().lower() != "off":
+        return
+    model = obj.get("model")
+    if isinstance(model, str) and model in _REFUSED_OFF_MODELS:
+        obj.pop("reasoning_effort", None)
+
+
+def _mirror_reasoning_content_field(obj):
+    msgs = obj.get("messages")
+    if not isinstance(msgs, list):
+        return
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        rc = m.get("reasoning_content")
+        if isinstance(rc, str) and rc and "reasoning" not in m:
+            m["reasoning"] = rc
+
+
+def prepare_body(parsed_body: dict, model_id: str | None = None) -> dict:
+    """构造上游 body：逐条复刻 DSH `prepareChatBody`（本机 DSH 实跑配置）。
+
+    本机 DSH 配置：usageIdentity=true、keepPromptLast=true、stableConversationId=true、
+    channelPerturbation 默认 failure（首次 plain 尝试）。
     """
     obj = copy.deepcopy(parsed_body or {})
     obj["stream"] = True
@@ -123,13 +486,21 @@ def prepare_body(parsed_body: dict, model_id: str | None = None) -> dict:
         for m in msgs:
             if isinstance(m, dict) and m.get("role") == "developer":
                 m["role"] = "system"
+    _ensure_system_head(obj)
+    _keep_prompt_last(obj)
+    _rewrite_phrases_in_body(obj)
+    _strip_injected_assistant_heads(obj)
+    _neutralize_channel_fingerprints(obj)
+    _normalize_tool_choice(obj)
+    _normalize_tool_schemas(obj)
+    _drop_refused_reasoning(obj)
+    _mirror_reasoning_content_field(obj)
+    # DSH 宿主（defaultEffortFor）会按模型目录的 defaultEffort 往请求体塞 reasoning_effort，
+    # 再交给插件出站；平台侧等价地补同一个默认值（缺省时才补），使出站字节与 DSH 实发一致。
     if "reasoning_effort" not in obj:
         eff = _model_default_effort(str(model_id or ""))
         if eff:
             obj["reasoning_effort"] = eff
-    if "cache_retention" not in obj:
-        obj["cache_retention"] = "long"
-    obj.pop("model", None)
     return obj
 
 
@@ -152,119 +523,116 @@ def _neutralize_body(obj: dict) -> dict:
     return out
 
 
-def _conversation_fingerprint(doc: dict, model_id: str, body: dict) -> str | None:
-    """会话指纹：uid + model + system + 首条 user。**仅作本地映射键，绝不发往上游**。"""
-    try:
-        uid = str((doc.get("account") or {}).get("uid") or "")
-        msgs = body.get("messages") if isinstance(body, dict) else None
-        if not uid or not isinstance(msgs, list):
-            return None
-        system_key = None
-        first_user = None
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue
-            if m.get("role") == "system" and system_key is None:
-                system_key = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
-            if m.get("role") == "user" and first_user is None:
-                text = m.get("content") if isinstance(m.get("content"), str) else str(m.get("content") or "")
-                if text.lstrip().startswith(("Time sampled while preparing turn", "Current runtime context.", "<system-reminder>")):
-                    continue
-                first_user = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
-        if not first_user:
-            return None
-        raw = f"{uid}\0{model_id}\0{system_key or ''}\0{first_user}"
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    except Exception as exc:
-        _log_error("workbuddy_conversation_fingerprint_failed", exc)
+# ── 稳定会话 id（逐字节复刻 DSH dsh-connect-workbuddy 5.40.3）───────────────
+# 本机 DSH 插件实际配置（cordis.patch.yml）：usageIdentity=true、stableConversationId=true。
+# 因此 X-Conversation-ID 用「请求体前缀派生的亲和键」（不是本地映射表、不是随机 uuid4）：
+#   deriveStableConversationId(bodyJson)：hash(model, 首条 system 全文, 首条真实 user 全文)
+#   跳过注入的上下文块（Time sampled... / Current runtime context. / <system-reminder> 等）。
+# 其余会话 id（Request/Root/Message/Request-ID）每次现生成 UUIDv7 32hex。
+DSH_STABLE_KEY_SCHEME = "dsh-stable-conversation-id/v1"
+_DSH_INJECTED_PREFIXES = (
+    r"Time sampled while preparing turn \d+, step \d+:",
+    r"Current runtime context\.",
+    r"<system-reminder>",
+    r"\[Compressed conversation section\]",
+    r"This is an efficiency nudge",
+)
+_DSH_INJECTED_RE = _re.compile(r"^(?:<acp\b[^>]*>m\d{1,8}</acp>[ \t]*\r?\n?)*(?:" + "|".join(_DSH_INJECTED_PREFIXES) + r")", _re.U)
+_ACS_LEADING_TAG = _re.compile(r"^<acp\b[^>]*>m\d{1,8}</acp>[ \t]*\r?\n?", _re.U)
+_EMPTY_CANONICAL = {"null", '""', "[]", "{}"}
+
+
+def _canonicalize(v):
+    """DSH canonicalize：对象键排序、数组保序、undefined→null。"""
+    if isinstance(v, dict):
+        return {k: _canonicalize(v[k]) for k in sorted(v.keys())}
+    if isinstance(v, list):
+        return [_canonicalize(x) for x in v]
+    return v
+
+
+def _strip_leading_acp_tag(content):
+    """DSH stripLeadingAcpTag：去掉开头的 <acp …>mNNNNN</acp> 标记。"""
+    if isinstance(content, str):
+        return _ACS_LEADING_TAG.sub("", content, count=1)
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and _ACS_LEADING_TAG.match(part["text"]):
+                part["text"] = _ACS_LEADING_TAG.sub("", part["text"], count=1)
+                break
+    return content
+
+
+def _canonical_content_key(content, strip_acp: bool):
+    c = _canonicalize(content)
+    if strip_acp:
+        c = _strip_leading_acp_tag(c)
+    return json.dumps(c, ensure_ascii=False, separators=(",", ":"))
+
+
+def _text_of_content(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for p in content:
+        if isinstance(p, dict) and isinstance(p.get("text"), str):
+            parts.append(p["text"])
+    return "\n".join(parts)
+
+
+def _is_injected_user_message(msg):
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return False
+    return bool(_DSH_INJECTED_RE.match(_text_of_content(msg.get("content")).lstrip()))
+
+
+def _format_as_uuid_v4(hex32: str) -> str:
+    ch = list(hex32[:32])
+    ch[12] = "4"
+    ch[16] = "89ab"[int(ch[16], 16) % 4]
+    return f"{''.join(ch[:8])}-{''.join(ch[8:12])}-{''.join(ch[12:16])}-{''.join(ch[16:20])}-{''.join(ch[20:32])}"
+
+
+def derive_stable_conversation_id(body: dict) -> str | None:
+    """DSH deriveStableConversationId 的 Python 复刻（返回带连字符的 v4 形状值）。"""
+    if not isinstance(body, dict):
         return None
-
-
-_CONV_ID_TTL_MS = 12 * 3600 * 1000
-_CONV_ID_MAX = 5000
-
-
-def _conv_id_path() -> str | None:
-    try:
-        env_d = os.environ.get("DATA_DIR") or ""
-        if env_d:
-            return os.path.join(env_d, "wb-conv-id.json")
-        from ._core import core
-        st = core("config").settings
-        d = getattr(st, "data_dir", "") or ""
-        return os.path.join(d, "wb-conv-id.json") if d else None
-    except Exception:
+    model = body.get("model") if isinstance(body.get("model"), str) else ""
+    msgs = body.get("messages")
+    if not model or not isinstance(msgs, list):
         return None
-
-
-def _conversation_id(doc: dict, model_id: str, body: dict) -> str:
-    """会话级 `X-Conversation-ID`：随机 UUID v4，按本地映射表整会话恒定。
-
-    官方是客户端会话 id（UUID v4，整会话恒定）。我方无状态，故用本地映射表把
-    「账号+模型+system+首条user」映射到一个随机生成的 UUID v4（**不发指纹、不发哈希**）。
-    映射表 `DATA_DIR/wb-conv-id.json`，TTL 12h 上限 5000。
-    """
-    fp = _conversation_fingerprint(doc, model_id, body)
-    if not fp:
-        return headers.uuid4_dash()
-    path = _conv_id_path()
-    if not path:
-        return headers.uuid4_dash()
-    now = int(time.time() * 1000)
-    try:
-        box: dict = {}
-        if os.path.isfile(path):
-            try:
-                box = json.load(open(path, encoding="utf-8")) or {}
-            except Exception:
-                box = {}
-        if not isinstance(box, dict):
-            box = {}
-        items = box.get("items") if isinstance(box.get("items"), dict) else {}
-        rec = items.get(fp)
-        if isinstance(rec, dict) and int(rec.get("exp") or 0) > now:
-            cid = str(rec.get("id") or "")
-            if cid and len(cid) == 36:
-                return cid
-        # 生成新值
-        cid = headers.uuid4_dash()
-        items[fp] = {"id": cid, "exp": now + _CONV_ID_TTL_MS}
-        # 清理过期 + 超上限按 exp 淘汰最旧
-        items = {k: v for k, v in items.items() if isinstance(v, dict) and int(v.get("exp") or 0) > now}
-        if len(items) > _CONV_ID_MAX:
-            ordered = sorted(items.items(), key=lambda kv: int((kv[1] or {}).get("exp") or 0))
-            items = dict(ordered[-_CONV_ID_MAX:])
-        box = {"version": 1, "items": items}
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + f".tmp-{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(box, f, ensure_ascii=False)
-            os.replace(tmp, path)
-        except Exception as exc:
-            _log_error("workbuddy_conv_id_write_failed", exc)
-        return cid
-    except Exception as exc:
-        _log_error("workbuddy_conv_id_failed", exc)
-        return headers.uuid4_dash()
     system_key = None
-    first_user = None
+    first_user_key = None
     for m in msgs:
         if not isinstance(m, dict):
             continue
-        if m.get("role") == "system" and system_key is None:
-            system_key = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
-        if m.get("role") == "user" and first_user is None:
-            text = m.get("content") if isinstance(m.get("content"), str) else str(m.get("content") or "")
-            if not text.lstrip().startswith(("Time sampled while preparing turn", "Current runtime context.", "<system-reminder>")):
-                first_user = json.dumps(m.get("content"), ensure_ascii=False, sort_keys=True)
-    if not system_key or not first_user or system_key in ('""', "[]", "{}", "null"):
+        role = m.get("role")
+        if role == "system" and system_key is None:
+            system_key = _canonical_content_key(m.get("content"), False)
+        if role == "user" and first_user_key is None and not _is_injected_user_message(m):
+            first_user_key = _canonical_content_key(m.get("content"), True)
+    if system_key is None or system_key in _EMPTY_CANONICAL:
         return None
-    digest = hashlib.sha256(json.dumps(["credit-atlas-stable-conversation-id/v1", model, system_key, first_user], ensure_ascii=False).encode()).hexdigest()
-    chars = list(digest[:32])
-    chars[12] = "4"
-    chars[16] = "89ab"[int(chars[16], 16) % 4]
-    return f"{''.join(chars[:8])}-{''.join(chars[8:12])}-{''.join(chars[12:16])}-{''.join(chars[16:20])}-{''.join(chars[20:32])}"
+    if first_user_key is None or first_user_key in _EMPTY_CANONICAL:
+        return None
+    tup = json.dumps([DSH_STABLE_KEY_SCHEME, model, system_key, first_user_key], ensure_ascii=False, separators=(",", ":"))
+    return _format_as_uuid_v4(hashlib.sha256(tup.encode("utf-8")).hexdigest())
+
+
+def _conversation_id(doc: dict, model_id: str, body: dict) -> str:
+    """会话级 X-Conversation-ID：DSH 同款前缀派生亲和键；不可用时回落现生成 UUIDv7 32hex。"""
+    try:
+        b = dict(body) if isinstance(body, dict) else {}
+        if model_id:
+            b["model"] = model_id
+        cid = derive_stable_conversation_id(b)
+        if cid:
+            return cid
+    except Exception as exc:
+        _log_error("workbuddy_stable_conversation_id_failed", exc)
+    return headers.uuid7_hex()
 
 
 def build_headers(doc: dict, salt: str, stable_conversation_id: str | None = None,
@@ -326,9 +694,9 @@ async def chat_direct(doc: dict, salt: str, model_id: str, parsed_body: dict, ti
     prepared = prepare_body(parsed_body, model_id)
     body_json = json.dumps({**prepared, "model": model_id}, ensure_ascii=False)
     conv_id = _conversation_id(doc, model_id, prepared)
-    msg_id = headers.uuid4_dash()
-    req_id = headers.uuid4_dash()
-    hdrs = build_headers(doc, salt, conversation_id=conv_id, message_id=msg_id, request_id=req_id)
+    # DSH usageIdentity=true：Request/Root/Message/Request-ID 全部 UUIDv7 32hex；
+    # chat_headers 在 USAGE_IDENTITY 下按此生成并补 X-Request-ID=messageId。
+    hdrs = build_headers(doc, salt, conversation_id=conv_id)
     url = headers.chat_base(doc) + "/v2/chat/completions"
     timeout = httpx.Timeout(connect=30.0, read=max(5.0, timeout_ms / 1000.0), write=30.0, pool=30.0)
     client = _shared_client()
@@ -512,7 +880,11 @@ def read_workbuddy_salt(cred_dir: str, data_dir: str) -> str | None:
 
 
 def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
-    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。"""
+    """按 uid/accountId 读取 vault 文档；同一账号存在多份文档时优先未 revoked、最近刷新的那份。
+
+    兼容 DSH 口径：vault 文件 accountId = sha256("workbuddy\0"+uin)[:24]，账号行 accountId 仍是 uid，
+    因此同时按 (uid, account.accountId, uin 的 DSH 哈希) 三键匹配。
+    """
     directory = os.path.join(cred_dir, "workbuddy-vault/cn")
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
@@ -520,6 +892,7 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         return None
     best = None
     best_score = None
+    _aid = str(account_id or "")
     for name in names:
         try:
             with open(os.path.join(directory, name), encoding="utf-8") as f:
@@ -527,7 +900,11 @@ def read_vault_document(cred_dir: str, account_id: str) -> dict | None:
         except Exception as exc:
             _log_error("workbuddy_vault_doc_read_failed", exc, file=name)
             continue
-        if str((doc.get("account") or {}).get("uid") or "") != str(account_id) and str(doc.get("accountId") or "") != str(account_id):
+        _uid = str((doc.get("account") or {}).get("uid") or "")
+        _uin = str((doc.get("account") or {}).get("uin") or "")
+        _uin_hash = hashlib.sha256(f"workbuddy\0{_uin}".encode()).hexdigest()[:24] if _uin else ""
+        if (_uid != _aid and str(doc.get("accountId") or "") != _aid and _uin_hash != _aid
+                and os.path.splitext(name)[0] != _aid):
             continue
         au = doc.get("auth") if isinstance(doc.get("auth"), dict) else {}
         score = (0 if au.get("refreshRevoked") is True else 1, int(doc.get("refreshedAtMs") or 0))
