@@ -487,7 +487,7 @@ def is_account_restricted(msg: str) -> bool:
     """
     import re as _re
     text = str(msg or "")
-    if not _re.search(r'"code"\s*:\s*11140\b', text):
+    if not _re.search(r'(?:["\']?code["\']?\s*[:=]\s*)11140\b', text):
         return False
     low = text.lower()
     return any(m.lower() in low for m in _RESTRICTED_MARKERS)

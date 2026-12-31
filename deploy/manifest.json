@@ -9,7 +9,7 @@
   "backend_py/app/api.py": "9e6a709b82dfb65db2c17d57bda8f856410ffa5b1e90dedfdddbaf0d2e1486ba",
   "backend_py/app/api_deps.py": "e06f4f46695e1169259ac6446d57394279431ee5d48c348e6a54fbe580a504b9",
   "backend_py/app/audio.py": "af0ea845c04605d1818b7d27f98bbce5e9ee3e32ccc010fc10e2caba346df111",
-  "backend_py/app/availability.py": "367f4b15d28d515b21c38a44c01583ea90e116ca6d54b50038ef8b2fb81e8336",
+  "backend_py/app/availability.py": "e5d17711c3038ccbefbc112c8d789cc9f43c17d8665954708f1902545e0130ff",
   "backend_py/app/cache_store.py": "f0309254b17efc89c39124f4817a40823d1086be4d8b8eec04ad60dcd7b749bb",
   "backend_py/app/checkins.py": "e690e7912e459559559bf47de04b6d19a4c7632683de8ffcf693d397a615daba",
   "backend_py/app/collectors.py": "a920d71f39a097af85c4f2180f09280748b3b86f872df90aefd2bcf9dc3a4850",
@@ -138,6 +138,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "d12973fe83b4bdb6bc63f669d2040209bcba56e8f11dd7e2d3644b2d3b4cb9b7"
  },
- "generatedAt": "2026-12-31T01:13:46Z",
+ "generatedAt": "2026-12-31T01:16:54Z",
  "version": "0.2.6"
 }
