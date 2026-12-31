@@ -88,21 +88,62 @@ def _cache(ctx):
 
 
 def _fetch_registry(url):
-    """抓一个注册表；返回 (doc, err)。"""
+    """抓一个注册表；返回 (doc, err)。
+
+    兼容三种托管形式：
+    1. 直链 JSON（raw 地址 / 自建静态站）；
+    2. GitHub contents API（返回 {content: "<base64>", encoding: "base64"}）；
+    3. GitHub raw 被墙/断连时自动回落到 api.github.com 的 contents 接口。
+    """
+    def _parse(payload, text_bytes=None):
+        if isinstance(payload, dict) and isinstance(payload.get("content"), str) and payload.get("encoding") == "base64":
+            import base64 as _b64
+            raw = _b64.b64decode(payload["content"])
+            payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("plugins"), list):
+            return None
+        return payload
+
+    headers = {"accept": "application/json", "user-agent": "credit-atlas-plugin-manager"}
     try:
         with httpx.Client(timeout=FETCH_TIMEOUT, follow_redirects=True) as client:
-            r = client.get(url, headers={"accept": "application/json",
-                                         "user-agent": "credit-atlas-plugin-manager"})
-        if r.status_code != 200:
-            return None, f"HTTP {r.status_code}"
-        if len(r.content) > 2 * 1024 * 1024:
-            return None, "注册表响应过大"
-        doc = r.json()
-        if not isinstance(doc, dict) or not isinstance(doc.get("plugins"), list):
-            return None, "注册表格式不对（缺少 plugins 数组）"
-        return doc, ""
+            r = client.get(url, headers=headers)
+        if r.status_code == 200:
+            if len(r.content) > 2 * 1024 * 1024:
+                return None, "注册表响应过大"
+            try:
+                payload = r.json()
+            except Exception:
+                payload = None
+            doc = _parse(payload)
+            if doc is None:
+                return None, "注册表格式不对（缺少 plugins 数组）"
+            return doc, ""
+        err0 = f"HTTP {r.status_code}"
     except Exception as exc:
-        return None, str(exc)[:200]
+        err0 = str(exc)[:200]
+
+    # 直链失败：若是 github raw 地址，用 contents API 再试一次（容器/宿主机网络常被 reset）
+    import re as _re
+    m = _re.match(r"https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)", url)
+    if not m:
+        # GitHub 网页版 raw 地址也走同一回落
+        m = _re.match(r"https?://github\.com/([^/]+)/([^/]+)/raw/([^/]+)/(.+)", url)
+    if m:
+        owner, repo, branch, path = m.group(1), m.group(2), m.group(3), m.group(4)
+        api = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={branch}"
+        try:
+            with httpx.Client(timeout=FETCH_TIMEOUT, follow_redirects=True) as client:
+                r2 = client.get(api, headers=headers)
+            if r2.status_code == 200:
+                doc = _parse(r2.json())
+                if doc is not None:
+                    return doc, ""
+                return None, "GitHub contents API 返回格式不对"
+            err0 = err0 + f" / API HTTP {r2.status_code}"
+        except Exception as exc:
+            err0 = err0 + f" / API {str(exc)[:120]}"
+    return None, err0
 
 
 def _load_catalog(ctx, adm, force=False):
@@ -210,14 +251,37 @@ def _download_package(pkg):
         return None, "注册表条目缺少 sha256（必须）"
     if not (url.startswith("https://") or url.startswith("http://")):
         return None, "包地址必须是 http(s)"
+    data = None
+    err0 = ""
     try:
         with httpx.Client(timeout=FETCH_TIMEOUT * 2, follow_redirects=True) as client:
             r = client.get(url, headers={"user-agent": "credit-atlas-plugin-manager"})
-        if r.status_code != 200:
-            return None, f"下载失败 HTTP {r.status_code}"
-        data = r.content
+        if r.status_code == 200:
+            data = r.content
+        else:
+            err0 = f"下载失败 HTTP {r.status_code}"
     except Exception as exc:
-        return None, f"下载失败：{str(exc)[:200]}"
+        err0 = f"下载失败：{str(exc)[:200]}"
+
+    if data is None:
+        # raw.githubusercontent.com 在部分网络被 reset：回落 GitHub contents API（base64）
+        import base64 as _b64
+        import re as _re
+        m = _re.match(r"https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)", url) or \
+            _re.match(r"https?://github\.com/([^/]+)/([^/]+)/raw/([^/]+)/(.+)", url)
+        if m:
+            api = f"https://api.github.com/repos/{m.group(1)}/{m.group(2)}/contents/{m.group(4)}?ref={m.group(3)}"
+            try:
+                with httpx.Client(timeout=FETCH_TIMEOUT * 2, follow_redirects=True) as client:
+                    r2 = client.get(api, headers={"user-agent": "credit-atlas-plugin-manager"})
+                if r2.status_code == 200:
+                    j = r2.json()
+                    if isinstance(j, dict) and j.get("encoding") == "base64" and isinstance(j.get("content"), str):
+                        data = _b64.b64decode(j["content"])
+            except Exception as exc:
+                err0 = err0 + f" / API {str(exc)[:120]}"
+        if data is None:
+            return None, err0 or "下载失败"
     if len(data) > PKG_MAX_BYTES:
         return None, "插件包超过大小上限"
     got = hashlib.sha256(data).hexdigest()

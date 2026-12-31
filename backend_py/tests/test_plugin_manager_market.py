@@ -213,3 +213,30 @@ def test_sha256_real_zip_roundtrip(tmp_path):
     files, err = pm_plugin._unzip_files(data)
     assert err == "" and files["demo.py"] == "plugin={}\n"
     assert len(sha) == 64
+
+
+def test_registry_falls_back_to_github_contents_api(monkeypatch):
+    """raw 直链被 reset 时回落到 GitHub contents API（base64）仍能取到注册表。"""
+    import base64 as b64
+    doc = {"schema": pm_plugin.SCHEMA, "plugins": [_mk_item(sha="b" * 64)]}
+
+    class _Resp:
+        def __init__(self, code, content):
+            self.status_code = code
+            self.content = content
+        def json(self):
+            return json.loads(self.content.decode())
+
+    class _Client:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, url, **k):
+            if "api.github.com" in url:
+                payload = {"content": b64.b64encode(json.dumps(doc).encode()).decode(), "encoding": "base64"}
+                return _Resp(200, json.dumps(payload).encode())
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    monkeypatch.setattr(pm_plugin.httpx, "Client", _Client)
+    got, err = pm_plugin._fetch_registry("https://raw.githubusercontent.com/o/r/main/marketplace/index.json")
+    assert err == "" and got["plugins"][0]["id"] == "demo"
