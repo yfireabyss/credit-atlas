@@ -65,12 +65,13 @@ async def fetch_trae_rates(timeout: float = 20.0) -> dict:
             req_id = str(uuid.uuid4())
             trace = req_id.replace("-", "")[:32]
             uid = str(cred.get("userId") or "")
+            from .identity import resolve_trae_identity, identity_headers
+            _dev = identity_headers(resolve_trae_identity(str(cred.get("edition") or "cn")))
             headers = {
                 "Authorization": f"Cloud-IDE-JWT {cred.get('accessToken')}",
                 "X-Ide-Token": cred.get("accessToken"), "x-plugin-channel": "icube-ai",
                 "User-Agent": f"Trae/{TRAE_VERSION}", "x-app-id": TRAE_APP_ID,
-                "x-machine-id": hashlib.sha256(uid.encode()).hexdigest()[:64],
-                "x-device-id": hashlib.sha256(("trae-device:" + uid).encode()).hexdigest()[:32],
+                **_dev,
                 "x-device-type": "linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
                 "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
                 "x-ide-version-type": "stable", "x-custom-trace-id": trace,

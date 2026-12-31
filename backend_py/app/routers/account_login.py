@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
 from ..api_deps import _require_admin, _body, _err, _json
-from ..platform_state import get_platform, save_platform
+from ..platform_state import get_platform, save_platform, update_platform
 from .. import provider_hub
+from ..accounts import find_account as _find_account
 from .. import account_login as _account_login
 from ..account_login import _persist_login_account, _probe_saved_account, _plugin_login_poll
 from .. import account_probe as _account_probe
@@ -28,6 +29,49 @@ def _sanitize_login_result(result: dict) -> dict:
     if isinstance(persisted, dict):
         out["persisted"] = {k: v for k, v in persisted.items() if k not in _SENSITIVE_KEYS}
     return out
+
+
+def _fill_device_identity(platform: str, acct: dict) -> None:
+    """授权/重新授权成功后，按平台插件的 device_identity hook 给账号行补设备身份。
+
+    设备码机制因上游而异（WB: 本机盐+uid 派生；Trae: 桌面 storage/CLI 身份），
+    核心不感知；没有 hook 或已有 device 时不改。
+    """
+    hook = provider_hub.get(platform) or {}
+    fn = hook.get("device_identity")
+    if not callable(fn):
+        return
+    data = get_platform()
+    target = None
+    tries = [str(acct.get("id") or "")]
+    try:
+        tries += list(_grant_account_keys(acct, platform) or [])
+    except Exception:
+        pass
+    for hit in tries:
+        if hit and (target := _find_account(data, hit)) is not None:
+            break
+    if target is None or target.get("device"):
+        return
+    try:
+        ident = fn(target) or {}
+    except Exception:
+        return
+    if not isinstance(ident, dict) or not ident.get("machineId"):
+        return
+    row_id = str(target.get("id") or target.get("accountId") or "")
+
+    def _apply(d: dict) -> None:
+        row = _find_account(d, row_id)
+        if row is not None and not row.get("device"):
+            row["device"] = {"mode": "derived", "machineId": ident.get("machineId"),
+                             "sessionId": ident.get("sessionId") or "",
+                             "sessionMode": "stable", "sessionSeed": "", "generation": 0}
+
+    try:
+        update_platform(_apply)
+    except Exception:
+        pass
 
 
 @router.post("/api/platform/account-login/start")
@@ -117,6 +161,10 @@ async def api_account_login_poll(login_id: str, request: Request):
         if not platform:
             info = _account_login.get_login(login_id) or {}
             platform = str(info.get("platform") or "")
+        try:
+            _fill_device_identity(platform, acct)
+        except Exception:
+            pass
         # 授权后的立即探活 / 立即签到：各有一个开关。
         # 为什么需要：授权完成的同一秒内，探活与签到会先后两次打同一个 billing 端点
         # （checkin 链路第一步就是再查一遍签到状态），随后真正的对话请求接上，

@@ -22,12 +22,14 @@ def _probe_headers(cred: dict) -> dict:
     token = str(cred.get("accessToken") or "")
     rid = str(uuid.uuid4())
     trace = rid.replace("-", "")[:32]
+    from .identity import resolve_trae_identity, identity_headers
+    _ident = resolve_trae_identity(str(cred.get("edition") or "cn"))
+    _dev = identity_headers(_ident)
     return {
         "Authorization": f"Cloud-IDE-JWT {token}", "X-Ide-Token": token,
         "x-plugin-channel": "icube-ai", "User-Agent": f"Trae/{TRAE_VERSION}",
         "x-app-id": TRAE_APP_ID,
-        "x-machine-id": hashlib.sha256(uid.encode()).hexdigest()[:64],
-        "x-device-id": hashlib.sha256(("trae-device:" + uid).encode()).hexdigest()[:32],
+        **_dev,
         "x-device-type": "linux", "x-app-version": TRAE_VERSION, "x-ide-version": TRAE_VERSION,
         "x-app-version-code": TRAE_VERSION_CODE, "x-ide-version-code": TRAE_VERSION_CODE,
         "x-ide-version-type": "stable", "x-custom-trace-id": trace,
