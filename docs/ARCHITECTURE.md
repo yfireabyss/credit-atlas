@@ -213,23 +213,10 @@
 
 | 平台 | 唯一身份服务文件 | 提供什么 | 约束来源 |
 |---|---|---|---|
-| WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | `read_salt` / `ensure_salt` / `derive_device_id` / `device_identity_pair` / `identity_headers` / `chat_headers` / `billing_headers` / `auth_headers` / `refresh_headers` / `catalog_headers` / `busy_headers` / `growth_*_headers` / `uuid7_hex` / `uuid4_dash` | **以 DSH 的 WB 插件（dsh-connect-workbuddy 5.40.3，本机配置 usageIdentity=true）为唯一基准，逐字段完全一致**：chat/refresh/授权 UA=`CLI/2.63.2 CodeBuddy/2.63.2`，产品路径 UA=`WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`；chat 头含 legacyCommon + `X-CodeBuddy-Request: 1` + 归属头（`X-Agent-Purpose: conversation`、`X-IDE-Name/Type: WorkBuddy`、`X-IDE-Version: 5.8.3`、`X-Product: WorkBuddy`）+ 设备派生对（salt 来自 `DATA_DIR/.workbuddy-device.json`）+ `X-Conversation-ID` 用 DSH `deriveStableConversationId`（前缀派生亲和键）+ 其余 id 为 UUIDv7 32hex（`X-Request-ID=messageId`）；**不发** `X-Agent-Intent/Runtime/Type`、trace 家族、`acp-connection-id`；CN 对话基址 `https://copilot.tencent.com`；出站体在 `direct.prepare_body` 里逐条复刻 DSH `prepareChatBody`（补 system 头 / 渠道指纹中性化 / 工具 schema 归一化 / reasoning_content→reasoning 镜像）；**不发** `cache_retention`；刷新 `X-Auth-Refresh-Source: workbuddy`；`X-Device-Token` 由官方 Turing Shield SDK 签出，core 不碰 |
+| WorkBuddy | `plugins/py/workbuddy_impl/headers.py` | `read_salt` / `ensure_salt` / `derive_device_id` / `device_identity_pair` / `identity_headers` / `trace_headers` / `chat_headers` / `billing_headers` / `auth_headers` / `search_headers` / `refresh_headers` / `catalog_headers` / `busy_headers` / `growth_*_headers` / `uuid7_hex` / `uuid4_dash` | 按 **DSH 同款「插件身份」** 出站（明确不是官方桌面端）：chat/refresh/授权 UA=`CLI/2.63.2 CodeBuddy/2.63.2`，产品路径 UA=`WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`；chat 头含 legacyCommon + `X-CodeBuddy-Request: 1` + 归属头（`X-Agent-Purpose: conversation`、`X-IDE-Name/Type: WorkBuddy`、`X-IDE-Version: 5.8.3`、`X-Product: WorkBuddy`）+ 设备派生对 + UUIDv4 会话 id 家族；**不发** `X-Agent-Intent/Runtime/Type` / trace 家族 / `X-Request-ID`；CN 对话基址 `https://copilot.tencent.com`；刷新 `X-Auth-Refresh-Source: workbuddy`；`X-Device-Token` 由官方 Turing Shield SDK 签出，core 不碰 |
 | Trae | `plugins/py/trae_impl/identity.py` | `read_trae_identity` / `read_trae_cli_identity` / `resolve_trae_identity` / `identity_headers` / `checkin_device_id_of` / `checkin_device_id` / `machine_id_of` / `device_id_of` / `credential_device_id` / `trae_account_id` / `chat_headers` / `probe_headers` / `rates_headers` / `collect_headers` / `checkin_headers` / `login_headers` / `refresh_headers` / `device_identity_pair` / `login_device_params` | 桌面 `storage.json` → CLI `crash-reporter-id` 持久化状态；CRT 身份在容器内首次生成后固定 |
 | MiniMax | `plugins/py/minimax_impl/identity.py` | `json_headers` / `profile_headers` / `probe_headers` / `collect_headers` / `media_headers` / `websocket_headers` / `oauth_headers` / `profile_request` / `relay_headers` / `signin_signed_request` | 对齐 DSH 原生 `dsh-minimax-connect@0.2.0`；cn 区签到必须带 `yy`/`x-timestamp`/`x-signature` 与有序 query |
 | DeepSeek web | `plugins/py/deepseek_web_impl/direct.py` | `anonymous_headers` / `_auth_headers`（并附 `x-device-id`、Cookie、`Bearer`） | `x-device-id` 必须与登录浏览器 `localStorage["deepseek-device-id:chat"]` 逐字一致；缺失时显式报错，不降级造假 UUID |
-
-### WorkBuddy 授权登录（对齐 DSH `dsh-connect-workbuddy` 5.40.3 oauth 流程）
-
-- `login_start`：`POST {base}/v2/plugin/auth/state?platform=workbuddy`（body `{}`，头 `Accept`/`Content-Type` + 插件 UA），
-  返回 `state` 与 `authUrl`（CN 版用 WorkBuddy App 扫码确认；国际版网页登录）；`loginId` 形如 `wbo_<32hex>`，会话 600 秒。
-- `login_poll`：`GET {base}/v2/plugin/auth/token?state=...`，`code` 0/200 且 `data.accessToken` 非空即完成；
-  账号信息按 DSH `collectAccount` 取：`GET /v2/plugin/account`（回退 `/v2/plugin/login/account`，`X-Domain`），
-  `uid` 缺失时回退 JWT `sub`；`nickname/uin/enterpriseId` 取自 profile（回退 JWT）；
-  `expiresAtMs`/`refreshExpiresAtMs` 兼容绝对时间（s/ms）与相对 TTL（秒）。
-- `persist_account`：vault 文件名/`accountId` = `sha256("workbuddy\0" + (uin ?? uid ?? nickname))[:24]`；
-  `auth` 段含 `accessToken, refreshToken, expiresAt, refreshExpiresAt, lastRefreshTime, domain`（秒），
-  `account` 段含 `uid, nickname, uin`（有则加 `enterpriseId`）；refreshToken 进加密库时文件内留空。
-  账号行 `accountId` 仍为 uid，`read_vault_document` 兼容按 uid / uin 哈希 / vault accountId 多键匹配。
 
 ### 4.3 核心与插件的交互点（仅数据搬运，不派生身份）
 

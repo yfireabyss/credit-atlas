@@ -181,11 +181,6 @@ async def _locked_refresh_workbuddy(force: bool = False, ahead_ms: int | None = 
         if isinstance(data.get("expiresIn"), (int, float)) and data["expiresIn"]:
             au["expiresAt"] = int((now + int(data["expiresIn"]) * 1000) / 1000)
             exp_ms_new = int(au["expiresAt"]) * 1000
-        # DSH 刷新后同样回写 refreshExpiresAt / lastRefreshTime（秒）——对齐 vault 字段
-        if isinstance(data.get("refreshExpiresIn"), (int, float)) and data["refreshExpiresIn"]:
-            au["refreshExpiresAt"] = int((now + int(data["refreshExpiresIn"]) * 1000) / 1000)
-        if data.get("expiresIn") or data.get("accessToken"):
-            au["lastRefreshTime"] = int(now / 1000)
         if data.get("domain"):
             au["domain"] = data["domain"]
         au.pop("refreshRevoked", None)

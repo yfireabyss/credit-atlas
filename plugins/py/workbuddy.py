@@ -400,7 +400,7 @@ plugin = {
                      "checkin", "refresh", "login", "relay"],
     "ui": {"region": True, "regionLabel": "WorkBuddy 区域", "authCode": False,
            "manualToken": True,
-           "loginHint": "WorkBuddy 授权登录：中国大陆版（cn）用 WorkBuddy App 扫码确认；国际版（global）在网页完成登录。轮询到令牌后自动写入账号池，无需授权码。"},
+           "loginHint": "WorkBuddy 授权完成后网页提示成功即可；无需授权码。"},
     "configSchema": {
         "type": "object",
         "properties": {"region": {"type": "string", "enum": ["cn", "global"], "default": "cn"}},

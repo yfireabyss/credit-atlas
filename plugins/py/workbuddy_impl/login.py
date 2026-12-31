@@ -196,14 +196,16 @@ def persist_account(acc: dict) -> dict:
 
     data_now = ps.get_platform()
     rows = [a for a in accounts.accounts_for_platform(data_now, "WorkBuddy") if isinstance(a, dict) and _same(a)]
-    # DSH 同款文件名：sha256("workbuddy\0" + uin)[:24]；取不到 uin 时退化为 uid
+    # DSH 同款文件名：sha256("workbuddy\0" + (uin ?? uid ?? nickname))[:24]。
+    # 重授权时若旧行绑的是旧口径文件名（uid 或早期哈希），本次写回规范名并让账号行改指新文件。
     vault_id = workbuddy_account_id({"uin": uin, "uid": uid, "nickname": nickname})
     fname = f"{vault_id}.json"
+    old_fname = ""
     if rows:
         old_file = str(rows[0].get("file") or "")
         base = os.path.basename(old_file)
-        if old_file.startswith("workbuddy-vault/cn/") and base.endswith(".json"):
-            fname = base
+        if old_file.startswith("workbuddy-vault/cn/") and base.endswith(".json") and base != fname:
+            old_fname = base
     vdir = os.path.join(settings.cred_dir, "workbuddy-vault/cn")
     os.makedirs(vdir, exist_ok=True)
     access_tok = str(acc.get("accessToken") or "")
@@ -246,15 +248,24 @@ def persist_account(acc: dict) -> dict:
     doc = {"version": 1, "accountId": vault_id, "refreshedAtMs": now,
            "auth": auth_doc, "account": account_doc}
     _vault_file = os.path.join(vdir, fname)
-    if os.path.isfile(_vault_file):
+    for cand in ([_vault_file] + ([os.path.join(vdir, old_fname)] if old_fname else [])):
+        if not os.path.isfile(cand):
+            continue
         try:
-            _old = json.load(open(_vault_file, encoding="utf-8"))
+            _old = json.load(open(cand, encoding="utf-8"))
             if isinstance(_old.get("deviceIdentity"), dict) and _old["deviceIdentity"]:
                 doc["deviceIdentity"] = _old["deviceIdentity"]
+                break
         except Exception as exc:
             _log_error("workbuddy_login_keep_device_identity_failed", exc, uid=uid)
     with open(_vault_file, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)
+    if old_fname:
+        # 迁移后清掉旧文件，避免同一账号两份 vault 文档（read_vault_document 会挑错）
+        try:
+            os.remove(os.path.join(vdir, old_fname))
+        except OSError:
+            pass
     file_rel = f"workbuddy-vault/cn/{fname}"
     aid = hashlib.sha256(f"WorkBuddy:{uid}/{nickname}/{file_rel}".encode()).hexdigest()
     entry = {"id": aid, "platform": "WorkBuddy", "account": nickname, "accountId": uid, "file": file_rel,
@@ -284,6 +295,7 @@ def persist_account(acc: dict) -> dict:
                 data["accounts"] = [a for a in (data.get("accounts") or []) if str(a.get("id") or "") not in drop]
             upd = {k: v for k, v in entry.items() if k != "createdAt"}
             upd["id"] = keeper.get("id") or aid
+            upd["file"] = file_rel
             keeper.update(upd)
             for k in ("refreshRevoked", "refreshRevokedAt", "lastError", "lastProbeError", "invalidReason"):
                 keeper.pop(k, None)

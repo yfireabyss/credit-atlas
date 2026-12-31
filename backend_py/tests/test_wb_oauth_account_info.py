@@ -65,3 +65,44 @@ def test_poll_workbuddy_optional_fields_absent_when_missing(monkeypatch):
     acc = out["account"]
     assert "uin" not in acc and "enterpriseId" not in acc and "refreshExpiresAtMs" not in acc
     assert acc["uid"] == "u-2"
+
+
+def test_persist_account_writes_dsh_vault_name_and_fields(tmp_path, monkeypatch):
+    """重授权落盘：文件名/accountId = sha256("workbuddy\\0"+uin)[:24]，auth/account 字段含 refreshExpiresAt/lastRefreshTime/uin。"""
+    import json
+    from types import SimpleNamespace
+
+    class _PS:
+        saved = {}
+
+        def get_platform(self):
+            return {"accounts": []}
+
+        def update_platform(self, fn):
+            data = {"accounts": []}
+            fn(data)
+            self.saved = data
+
+    class _Acc:
+        def accounts_for_platform(self, data, plat):
+            return data.get("accounts") or []
+
+    class _Cfg:
+        settings = SimpleNamespace(cred_dir=str(tmp_path))
+
+    mods = {"platform_state": _PS(), "accounts": _Acc(), "config": _Cfg()}
+    monkeypatch.setattr(wb_login, "core", lambda name: mods[name])
+    acc = {
+        "accessToken": "tok", "refreshToken": "ref", "expiresAtMs": 1801122205000,
+        "refreshExpiresAtMs": 1801295004000, "domain": "www.codebuddy.cn",
+        "uid": "u-1", "nickname": "路漫求索", "uin": "330101789375",
+    }
+    out = wb_login.persist_account(acc)
+    vid = "e5cb2c43e1d67ea949e5bbbd"
+    assert out["file"] == f"workbuddy-vault/cn/{vid}.json"
+    doc = json.loads((tmp_path / "workbuddy-vault/cn" / f"{vid}.json").read_text(encoding="utf-8"))
+    assert doc["accountId"] == vid
+    assert doc["account"]["uin"] == "330101789375"
+    assert doc["account"]["uid"] == "u-1"
+    assert doc["auth"]["refreshExpiresAt"] == 1801295004
+    assert doc["auth"]["lastRefreshTime"] > 0
