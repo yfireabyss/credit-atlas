@@ -59,6 +59,9 @@ CN_BILLING_BASE = "https://www.codebuddy.cn"
 DEVICE_NAMESPACE = "dsh-connect-workbuddy/device/v1"
 ATTRIBUTION_CLIENT_NAME = "WorkBuddy"
 AGENT_PURPOSE_DEFAULT = "conversation"
+#: 本机 DSH 插件实际配置（cordis.patch.yml）：usageIdentity=true
+#: → 会话 id 用官方同形 UUIDv7 32hex，且补发 X-Request-ID=messageId。
+USAGE_IDENTITY = True
 
 #: 旧官方口径的 axios UA，保留常量仅作兼容（出站不再用它）
 AXIOS_UA = "axios/1.16.1"
@@ -299,13 +302,23 @@ def chat_headers(doc: dict, salt: str = "", stable_conversation_id: str | None =
         attribution["X-Agent-Purpose"] = agent_purpose
     headers.update(attribution)
     headers.update(_device_headers(doc, salt))
-    conv_id = conversation_id or stable_conversation_id or uuid4_dash()
-    msg_id = message_id or uuid4_dash()
-    req_id = request_id or uuid4_dash()
+    # DSH 插件同款 conversationHeaders：usageIdentity=true（本机 DSH 实际配置）时
+    # id 全部是 UUIDv7 32hex（无连字符），且补发 X-Request-ID=messageId；
+    # 否则回落到随机 UUIDv4 带连字符。X-Conversation-ID 优先用稳定会话键。
+    if USAGE_IDENTITY:
+        conv_id = conversation_id or stable_conversation_id or uuid7_hex()
+        msg_id = message_id or uuid7_hex()
+        req_id = request_id or uuid7_hex()
+    else:
+        conv_id = conversation_id or stable_conversation_id or uuid4_dash()
+        msg_id = message_id or uuid4_dash()
+        req_id = request_id or uuid4_dash()
     headers["X-Conversation-ID"] = conv_id
     headers["X-Conversation-Request-ID"] = req_id
     headers["X-Root-Request-ID"] = root_request_id or req_id
     headers["X-Conversation-Message-ID"] = msg_id
+    if USAGE_IDENTITY:
+        headers["X-Request-ID"] = msg_id
     return {k: v for k, v in headers.items() if v not in ("", None)}
 
 

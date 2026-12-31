@@ -1,4 +1,11 @@
-"""WorkBuddy 出站头必须保持 DSH 同款「插件身份」（明确不是官方桌面端）。
+"""WorkBuddy 出站头必须与 DSH 的 WB 插件（dsh-connect-workbuddy 5.40.3）逐字段完全一致。
+
+本机 DSH 实际配置（cordis.patch.yml）：usageIdentity=true、stableConversationId=true、
+keepPromptLast=true。因此出站头与体按 DSH 实跑口径：
+- chat UA = CLI/2.63.2 CodeBuddy/2.63.2；产品路径 UA = WorkBuddy/5.8.3 ...
+- X-Conversation-ID = DSH deriveStableConversationId(前缀派生亲和键)；
+  其余 Request/Root/Message/Request-ID = UUIDv7 32hex（去连字符），X-Request-ID=messageId；
+- X-Machine-ID/X-Session-ID = 派生设备对（sha256(uid+salt)）+ 归属头。
 
 2026-12-31 复盘：模仿官方桌面端 UA / X-Agent-* / trace / UUIDv7 32hex 会话 id 的请求
 在两个重授权账号上首条即 `code=11140`；官方默许的是明说自己不是官方的插件客户端
@@ -54,14 +61,18 @@ def test_chat_headers_match_dsh_plugin_identity():
     assert h["X-Domain"] == "www.codebuddy.cn"
 
 
-def test_chat_headers_ids_are_uuid4_default():
+def test_chat_headers_ids_are_uuidv7_hex_when_usage_identity_enabled():
     h = wbh.chat_headers(DOC)
+    # 本机 DSH usageIdentity=true：四个 id 全是 UUIDv7 32hex（去连字符）
     for k in ("X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID", "X-Root-Request-ID"):
-        assert _is_uuid4_dash(h[k]), (k, h[k])
+        assert HEX32.match(h[k]), (k, h[k])
+        assert h[k][12] == "7", (k, h[k])
     # balanced 档：X-Root-Request-ID 恒等于 Conversation-Request-ID
     assert h["X-Root-Request-ID"] == h["X-Conversation-Request-ID"]
-    # DSH 默认 usageIdentity=false：不发 X-Request-ID；官方专属头一律不发
-    for absent in ("X-Request-ID", "X-Agent-Intent", "X-Agent-Runtime", "X-Agent-Type",
+    # usageIdentity=true 时补发 X-Request-ID = messageId
+    assert h["X-Request-ID"] == h["X-Conversation-Message-ID"]
+    # 官方专属头一律不发
+    for absent in ("X-Agent-Intent", "X-Agent-Runtime", "X-Agent-Type",
                    "traceparent", "b3", "X-B3-TraceId", "X-B3-SpanId", "X-B3-Sampled", "X-Trace-ID",
                    "acp-connection-id", "x-codebuddy-request", "X-Parent-Conversation-ID",
                    "X-Compaction", "X-Context-Compacted"):
@@ -69,9 +80,9 @@ def test_chat_headers_ids_are_uuid4_default():
 
 
 def test_chat_headers_callers_can_override_ids():
-    cid = "11111111-1111-4111-8111-111111111111"
-    mid = "22222222-2222-4222-8222-222222222222"
-    rid = "33333333-3333-4333-8333-333333333333"
+    cid = "11111111111141118111111111111111"
+    mid = "22222222222242228222222222222222"
+    rid = "33333333333343338333333333333333"
     h = wbh.chat_headers(DOC, conversation_id=cid, message_id=mid, request_id=rid)
     assert h["X-Conversation-ID"] == cid
     assert h["X-Conversation-Message-ID"] == mid
