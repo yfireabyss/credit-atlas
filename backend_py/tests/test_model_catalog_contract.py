@@ -58,3 +58,27 @@ def test_platform_models_route_returns_entries_and_summary(monkeypatch):
     # models 保留给旧调用方，必须与 entries 是同一批条目
     assert out["models"] == out["entries"]
     assert out["upstreams"] == STORE["upstreams"]
+
+
+def test_limited_free_models_get_minus_free_suffix():
+    """限时免费模型（binding.promos 里有生效的 discountMultiplier==0）公开 id 带 -free 后缀。"""
+    import time
+    now = int(time.time() * 1000)
+    def _entry(mid, promos):
+        return {"id": mid, "name": mid, "exposed": True,
+                "bindings": {"workbuddy": {"modelId": mid, "enabled": True, "creditMultiplier": 0.0,
+                                           "input": ["text", "image"], "promos": promos}}}
+    free = _entry("hy4.1-flash", [{"id": "hy4-flash-free-trial-202612", "label": "限时免费",
+                                   "discountMultiplier": 0,
+                                   "schedule": {"validFrom": now - 1000, "validUntil": now + 86400000}}])
+    it = model_catalog._model_item(free, "workbuddy", "wb")
+    assert it["id"] == "hy4.1-flash-wb-free"
+    assert "限时免费" in it["name"]
+    # 窗口过期后不再带后缀（限时）
+    expired = dict(free, bindings={"workbuddy": dict(free["bindings"]["workbuddy"],
+              promos=[{"id": "x", "discountMultiplier": 0,
+                       "schedule": {"validFrom": now - 2000, "validUntil": now - 1000}}])})
+    assert model_catalog._model_item(expired, "workbuddy", "wb")["id"] == "hy4.1-flash-wb"
+    # 非限时免费（无 promo / 只是折扣）不带 -free
+    plain = _entry("hy4.1-flash", [{"id": "d", "discountMultiplier": 0.5}])
+    assert model_catalog._model_item(plain, "workbuddy", "wb")["id"] == "hy4.1-flash-wb"
