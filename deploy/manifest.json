@@ -73,7 +73,7 @@
   "plugins/py/deepseek_web_impl/login.py": "52669840e34a7b1c4f90ec184d61a721a82c8dd3d2b750108dd41dcb096c034d",
   "plugins/py/deepseek_web_impl/relay.py": "5661bc69b4dabc633a5ca8741702af3c17e4179b9cf9a0f0796dc159a40ca7a6",
   "plugins/py/framework.py": "88dcd27c5fe5d3b45e2974ea34eb5b40f3fe171964e79db20d93b5341adc8d16",
-  "plugins/py/hello_ui.py": "33c8bd7ff1ccdb88a58b888ce1caa353fc42066e240b1732658385ed0d3f796d",
+  "plugins/py/hello_ui.py": "f91f237ed64479ea4a908b1f85b163690fb549cfb543c1488303c292a1e7d565",
   "plugins/py/minimax.py": "3772300021ba30181e85482d177b6a2e74d913795de2e4eb60986e4bf5bc0f7d",
   "plugins/py/minimax_impl/__init__.py": "e351a4e99b6d41f7594e88f1a0162a5ee24d1f270d8f69e3b3c4cd5a058ef733",
   "plugins/py/minimax_impl/_core.py": "9e5e953a5c3d9753cac1d6cd8a9319de8acd225bf431bc6d44c26e92f1321e01",
@@ -139,6 +139,6 @@
   "scripts/migrate_token_store.py": "9ae683e7f72fafb1c54369aa1f5b6c9f4fd5c1c3e2f96ea9ae01ecd361cc5f4d",
   "scripts/update.sh": "e9f76c73110c2873542de4ef9945e07e5e49457e1b89d1a448f46a94fa86af89"
  },
- "generatedAt": "2026-12-31T01:43:01Z",
+ "generatedAt": "2026-12-31T01:46:15Z",
  "version": "0.2.6"
 }

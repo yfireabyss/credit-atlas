@@ -46,3 +46,5 @@ plugin = {
     },
     "on_load": on_load,
 }
+
+# hot-reload smoke 1798681575
