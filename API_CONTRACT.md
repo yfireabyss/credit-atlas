@@ -1,29 +1,75 @@
-# Credit Atlas 前后端 API 契约（v1）
+# Credit Atlas 前后端 API 契约（最新架构）
 
-> 详细接口字段/错误码/示例见 [docs/API_SPEC.md](docs/API_SPEC.md) 与 [docs/openapi.yaml](docs/openapi.yaml)；插件开发规范见 [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md)。
+> 权威边界见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md)；字段与错误码见 [`docs/API_SPEC.md`](docs/API_SPEC.md)、[`docs/API.md`](docs/API.md)、[`docs/openapi.yaml`](docs/openapi.yaml)。
 
-前后端完全分离，前端容器只提供静态页面（`credit-atlas-frontend`），全部数据经 HTTP API 与后端容器（`credit-atlas-mcp`）交换；数据库容器（`credit-atlas-mysql`）只由后端访问。
+前后端完全分离：前端容器 `credit-atlas-frontend` 只提供 `frontend/console.html` 与同源反代；业务实现全部在后端容器 `credit-atlas-mcp`（`backend_py/app` 核心 + `plugins/py` 插件）；MySQL 容器 `credit-atlas-mysql` 只由后端访问。
 
-## 基础约定
-- Base URL：浏览器侧使用同源相对路径（前端容器在 `http://<host>:18080` 反代 `/api`、`/v1` 到后端 `credit-atlas-mcp:3100`）；直接调用后端为 `http://<host>:3100`。容器间用 Compose 服务名 DNS（`mysql:3306`、`http://credit-atlas-mcp:3100`），不硬编码容器 IP。
-- 鉴权：`Authorization: Bearer <JWT>`（15 分钟短效）；`ct_refresh` HttpOnly Cookie 单次轮换；跨域时 `Access-Control-Allow-Credentials: true` + `SameSite=None; Secure`。
-- 统一响应：成功返回 JSON 对象或 `{ data: [...] }`；失败返回 `{ error: "..." }`。
-- 流式：`GET /api/monitor/stream?token=<JWT>` 为 `text/event-stream`，1.5 秒一帧。
+## 1. 基础约定
 
-## API 分组（按插件归属）
+| 项 | 值 |
+|---|---|
+| 浏览器同源地址 | `http://<host>:18080`（反代 `/api`、`/v1`、`/mcp`、`/models`、`/chat/completions`、`/responses`） |
+| 直连后端 | `http://<host>:3100`；根路径 `/` 跳转前端 |
+| 容器间 DNS | `http://credit-atlas-mcp:3100`、`credit-atlas-mysql:3306`；禁止硬编码容器 IP |
+| 管理鉴权 | `Authorization: Bearer <JWT>`（15 分钟）+ HttpOnly `ct_refresh` 单次轮换 Cookie；管理 API Key 走 `ak_...` |
+| 网关鉴权 | 虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`），只存 SHA-256 |
+| 响应 | 成功为资源对象 / `{data:[...]}` / `{ok:true,...}`；失败为 `{error:"..."}`；网关 `/v1/*` 错误为 `{error:{message,type,code}}` |
+| 流式 | `GET /api/monitor/stream?token=<JWT>` 为 `text/event-stream`；`/v1/chat/completions` SSE 按 OpenAI 格式 |
 
-| 分组 | 前缀 | 归属插件/模块 | 示例 |
-|---|---|---|---|
-| 认证与安全 | `/api/login`, `/api/auth/*`, `/api/me`, `/api/security/*` | security 插件 | `POST /api/login`, `POST /api/auth/refresh`, `GET /api/security/status` |
-| 用户与计费 | `/api/users`, `/api/usage/apiconnections`, `/api/me/keys` | user/billing 插件 | `GET /api/users`, `GET /api/usage/apiconnections` |
-| 供应商与账号 | `/api/platform/providers`, `/api/platform/accounts*`, `/api/platform/account-login/*` | provider-registry 插件 | `POST /api/platform/account-login/start`, `GET /api/platform/accounts` |
-| 采集与统计 | `/api/dashboard`, `/api/query`, `/api/balances`, `/api/credits/detail`, `/api/expiring` | analytics 插件 | `GET /api/dashboard`, `GET /api/query?group=day` |
-| 实时监控 | `/api/monitor/stream` | monitor 插件 | SSE 实时流 |
-| 网关 | `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages` | relay 插件（虚拟 Key） | `POST /v1/chat/completions` |
-| 热加载与插件 | `/api/hot-reload/*`, `/api/plugins`, `/api/plugins/*` | framework | `POST /api/hot-reload/apply`, `GET /api/plugins/framework-status` |
+## 2. 接口归属总表（核心 vs 插件）
 
-## 同步开发流程
-1. 前后端先以本契约为唯一接口标准，可并行开发。
-2. 前端页面改动：直接改仓库根 `lib/console.js` → 该目录以只读卷挂载到 `credit-atlas-frontend`，前端按文件 mtime 动态加载新页面，无需重建镜像或重启容器。控制台唯一入口是 `18080`；`3100` 根路径 302 跳转到前端，只提供 API 与网关。
-3. 后端插件改动：放入 `plugins/` → `/api/hot-reload/apply` 在线生效，后端容器零重启。
-4. 后端核心框架升级：`docker compose up -d --build credit-atlas-mcp`（滚动发布，MySQL 数据不动）。
+**核心提供**全部管理面主路由、插件管理 CRUD、OpenAI/Anthropic 兼容网关与协议转换；**插件提供**自有 `/api/plugins/<id>/*` 调试/状态路由，以及 4 个平台专有 `/api/platform/*` 子路径。向上游供应商发请求时的身份赋予接口**全部在插件内部**，不作为 HTTP 接口暴露，也不在核心提供。
+
+### 2.1 核心提供的接口分组
+
+| 分组 | 前缀 / 路径 | 实现模块 |
+|---|---|---|
+| 服务与兼容别名 | `GET /health`、`GET /`、`GET /v1/health`、`GET /v1`、`GET /v1/{rest:path}` | `routers/health.py` |
+| 登录与会话 | `POST /api/login`、`POST /api/auth/refresh`、`POST /api/auth/logout`、`GET/PATCH /api/auth/settings`、`GET /api/me` | `routers/auth.py` |
+| 用户管理 | `GET/POST /api/users`、`PATCH/DELETE /api/users/{name}`、`POST /api/users/{name}/credits`、`POST /api/register` | `routers/users.py`、`routers/platform_settings.py` |
+| 安全扩展 | `POST /api/security/totp/setup|enable|disable`、`POST /api/security/oauth/start`、`POST /api/security/passkey/challenge`、`GET /api/security/status`、`GET /api/security/i18n` | `routers/security_extra.py`、`routers/console.py` |
+| 平台设置与模型目录 | `GET/PATCH /api/platform/settings`、`GET /api/platform/models`、`PATCH /api/platform/models/{model_id}`、`POST /api/platform/models/bulk`、`GET /api/platform/auto-modes`、`PUT /api/platform/auto-modes/library`、`GET /api/platform/auto-modes/available`、`GET /api/platform/overview` | `routers/platform_settings.py` |
+| 供应商清单 | `GET/POST /api/platform/providers`、`PATCH/DELETE /api/platform/providers/{provider_id}` | `routers/providers.py` |
+| 账号控制面 | `GET /api/platform/accounts`、`POST /api/platform/accounts/import`、`PATCH/DELETE /api/platform/accounts/{account_id}`、`POST .../device`、`.../device-identity`、`.../device/rotate`、`.../checkin`、`.../probe`、`.../reauthorize`、`.../refresh`、`POST /api/platform/accounts/probe`、`.../model-probe`、`.../refresh`、`GET /api/platform/accounts/keepalive`、`POST .../keepalive/run`、`GET .../duplicates`、`POST .../duplicates/merge`、`GET /api/credentials` | `routers/accounts.py` |
+| 授权会话 | `POST /api/platform/account-login/start`、`GET /api/platform/account-login/{login_id}`、`POST .../{login_id}/poll|cancel|code` | `routers/account_login.py` |
+| 签到调度 | `GET /api/platform/checkins`、`POST /api/platform/checkins/run` | `routers/accounts.py` |
+| 轮换与可用性 | `GET /api/platform/account-models`、`GET /api/platform/account-model-freezes`、`POST .../freeze|unfreeze|unfreeze-account|test`、`GET /api/platform/free-quota`、`POST .../free-quota/tick`、`GET /api/platform/account-availability`、`POST /api/platform/models/runtime/reset`、`GET /api/platform/audit` | `routers/rotation.py` |
+| 上游与虚拟 Key | `GET/POST /api/platform/upstreams`、`PATCH/DELETE .../{upstream_id}`、`POST .../{upstream_id}/test`、`GET/POST /api/platform/model-gateway/local`、`GET/POST /api/platform/virtual-keys`、`DELETE .../{key_id}`、`POST .../{key_id}/restore`、`DELETE .../{key_id}/permanent`、`GET /api/platform/gateway/requests` | `routers/upstreams.py`、`routers/virtual_keys.py` |
+| 监控与统计 | `GET /api/dashboard`、`GET /api/query`、`GET /api/balances`、`GET /api/credits/detail`、`GET /api/expiring`、`GET /api/monitor/stream`、`GET /api/usage/apiconnections`、`GET /api/poll/history`、`POST /api/poll/now` | `routers/monitoring.py`、`routers/console.py` |
+| 缓存与归档 | `GET /api/cache/status`、`POST /api/cache/clear`、`GET /api/data/archive/status`、`POST /api/data/archive/migrate`、`GET /api/logs/errors` | `routers/console.py`、`routers/accounts.py` |
+| 插件管理 | `GET/POST /api/plugins`、`GET .../detail`、`GET/PUT .../config`、`PUT/PATCH/DELETE /api/plugins/{plugin_id}`、`POST .../{plugin_id}/enable|disable`、`GET /api/ui/plugins`、`GET /api/ui/plugins/{plugin_id}/module`、`GET /api/hot-reload/status`、`POST /api/hot-reload/apply` | `routers/plugins.py` |
+| 内部令牌与系统 | `POST /api/internal/tokens/token`、`POST /api/internal/tokens/expiry`、`GET /api/system/version`、`GET /api/system/update/check`、`GET /api/system/changelog` | `routers/token_store.py`、`routers/system.py` |
+| 模型网关 | `GET /v1/models`（+ `/models`）、`POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`POST /v1/messages/count_tokens`、`GET/POST /v1/search`、`GET/POST /v1/web_search`、`POST /v1/audio/speech`、`POST /v1/audio/transcriptions` | `routers/gateway.py`、`protocols.py`、`audio.py` |
+
+> 上述 `/api/*` 路由均同时提供 `/v1/api/*` 等价别名；`GET /api/keys`、`GET /api/poll/history`、`POST /api/poll/now`、`GET /api/security/status`、`GET /api/security/i18n`、`GET /api/usage/apiconnections`、`POST /api/platform/rates/refresh`、`POST /api/platform/web-search/test` 归 `routers/console.py`。
+
+### 2.2 插件提供的 HTTP 接口（与核心路由区分）
+
+| 归属插件 | 路由 |
+|---|---|
+| `account-rotation` | `GET /api/plugins/account-rotation`、`GET/PATCH /api/platform/account-rotation`、`POST /api/platform/account-rotation/reset`、`POST /api/platform/accounts/{account_id}/rotation/reset`、`GET /api/platform/rotation-profiles`、`GET /api/platform/rotation-strategies`（均含 `/v1/api` 别名） |
+| `analytics` | `GET /api/plugins/analytics` |
+| `availability` | `GET /api/plugins/availability`、`GET /api/plugins/availability/overview`、`POST /api/plugins/availability/probe`、`POST /api/plugins/availability/reset` |
+| `deepseek-web` | `GET /api/plugins/deepseek-web` |
+| `framework-status` | `GET /api/plugins/framework-status` |
+| `hello-ui` | `GET /api/plugins/hello-ui` |
+| `minimax` | `GET /api/plugins/minimax`、`POST /api/plugins/minimax/chat`、`.../probe-cache`、`.../probe-all`、`.../login/start`、`.../login/poll`、`.../backfill-labels`、`GET .../models`、`POST .../count-tokens`、`.../media`、`.../upload`、`GET .../media/file-content` |
+| `monitor` | `GET /api/plugins/monitor` |
+| `provider-registry` | `GET /api/plugins/provider-registry` |
+| `relay` | `GET /api/plugins/relay` |
+| `trae` | `GET /api/plugins/trae`、`GET /api/plugins/trae/accounts`、`GET /api/platform/trae/callback`（+ `/v1/api` 别名） |
+| `user-management` | `GET /api/plugins/user-management` |
+| `workbuddy` | `GET /api/plugins/workbuddy`、`GET /api/plugins/workbuddy/accounts`、`GET/POST /api/plugins/workbuddy/growth`、`GET /api/plugins/workbuddy/growth/travel`、`POST /api/plugins/workbuddy/busy`、`POST /api/plugins/workbuddy/media`、`POST /api/platform/workbuddy/direct/test`（+ `/v1/api` 别名） |
+
+### 2.3 未实现的接口（不得写入对接清单）
+
+- 前端 `server.py` 反代列表含 `/mcp`，控制台帮助页写有 `GET /mcp/sse`、`POST /mcp/message`，但 `backend_py/app` **当前没有** `/mcp/*` 路由实现，`docs/openapi.yaml` 亦无对应路径。
+- `API.md` 旧版的 `POST /api/logout`、`GET /api/accounts`、`GET /api/poll/status`、`POST /api/credentials/verify`、`POST /api/credentials/update`、`POST /api/platform/models/import`、`POST /api/platform/audit` 等历史路径需以 §2.1 实测清单为准。
+
+## 3. 同步开发流程
+
+1. 前后端以本契约 + `docs/API_SPEC.md` 为唯一接口标准；涉及「核心还是插件」归属按 §2 判定，身份赋予逻辑只在插件内实现。
+2. 改 `frontend/console.html`：宿主文件即刻生效，不重建镜像、不重启容器。
+3. 改 `plugins/py/*.py` 或 `*_impl/*.py`：`POST /api/hot-reload/apply` 在线生效；插件加载失败自动隔离，错误见 `GET /api/plugins` 与 `DATA_DIR/logs/plugins/<id>/load-errors.log`。
+4. 改核心 `backend_py/app/*.py`：`docker compose up -d --build credit-atlas-mcp`（MySQL 卷不动）。
+5. 提交前 `python3 scripts/gen_manifest.py` + `bash scripts/guard.sh`；`main` 不改 `VERSION`。

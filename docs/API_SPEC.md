@@ -1,155 +1,183 @@
-# Credit Atlas 后端 API 规范（OpenAPI 3.0 摘要）
+# Credit Atlas 后端 API 规范（最新架构 · 核心/插件归属）
 
-> 机器可读版本：[`docs/openapi.yaml`](openapi.yaml)（可导入 Swagger UI / Apifox / Postman）。
-> 后端栈：**Python 3.12 + FastAPI + PyMySQL**（`backend_py/app/api.py`，镜像 `credit-atlas-mcp:0.2.1`）；接口路径与既有控制台完全一致。
-> 基础地址：浏览器访问前端容器 `http://<host>:18080` 时使用同源相对路径（前端反代 `/api`、`/v1`、`/mcp`）；直连后端 `http://<host>:3100`。根路径与 `/v1` 双前缀兼容。
+> 机器可读版：[`docs/openapi.yaml`](openapi.yaml)（守卫 `scripts/check_openapi.py` 校验）。
+> 后端栈：**Python 3.12 + FastAPI + PyMySQL**（`backend_py/app/main.py`、`api.py` + `routers/*.py`；`VERSION=0.2.6`）。
+> 基础地址：浏览器经前端容器 `http://<host>:18080` 同源相对路径（反代 `/api`、`/v1`、`/mcp`、`/models`、`/chat/completions`、`/responses`）；直连后端 `http://<host>:3100`。容器间用 Compose 服务名 DNS：`credit-atlas-mysql:3306`、`http://credit-atlas-mcp:3100`。
+> **所有 `/api/*` 路由均有 `/v1/api/*` 等价别名**（`routers/health.py` 的 `GET /v1/{rest:path}` 通配别名最后挂载）。
 
 ## 1. 通用约定
 
 | 项 | 约定 |
 |---|---|
-| 认证 | `Authorization: Bearer <token>`。登录返回 15 分钟 JWT Access Token + HttpOnly `ct_refresh` Refresh Cookie（单次轮换）。 |
-| 内容类型 | JSON 请求/响应 `application/json; charset=utf-8`；SSE `text/event-stream; charset=utf-8` |
-| 成功响应 | 资源对象或列表 `{ "data": [...] }`；批量状态接口 `{ "ok": true, ... }` |
-| 错误响应 | `{ "error": "可读错误信息" }`（HTTP 400/401/402/403/404/409/429/500/502/503）；网关 `/v1/*` 错误为 `{ "error": { "message", "type", "code" } }` |
-| 分页 | 列表多用 `limit` / `offset` 查询参数（上限 2000）；大表默认 20~500 |
-| 时间 | 毫秒时间戳用 `*_ms` / `*AtMs`（BIGINT），ISO 时间字符串用 `*At`（UTC） |
+| 认证 | `Authorization: Bearer <token>`；登录返回 15 分钟 JWT + HttpOnly `ct_refresh` Cookie（单次轮换） |
+| 网关认证 | 虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`，仅存 SHA-256） |
+| 内容类型 | JSON `application/json; charset=utf-8`；SSE `text/event-stream; charset=utf-8` |
+| 成功响应 | 资源对象或 `{"data":[...]}`；批量状态接口 `{"ok":true,...}` |
+| 错误响应 | `{"error":"可读错误信息"}`（400/401/402/403/404/409/429/500/502/503）；网关 `/v1/*` 为 `{"error":{"message","type","code"}}` |
+| 分页 | 列表多用 `limit` / `offset`（上限 2000） |
+| 时间 | 毫秒时间戳 `*_ms` / `*AtMs`（BIGINT），ISO 字符串 `*At`（UTC） |
 | 角色 | `superadmin` > `admin` > `user`；管理接口按 RBAC `subject/resource/action` 校验 |
 | 限流 | 登录：IP 20/min、账号 10/min；已认证请求 300/min；虚拟 Key 可按 Key 设置分钟限流 |
 
-## 2. 认证与安全
+**归属标记**：下表中「核心」= `backend_py/app/routers/*` 实现；「插件」= `plugins/py/*.py` 通过 `ctx.register_route` 实现。向上游供应商发请求时的身份赋予接口**全部位于插件内部**，不暴露为 HTTP 接口、核心也不提供跨平台身份接口（详见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §4、[`PLUGIN_SPEC.md`](PLUGIN_SPEC.md) §7）。
 
-| 方法 | 路径 | 权限 | 说明 |
-|---|---|---|---|
-| POST | `/api/login` | 公开 | `{user, pass, totp?, remember?}` → `{token, access_token, token_type, expiresAt, role, user, session}`；启用 TOTP 时必须传 `totp` |
-| POST | `/api/register` | 公开（需开启注册） | `{user, pass}` |
-| GET | `/api/auth/settings` | 公开只读 | `{registrationEnabled, welcomeCredits}` |
-| PATCH | `/api/auth/settings` | admin | 更新注册开关/欢迎积分 |
-| POST | `/api/auth/refresh` | Refresh Cookie | 轮换 Refresh Cookie 并返回新 Access Token |
-| POST | `/api/auth/logout` | 会话可选 | 撤销当前 `sid` 并清除 Cookie |
-| GET | `/api/me` | 已认证 | 当前用户、积分、用量、我的 Key、最近请求 |
-| GET | `/api/me/keys` | 已认证 | 我的网关 Key 列表 |
-| POST | `/api/me/keys` | write | `{name, rateLimit?, budgetTokens?}` → 创建 Key（明文仅返回一次） |
-| DELETE | `/api/me/keys/{id}` | write | 冻结我的 Key；`/restore` 恢复；`/permanent` 删除 |
-| POST | `/api/security/totp/setup` | 已认证 | 生成 TOTP secret/uri/code |
-| POST | `/api/security/totp/enable` | 已认证 | `{code}` 启用 TOTP |
-| POST | `/api/security/passkey/challenge` | 已认证 | 获取 WebAuthn 注册挑战 |
-| POST | `/api/security/passkey/register` | 已认证 | `{clientDataJSON, attestationObject}` 注册 Passkey |
-| POST | `/api/auth/passkey/login/options` | 公开 | `{user}` → 挑战与凭据列表 |
-| POST | `/api/auth/passkey/login/verify` | 公开 | 断言登录 |
-| POST | `/api/security/oauth/start` | 已认证 | `{provider?, authorizeUrl?}` → PKCE state/codeChallenge |
-| GET/POST | `/api/auth/oauth/callback` | 公开 | `{code, state}` 交换 token / 绑定 subject |
-| GET | `/api/security/status` | 已认证 | 缓存模式、RBAC 规则、DB、插件、语言、会话、结算单 |
-| GET/POST | `/api/security/rbac` | admin（写需 RBAC 规则） | 查询 / `{action:'add'|'remove', subject, resource, actionName}` |
-| GET | `/api/security/sessions` | 已认证 | 登录会话列表 |
-| GET | `/api/security/reservations` | 已认证 | 预扣费/结算单列表 |
-| GET/POST | `/api/security/task-plugins/*` | admin | JS 任务插件安装/执行/删除 |
+## 2. 认证与安全（核心）
 
-## 3. 用户与 API 用量
+| 方法 | 路径 | 归属 | 权限 | 说明 |
+|---|---|---|---|---|
+| POST | `/api/login` | 核心 `routers/auth.py` | 公开 | `{user, pass, totp?, remember?}` → `{token, access_token, token_type, expiresAt, role, user, session}` |
+| POST | `/api/auth/refresh` | 核心 | Refresh Cookie | 轮换 Refresh Cookie 并返回新 Access Token |
+| POST | `/api/auth/logout` | 核心 | 会话可选 | 撤销当前 `sid` 并清除 Cookie |
+| GET/PATCH | `/api/auth/settings` | 核心 | 公开只读 / admin | 注册开关与欢迎积分 |
+| GET | `/api/me` | 核心 | 已认证 | 当前用户、积分、用量、我的 Key、最近请求 |
+| POST | `/api/register` | 核心 `routers/platform_settings.py` | 公开（需开启注册） | `{user, pass}` |
+| POST | `/api/security/totp/setup` | 核心 `routers/security_extra.py` | 已认证 | 生成 TOTP secret/uri/code |
+| POST | `/api/security/totp/enable` | 核心 | 已认证 | `{code}` 启用 TOTP |
+| POST | `/api/security/totp/disable` | 核心 | 已认证 | 关闭 TOTP |
+| POST | `/api/security/oauth/start` | 核心 | 已认证 | PKCE state/codeChallenge |
+| POST | `/api/security/passkey/challenge` | 核心 | 已认证 | WebAuthn 注册挑战 |
+| GET | `/api/security/status` | 核心 `routers/console.py` | 已认证 | 缓存模式、RBAC、DB、插件、语言、会话 |
+| GET | `/api/security/i18n` | 核心 | 已认证 | 国际化文案 |
+| POST | `/api/internal/tokens/token` | 核心 `routers/token_store.py` | 内部 | 令牌加密存储 |
+| POST | `/api/internal/tokens/expiry` | 核心 | 内部 | 令牌到期写回 |
 
-| 方法 | 路径 | 权限 | 说明 |
-|---|---|---|---|
-| GET | `/api/users` | admin | 用户列表（普通管理员看不到超管） |
-| POST | `/api/users` | admin | `{name, pass, role:'user'|'admin', credits, allowWebLogin}` |
-| PATCH | `/api/users/{name}` | admin | 改密码/角色/禁用/`allowWebLogin`/`addCredits` | RBAC：普通管理员不能改超管 |
-| DELETE | `/api/users/{name}` | admin | 删除用户；不能删自己；至少保留一个超管 |
-| GET | `/api/usage/apiconnections` | admin | 按账号/Key/模型汇总连接、请求、Token、积分 |
+## 3. 用户与 API 用量（核心）
+
+| 方法 | 路径 | 归属 | 权限 | 说明 |
+|---|---|---|---|---|
+| GET/POST | `/api/users` | 核心 `routers/users.py` | admin | 用户列表 / 新建 `{name, pass, role, credits, allowWebLogin}` |
+| PATCH/DELETE | `/api/users/{name}` | 核心 | admin | 改密码/角色/禁用/积分；删除用户 |
+| POST | `/api/users/{name}/credits` | 核心 | admin | 充值积分 |
+| GET | `/api/usage/apiconnections` | 核心 `routers/console.py` | admin | 按账号/Key/模型汇总连接、请求、Token、积分 |
+| GET | `/api/keys` | 核心 `routers/console.py` | admin | MCP API Key 列表（脱敏） |
 
 ## 4. 平台账号、供应商与授权
 
+### 4.1 核心提供
+
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/platform/providers` | admin | 供应商插件清单：`id,name,enabled,builtin,capabilities,ui` |
-| POST | `/api/platform/providers` | admin | 新增自定义供应商插件（持久化 providers.json） |
-| PATCH/DELETE | `/api/platform/providers/{id}` | admin | 启停 / 删除自定义供应商 |
-| GET | `/api/platform/accounts` | admin | 账号列表（displayName/phone 手机号显示） |
-| POST | `/api/platform/accounts/import` | admin | 手动导入凭据 `{platform, account, accountId, accessToken, refreshToken}`；成功后核心自动签到一次 |
-| PATCH/DELETE | `/api/platform/accounts/{id}` | admin | 修改权重/启停/签到开关 / 删除凭据 |
-| POST | `/api/platform/accounts/{id}/reauthorize` | admin | 按插件 `login.start` 生成授权链接/设备码 |
-| POST | `/api/platform/accounts/{id}/checkin` | admin | 手动单账号签到一次 |
-| POST | `/api/platform/accounts/{id}/probe` | admin | 单账号只读探测 |
-| POST | `/api/platform/accounts/probe` | admin | 全部账号只读探测（`{id?}` 可限定） |
-| GET | `/api/platform/accounts/keepalive` | admin | 反代平台账号保活状态 |
-| POST | `/api/platform/accounts/keepalive/run` | admin | 立即执行保活（`{force}`） |
-| GET | `/api/platform/accounts/duplicates` | admin | 检测同平台重复账号（只读） |
+| GET/POST | `/api/platform/providers` | admin | 供应商插件清单 / 新增自定义供应商（`routers/providers.py`） |
+| PATCH/DELETE | `/api/platform/providers/{provider_id}` | admin | 启停 / 删除自定义供应商 |
+| GET | `/api/platform/accounts` | admin | 账号列表（`routers/accounts.py`） |
+| POST | `/api/platform/accounts/import` | admin | 导入凭据；成功后核心立即探测与签到一次 |
+| PATCH/DELETE | `/api/platform/accounts/{account_id}` | admin | 修改权重/启停/签到开关/`device` / 删除凭据 |
+| POST | `/api/platform/accounts/{account_id}/device` | admin | 设置设备身份 `mode=derived|custom`；ID 由插件 `device_identity` 给出 |
+| POST | `/api/platform/accounts/{account_id}/device-identity` | admin | 仅 WorkBuddy，保存官方客户端设备身份并调插件 `save_device_identity` |
+| POST | `/api/platform/accounts/{account_id}/device/rotate` | admin | 轮换会话种子与 generation，新 ID 由插件给出 |
+| POST | `/api/platform/accounts/{account_id}/checkin` | admin | 手动单账号签到一次 |
+| POST | `/api/platform/accounts/{account_id}/probe` | admin | 单账号只读探测 |
+| POST | `/api/platform/accounts/probe` | admin | 全量/指定账号探测 |
+| POST | `/api/platform/accounts/model-probe` | admin | 模型级只读探测 |
+| POST | `/api/platform/accounts/{account_id}/reauthorize` | admin | 重新发起授权 |
+| POST | `/api/platform/accounts/{account_id}/refresh` | admin | 单账号立即续期；无 refreshToken 返回 `409` |
+| POST | `/api/platform/accounts/refresh` | admin | 核心裁定窗口后调插件 `refresh`（`{"force":true}` 全量） |
+| GET | `/api/platform/accounts/keepalive` | admin | 反代平台保活状态 |
+| POST | `/api/platform/accounts/keepalive/run` | admin | 立即保活（`{force}`） |
+| GET | `/api/platform/accounts/duplicates` | admin | 重复账号检测（只读） |
 | POST | `/api/platform/accounts/duplicates/merge` | admin | 合并重复账号 |
-| POST | `/api/platform/accounts/refresh` | admin | 核心裁定续期窗口并调用插件 `refresh` 钩子；`{"force":true}` 强制全量 |
-| POST | `/api/platform/accounts/{id}/refresh` | admin | 单账号立即续期；无 refreshToken 返回 409 |
-| POST | `/api/platform/accounts/{id}/device` | admin | 设置设备身份 `{mode:"derived"\|"custom", machineId?, sessionId?}` |
-| POST | `/api/platform/accounts/{id}/device/rotate` | admin | 轮换设备 Session ID |
-| POST | `/api/platform/account-rotation/reset` | admin | 清空全部账号冷却 |
-| POST | `/api/platform/accounts/{id}/rotation/reset` | admin | 清空单账号冷却 |
-| POST | `/api/platform/account-login/start` | admin | `{platform, region?, callbackUrl?}` → `{ok, loginId, platform, authUrl, userCode?, ui, expiresInSec}` |
-| POST | `/api/platform/account-login/{loginId}/poll` | admin | 轮询授权结果；Trae 可传 `{code}`；成功后核心落库、探测、自动签到并附 `checkin` 字段 |
-| POST | `/api/platform/account-login/{loginId}/cancel` | admin | 取消授权会话 |
-| POST | `/api/platform/account-login/{loginId}/code` | admin | 提交授权码 |
-| GET | `/api/platform/account-login/{loginId}` | admin | 会话信息 |
-| GET | `/api/platform/trae/callback` | 公开（state 校验） | Trae OAuth 回调页；POST 返回 JSON |
+| GET | `/api/credentials` | admin | 凭据脱敏列表 |
+| GET | `/api/logs/errors` | admin | `scope=core|plugin&plugin_id=&limit=100` |
+| GET/POST | `/api/platform/checkins` | admin | 签到历史 / 签到调度 |
+| POST | `/api/platform/checkins/run` | admin | 全量签到 |
+| POST | `/api/platform/account-login/start` | admin | `{platform, region?, callbackUrl?}` → `{ok, loginId, authUrl, userCode?, ui, expiresInSec}` |
+| GET | `/api/platform/account-login/{login_id}` | admin | 会话信息 |
+| POST | `/api/platform/account-login/{login_id}/poll` | admin | 轮询授权；成功后核心落库、探测、签到并附 `checkin` |
+| POST | `/api/platform/account-login/{login_id}/code` | admin | 提交授权码 |
+| POST | `/api/platform/account-login/{login_id}/cancel` | admin | 取消会话 |
 | GET | `/api/platform/overview` | admin | 总览、网关统计、账号健康 |
+
+### 4.2 插件提供（平台专有子路径）
+
+| 方法 | 路径 | 归属插件 |
+|---|---|---|
+| GET | `/api/platform/trae/callback` | `trae` |
+| POST | `/api/platform/workbuddy/direct/test` | `workbuddy` |
 
 ## 5. 模型目录、路由与网关
 
+### 5.1 核心管理面
+
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET/PATCH | `/api/platform/settings` | admin | 全局设置（网关开关、direct 开关、默认策略、公开地址等） |
+| GET/PATCH | `/api/platform/settings` | admin | 全局设置（`routers/platform_settings.py`） |
 | GET | `/api/platform/models` | admin | 模型目录与各平台 binding |
-| PATCH | `/api/platform/models/{id}` | admin | 修改暴露/自定义名/binding/轮换策略 |
+| PATCH | `/api/platform/models/{model_id}` | admin | 修改暴露/自定义名/binding/轮换策略 |
 | POST | `/api/platform/models/bulk` | admin | 批量暴露/隐藏 |
-| GET/POST | `/api/platform/upstreams` | admin | 上游网关列表 / 新增 |
-| GET/POST | `/api/platform/virtual-keys` | admin | 虚拟 Key 列表 / 创建（`owner` 绑定账号） |
-| DELETE | `/api/platform/virtual-keys/{id}` | admin | 冻结；`/restore` 恢复；`/permanent` 删除 |
+| GET | `/api/platform/auto-modes` | admin | 三档自动模式及候选 |
+| PUT | `/api/platform/auto-modes/library` | admin | 编辑自动模式模型库 |
+| GET | `/api/platform/auto-modes/available` | admin | 可选已暴露模型 |
+| GET/POST | `/api/platform/upstreams` | admin | 上游列表 / 新增（`routers/upstreams.py`） |
+| PATCH/DELETE | `/api/platform/upstreams/{upstream_id}` | admin | 编辑 / 删除 |
+| POST | `/api/platform/upstreams/{upstream_id}/test` | admin | 连通测试 |
+| GET/POST | `/api/platform/model-gateway/local` | admin | 外部聚合网关探测与登记 |
+| GET/POST | `/api/platform/virtual-keys` | admin | 虚拟 Key 列表 / 创建（`routers/virtual_keys.py`） |
+| DELETE | `/api/platform/virtual-keys/{key_id}` | admin | 冻结；`POST .../{key_id}/restore` 恢复；`DELETE .../{key_id}/permanent` 删除 |
 | GET | `/api/platform/gateway/requests` | admin | 最近网关请求日志 |
-| GET | `/v1/models` | 虚拟 Key | 暴露模型清单（auto 模式在前） |
-| POST | `/v1/chat/completions` | 虚拟 Key | OpenAI 兼容对话（支持 SSE）；失败自动切换候选 |
-| POST | `/v1/responses` | 虚拟 Key | Responses API |
-| POST | `/v1/messages` | 虚拟 Key | Anthropic 兼容消息 API |
-| POST | `/v1/messages/count_tokens` | 虚拟 Key | Token 估算 |
-| GET/POST | `/v1/search`、`/v1/web_search` | 虚拟 Key | WorkBuddy 联网搜索（不消耗模型 token） |
-| POST | `/v1/audio/speech`、`/v1/audio/transcriptions` | 虚拟 Key | TTS/ASR（ComfyFleet） |
-| GET/POST | `/mcp/sse`、`/mcp/message` | 已认证 | MCP JSON-RPC 查询工具 |
+| POST | `/api/platform/rates/refresh` | admin | 立即刷新实时费率（`routers/console.py`） |
+| POST | `/api/platform/web-search/test` | admin | 联网搜索测试 |
+| GET | `/api/platform/web-search/status` | admin | 搜索状态（`routers/rotation.py`） |
 
-## 6. 统计、余额与监控
+### 5.2 插件提供
+
+| 方法 | 路径 | 归属插件 |
+|---|---|---|
+| GET/PATCH/POST | `/api/platform/account-rotation` 系列、`/api/platform/rotation-profiles`、`/api/platform/rotation-strategies`、`/api/platform/accounts/{account_id}/rotation/reset` | `account-rotation` |
+
+### 5.3 网关对外接口（核心 `routers/gateway.py`）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/dashboard` | admin | 今日/昨日消耗、平台分布、趋势、活跃率 |
+| GET | `/health`、`/`、`/v1/health`、`/v1` | 公开 | 存活与兼容别名（`routers/health.py`） |
+| GET | `/v1/models`、`/models` | 虚拟 Key | 暴露模型清单（auto 模式在前） |
+| POST | `/v1/chat/completions`、`/chat/completions` | 虚拟 Key | OpenAI 兼容对话（支持 SSE）；失败在正文写出前自动切换候选 |
+| POST | `/v1/responses`、`/responses` | 虚拟 Key | Responses API |
+| POST | `/v1/messages`、`/messages` | 虚拟 Key | Anthropic 兼容消息 API |
+| POST | `/v1/messages/count_tokens` | 虚拟 Key | Token 估算 |
+| GET/POST | `/v1/search`、`/v1/web_search`（+ 无 `/v1` 别名） | 虚拟 Key | 联网搜索（不消耗模型 token） |
+| POST | `/v1/audio/speech`、`/v1/audio/transcriptions` | 虚拟 Key | TTS/ASR（ComfyFleet） |
+
+> `frontend/server.py` 反代了 `/mcp`，但后端当前无 `/mcp/sse`、`/mcp/message` 实现，不列入可用接口。
+
+## 6. 统计、余额与监控（核心）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/dashboard` | admin | 今日/昨日消耗、平台分布、趋势、活跃率（`routers/monitoring.py`） |
 | GET | `/api/query?group=day|hour|hourPlatform|halfHourPlatform|minutePlatform|week|session|model|account&platform=&from=&to=&limit=` | admin | 多维度用量聚合 |
 | GET | `/api/balances` | admin | 各平台账号最新余额 |
 | GET | `/api/credits/detail?platform=&month=&accountId=&from=&to=&limit=` | admin | 积分消耗明细 |
 | GET | `/api/expiring?days=7` | admin | 即将到期额度包 |
-| GET | `/api/monitor/stream?token=<JWT>` | admin | SSE 实时监控，每 1.5 秒推送 `{callsPerMin, inputTokensPerMin, outputTokensPerMin, creditPerMin, pendingBillCount, onlineAccounts, onlineKeys, recent[]}` |
-| GET | `/api/poll/status` | admin | 采集状态与周期 |
+| GET | `/api/monitor/stream?token=<JWT>` | admin | SSE 实时监控（每 1.5 秒一帧） |
+| GET | `/api/poll/history` | admin | 采集历史（`routers/console.py`） |
 | POST | `/api/poll/now` | admin | 立即触发一轮采集 |
+| GET | `/api/cache/status` | admin | 缓存分层状态 |
+| POST | `/api/cache/clear` | admin | 清理缓存（`{"pluginId":"..."}` 可限定插件） |
+| GET/POST | `/api/data/archive/status`、`/api/data/archive/migrate` | admin | 归档区状态与迁移 |
+| GET | `/api/system/version`、`/api/system/update/check`、`/api/system/changelog` | admin | 版本与更新检查（`routers/system.py`） |
 
 ## 7. 插件与热加载
 
-插件管理 CRUD（管理员；`/v1/api/plugins*` 为等价别名；前端同源调用 `http://<host>:18080/api/plugins*`，直连后端 `http://<host>:3100`；`Authorization: Bearer <token>`，详见 PLUGIN_SPEC.md 第 7 节）：
+### 7.1 核心管理接口（`routers/plugins.py`，管理员）
 
-| 方法 | 路径 | 权限 | 说明 |
-|---|---|---|---|
-| GET | `/api/plugins` | admin | 插件列表：`{routes:[...], plugins:[{id,name,version,apiVersion,description,capabilities,ui,config,configSchema,routes,builtin,enabled}], errors, slots}` |
-| GET | `/api/plugins/{id}/detail` | admin | 单个插件详情：清单 + `config`/`configSchema` + 后端源码 `code` + UI 源码 `uiCode` + `installed`/`builtin`/`enabled`（前端编辑表单回填用） |
-| GET | `/api/plugins/{id}/config` | admin | 读取当前配置（已合并 schema 默认值）：`{ok,id,config,configSchema}` |
-| POST | `/api/plugins` | admin | 安装（新建/覆盖）插件：`{id, code, uiCode?}`，写入 `USER_PLUGIN_DIR`，自动启用并热加载 |
-| PUT/PATCH | `/api/plugins/{id}` | admin | 更新已安装插件源码：`{code?, uiCode?}`；内置插件只读（400 `builtin:true`），用同 ID `POST /api/plugins` 安装覆盖副本；`uiCode:""` 删除 UI 模块 |
-| PUT | `/api/plugins/{id}/config` | admin | 保存插件配置：`{config:{...}}`，按 `configSchema` 校验后持久化并热加载 |
-| POST | `/api/plugins/{id}/enable` / `disable` | admin | 启用 / 停用插件（状态持久化到 `data/plugin-manager.json`） |
-| DELETE | `/api/plugins/{id}` | admin | 卸载用户安装插件（删除 `py`+`ui` 文件并清配置）；内置插件退化为停用并返回 `{ok:true,disabledInstead:true}` |
-| GET | `/api/ui/plugins` | 已认证 | 前端可挂载的 UI 插件元数据（`id,title,description,module,icon`） |
-| GET | `/api/ui/plugins/{id}/module` | 公开静态 | 返回 `plugins/ui/<id>.js` 浏览器 ES Module |
-| GET | `/api/plugins/{id}` 等 | 按插件约定 | 各插件自有的状态接口（如 `/api/plugins/workbuddy`、`/api/plugins/workbuddy/accounts`），与核心 CRUD 子路径不冲突 |
-| GET | `/api/hot-reload/status` | admin | 热加载开关、模式、监视白名单、插件热检测状态 |
-| POST | `/api/hot-reload/apply` | admin | 立即检查并热应用前端资产/插件；`{dryRun?}` |
-| GET | `/health` | 公开 | 存活检测：`{ok:true}` |
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/plugins` | `{routes, plugins, errors, errorDetails, quarantined, summary, slots}` |
+| GET | `/api/plugins/{plugin_id}/detail` | 清单 + 配置 + 后端源码 + UI 源码 |
+| GET/PUT | `/api/plugins/{plugin_id}/config` | 读取 / 按 schema 校验保存配置 |
+| POST | `/api/plugins` | 安装 `{id, code, uiCode?}` 到用户目录并热加载 |
+| PUT/PATCH | `/api/plugins/{plugin_id}` | 更新用户插件源码；内置插件只读（400 `builtin:true`） |
+| POST | `/api/plugins/{plugin_id}/enable`、`/disable` | 启停并持久化 `plugin-manager.json` |
+| DELETE | `/api/plugins/{plugin_id}` | 卸载用户插件；内置退化为停用 `{ok:true,disabledInstead:true}` |
+| GET | `/api/ui/plugins` | 已认证；可挂载 UI 插件元数据 |
+| GET | `/api/ui/plugins/{plugin_id}/module` | 公开静态 ES Module（`.js`，`no-store`） |
+| GET/POST | `/api/hot-reload/status`、`/api/hot-reload/apply` | 热加载状态 / 立即应用（`{dryRun?}`） |
 
-连接示例：
+### 7.2 插件提供接口（`/api/plugins/<id>/*`）
 
-```bash
-BASE=http://localhost:18080
-TOKEN=$(curl -s -X POST $BASE/api/login -H 'content-type: application/json' \
-  -d '{"user":"admin","pass":"<管理员密码>"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
-curl -s $BASE/api/plugins -H "Authorization: Bearer $TOKEN"
-```
+`account-rotation`、`analytics`、`availability`、`deepseek-web`、`framework-status`、`hello-ui`、`minimax`、`monitor`、`provider-registry`、`relay`、`trae`、`user-management`、`workbuddy` 各自自有路由逐条见 [`API_CONTRACT.md`](../API_CONTRACT.md) §2.2 与 [`PLUGIN_SPEC.md`](PLUGIN_SPEC.md) §5.1。
+
+`GET /api/plugins/{plugin_id}` 两段路径留给插件状态路由，与管理 CRUD 子路径互不冲突。
 
 ## 8. 响应示例
 
@@ -176,16 +204,12 @@ POST /api/platform/account-login/start  {"platform":"Trae"}
 200 OK
 {
   "ok": true, "loginId": "trae_...", "platform": "Trae",
-  "authUrl": "https://www.trae.cn/authorization?auth_from=trae&auth_type=code&code_challenge_method=S256…",
+  "authUrl": "https://www.trae.cn/authorization?...",
   "expiresInSec": 600, "authMode": "code",
   "instruction": "打开授权链接并登录 Trae 账号，页面会显示 10 分钟有效的授权码…"
 }
 ```
 
-`WorkBuddy`、`Trae`、`MiniMax` 均支持浏览器/设备码授权登录（其余平台用 `/api/platform/accounts/import` 手动导入 accessToken）。**续期窗口由核心裁定**（总有效期 >12h→到期前 12h、≤12h→到期前 1h），插件只做协议级令牌交换；详见 `docs/PLUGIN_SPEC.md` 第 8 节。
-`POST /api/platform/accounts/{id}/reauthorize` 为已有账号重新发起同一流程。
+错误示例：`{"error":"用户积分不足，请联系管理员充值"}`。
 
-错误示例：
-```json
-{"error":"用户积分不足，请联系管理员充值"}
-```
+**续期窗口由核心裁定**（总有效期 >12h→到期前 12h、≤12h→到期前 1h），插件只按白名单做协议级令牌交换；设备/身份头由各平台插件的唯一身份服务构造，核心不感知。
