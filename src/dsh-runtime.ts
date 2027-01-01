@@ -8,9 +8,20 @@ import fs from 'node:fs'
 import { settings } from './config.js'
 import { dshProfileDir, ensureDshProfile, listBundles } from './dsh-host.js'
 
-interface DshState {
+export interface DshModelInfo {
+  provider: string
+  providerName?: string
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  [k: string]: any
+}
+
+export interface DshState {
   status: 'idle' | 'starting' | 'ready' | 'unavailable' | 'error'
   error?: string
+  errors?: string[]
   providers?: any[]
   models?: any[]
   bundles?: string[]
@@ -19,9 +30,175 @@ interface DshState {
 
 let state: DshState = { status: 'idle' }
 let booted: any = null
+let llmRef: any = null
 
 export function dshRuntimeStatus(): DshState {
   return state
+}
+
+/** 取内嵌 DSH 的 llm 服务（未就绪返回 undefined）。 */
+export function getDshLlm(): any {
+  return llmRef
+}
+
+/** 测试钩子：注入假 llm 与状态。 */
+export function __setDshLlmForTest(llm: any, next?: Partial<DshState>): void {
+  llmRef = llm
+  if (next) state = { ...state, ...next }
+}
+
+export function __resetDshForTest(): void {
+  llmRef = null
+  state = { status: 'idle' }
+}
+
+export const DSH_PLATFORM_TO_PROVIDER: Record<string, string[]> = {
+  workbuddy: ['workbuddy', 'workbuddy-global'],
+  'workbuddy-global': ['workbuddy-global', 'workbuddy'],
+  minimax: ['minimaxcode'],
+  minimaxcode: ['minimaxcode'],
+  trae: ['trae'],
+  'deepseek-web': ['deepseek-account'],
+  deepseek: ['deepseek-account', 'deepseek-official'],
+  'deepseek-account': ['deepseek-account'],
+  'deepseek-official': ['deepseek-official'],
+}
+
+export function mapPlatformToProviders(platform: string): string[] {
+  const p = String(platform || '')
+  if (DSH_PLATFORM_TO_PROVIDER[p]) return DSH_PLATFORM_TO_PROVIDER[p]
+  return p ? [p] : []
+}
+
+/** 解析对外模型到 DSH {provider, model}：先按平台绑定映射，再按运行时模型 id 查找；找不到返回 null。 */
+export function resolveDshRoute(modelId: string, catalogItem?: any): { provider: string; model: string; platform?: string } | null {
+  if (state.status !== 'ready' || !llmRef) return null
+  const providers: any[] = Array.isArray(state.providers) ? state.providers : []
+  const providerIds = new Set(providers.map((p: any) => String(p.id || p.provider || '')))
+  if (!providerIds.size) return null
+  if (catalogItem) {
+    const platform = String(catalogItem.provider || '')
+    const candidates = mapPlatformToProviders(platform)
+    for (const cand of candidates) {
+      if (providerIds.has(cand)) return { provider: cand, model: String(catalogItem.upstreamModel || modelId), platform }
+    }
+    // 运行时模型 id 直接命中
+    const direct = (state.models || []).find((m: any) => m && String(m.id || m.model || '') === String(catalogItem.upstreamModel || modelId))
+    if (direct) return { provider: String(direct.provider), model: String(direct.id), platform }
+    return null
+  }
+  const hit = (state.models || []).find((m: any) => m && String(m.id || m.model || '') === String(modelId))
+  if (hit) return { provider: String(hit.provider), model: String(hit.id), platform: String(hit.provider) }
+  return null
+}
+
+/** 刷新运行时模型（按 provider 枚举）。 */
+export async function refreshDshModels(): Promise<DshState> {
+  const llm = llmRef
+  if (!llm) return state
+  const errors: string[] = []
+  let providers: any[] = []
+  try {
+    providers = llm.listProviders?.() || []
+  } catch (e: any) {
+    errors.push('listProviders: ' + String(e?.message || e).slice(0, 120))
+  }
+  const models: any[] = []
+  for (const p of providers) {
+    const pid = String(p?.id || p?.provider || '')
+    try {
+      const ms = await llm.listModels?.(pid)
+      for (const m of ms || []) models.push({ provider: pid, providerName: p.name, ...m })
+    } catch (e: any) {
+      errors.push(`${pid}: ` + String(e?.message || e).slice(0, 120))
+    }
+  }
+  state = { ...state, status: state.status === 'ready' ? 'ready' : state.status, providers, models, errors }
+  ;(state as any).models = models
+  return state
+}
+
+function linkIfMissing(source: string, target: string, log: string[]): void {
+  try {
+    if (!fs.existsSync(source)) return
+    if (fs.existsSync(target)) return
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.symlinkSync(source, target)
+  } catch (e: any) {
+    log.push(`凭据桥接失败 ${target}: ${String(e.message).slice(0, 80)}`)
+  }
+}
+
+/** 把池子凭据（CRED_DIR / DATA_DIR）软链接到嵌入 DSH home，供模型插件读取。幂等。 */
+export function syncDshCredentials(home: string, log: string[] = []): void {
+  const credDir = settings.credDir
+  try {
+    if (fs.existsSync(credDir)) {
+      linkIfMissing(path.join(credDir, 'workbuddy-vault'), path.join(home, 'workbuddy-vault'), log)
+      for (const entry of fs.readdirSync(credDir)) {
+        if (!/^\.(workbuddy|trae|minimax)/.test(entry)) continue
+        linkIfMissing(path.join(credDir, entry), path.join(home, entry), log)
+      }
+    }
+    // 旧数据目录里也找一遍
+    for (const entry of fs.readdirSync(settings.dataDir)) {
+      if (!/^\.(workbuddy|trae|minimax)/.test(entry)) continue
+      linkIfMissing(path.join(settings.dataDir, entry), path.join(home, entry), log)
+    }
+  } catch (e: any) {
+    log.push('凭据桥接: ' + String(e?.message || e).slice(0, 100))
+  }
+}
+
+
+/** 启动后向模型插件的 settings 播种 lastCatalog（否则 pi-ai profiles 无模型，流式会 UNKNOWN_MODEL）。 */
+async function seedPluginCatalogs(ctx: any, log: string[]): Promise<void> {
+  try {
+    const settings = ctx.get?.('settings')
+    if (!settings || typeof settings.update !== 'function') return
+    let nsList: string[] = []
+    try { nsList = (settings.describe?.() || []).map((d: any) => String(d.ns || '')) } catch { /* ignore */ }
+    const has = (ns: string) => nsList.includes(ns)
+    const toModel = (m: any) => ({
+      id: String(m.id), name: String(m.name || m.id),
+      contextWindow: Number(m.contextWindow || 128000), maxTokens: Number(m.maxTokens || 8192),
+    })
+    // workbuddy：两个 region 共用 settings ns dsh-connect-workbuddy
+    if (has('dsh-connect-workbuddy')) {
+      try {
+        const cn: any[] = (await llmRef.listModels?.('workbuddy').catch(() => [])) || []
+        const glob: any[] = (await llmRef.listModels?.('workbuddy-global').catch(() => [])) || []
+        const regions: any = {}
+        if (cn.length) regions.cn = { lastCatalog: cn.map(toModel) }
+        if (glob.length) regions.global = { lastCatalog: glob.map(toModel) }
+        if (Object.keys(regions).length) {
+          await settings.update('dsh-connect-workbuddy', { regions })
+          log.push(`已播种 workbuddy 模型目录：${cn.length + glob.length} 个`)
+        }
+      } catch (e: any) { log.push('workbuddy 目录播种失败: ' + String(e?.message || e).slice(0, 160)) }
+    }
+    // trae：settings ns dsh-connect-trae
+    if (has('dsh-connect-trae')) {
+      try {
+        const ms: any[] = (await llmRef.listModels?.('trae').catch(() => [])) || []
+        if (ms.length) {
+          const lastCatalog = ms.map((m: any) => ({
+            id: String(m.id), name: String(m.name || m.id),
+            contextWindow: Number(m.contextWindow || 128000), maxTokens: Number(m.maxTokens || 8192),
+            input: Array.isArray(m.input) ? m.input : ['text'],
+            creditMultiplier: Number(m.creditMultiplier ?? 1),
+            wireFunction: String(m.wireFunction || ''),
+            wireConfigName: String(m.wireConfigName || ''),
+            multimodal: !!m.multimodal,
+            activityDiscount: m.activityDiscount ?? null,
+            unreachable: !!m.unreachable,
+          }))
+          await settings.update('dsh-connect-trae', { regions: { cn: { enabled: true, lastCatalog } } })
+          log.push(`已播种 trae 模型目录：${ms.length} 个`)
+        }
+      } catch (e: any) { log.push('trae 目录播种失败: ' + String(e?.message || e).slice(0, 160)) }
+    }
+  } catch (e: any) { log.push('目录播种: ' + String(e?.message || e).slice(0, 120)) }
 }
 
 export async function startDshRuntime(): Promise<DshState> {
@@ -31,7 +208,7 @@ export async function startDshRuntime(): Promise<DshState> {
     const pb = await import('@deepseek-ai/dsh/profile-boot' as any).catch(() => null)
     const le = await import('@deepseek-ai/dsh-launch-environment' as any).catch(() => null)
     if (!pb || !le) {
-      state = { status: 'unavailable', error: '未安装 @deepseek-ai/dsh（npm i -D @deepseek-ai/dsh 后可用）' }
+      state = { status: 'unavailable', error: '未安装 @deepseek-ai/dsh（npm i @deepseek-ai/dsh 后可用）' }
       return state
     }
     ensureDshProfile()
@@ -43,22 +220,19 @@ export async function startDshRuntime(): Promise<DshState> {
     pkg.dsh.profile.bundles = bundles
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
 
-    const home = path.dirname(path.dirname(profileDir)) // DATA_DIR/dsh-host
+    const home = path.dirname(path.dirname(profileDir)) // DATA_DIR/dsh-host 或 DSH_RUNTIME_HOME
+    const log: string[] = []
+    syncDshCredentials(home, log)
     process.env.DSH_HOME = home
     const snap = le.createLaunchEnvironmentSnapshot([{ source: 'process', values: { DSH_HOME: home, DSH_PROFILE: 'atlas' } }])
     const b = await pb.runProfile({ environment: snap, profile: 'atlas', patchFiles: [], args: [] })
     booted = b
     const ctx = b.ctx
-    const llm = ctx.get?.('llm')
-    const providers = llm?.listProviders?.() ? llm.listProviders() : []
-    const models: any[] = []
-    for (const p of providers) {
-      try {
-        const ms = await llm?.listModels?.(p.id)
-        for (const m of ms || []) models.push({ provider: p.id, providerName: p.name, ...m })
-      } catch { /* 该 provider 可能无 adapter */ }
-    }
-    state = { status: 'ready', providers, models, bundles, profileDir }
+    llmRef = ctx.get?.('llm') || null
+    state = { status: 'ready', bundles, profileDir, errors: log }
+    await refreshDshModels()
+    await seedPluginCatalogs(ctx, log)
+    if (log.length) state.errors = [...(state.errors || []), ...log]
     return state
   } catch (e: any) {
     state = { status: 'error', error: String(e?.message || e).slice(0, 300) }
@@ -69,5 +243,6 @@ export async function startDshRuntime(): Promise<DshState> {
 export async function stopDshRuntime(): Promise<void> {
   try { await booted?.shutdown?.dispose?.() } catch { /* ignore */ }
   booted = null
+  llmRef = null
   state = { status: 'idle' }
 }

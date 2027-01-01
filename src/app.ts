@@ -16,6 +16,8 @@ import {
 import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
 import { addCredits, chargeUser, creditsLedger } from './credits.js'
 import { effectiveMultiplier, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
+import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
+import { relayViaDsh } from './dsh-relay.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -40,7 +42,6 @@ function canManage(actor: { username: string; role: string }, target: { username
   return String(target.parent_admin || '') === actor.username
 }
 
-let inFlightCount = 0
 export function blockCheck(username: string, modelId: string, provider: string): string | null {
   const now = Date.now()
   const rows = (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[])
@@ -313,7 +314,6 @@ export function buildApp(): FastifyInstance {
   app.get('/api/monitor/summary', async () => {
     const d = db()
     const requests24h = (d.prepare("SELECT COUNT(*) AS n FROM requests WHERE created_at >= ?").get(new Date(Date.now() - 86400e3).toISOString()) as any).n
-    const inFlight = 0
     const perUser = d.prepare('SELECT owner AS user, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ? GROUP BY owner ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
     const perModel = d.prepare('SELECT model, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ? GROUP BY model ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
     const perProvider = d.prepare('SELECT provider, COUNT(*) AS n FROM requests WHERE created_at >= ? GROUP BY provider ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
@@ -324,7 +324,7 @@ export function buildApp(): FastifyInstance {
     const recent = d.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ?').get(since) as any
     const qps = Math.round(Number(recent.n || 0) / 60 * 100) / 100
     const tokensPerSec = Math.round(Number(recent.tokens || 0) / 60 * 100) / 100
-    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlightCount, requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider }
+    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlight(), requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider }
   })
 
   // ---- DSH 宿主与插件市场 ----
@@ -345,7 +345,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const b = (req.body || {}) as any
     const { installBundle } = await import('./dsh-host.js')
-    const r = installBundle(String(b.name || ''))
+    const r = installBundle(String(b.name || ''), b.spec ? String(b.spec) : undefined)
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
   })
@@ -359,7 +359,7 @@ export function buildApp(): FastifyInstance {
       reply.code(400); return { error: 'not_a_model_provider_plugin' }
     }
     const { installBundle } = await import('./dsh-host.js')
-    const r = installBundle(name)
+    const r = installBundle(name, b.spec ? String(b.spec) : undefined)
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
   })
@@ -459,13 +459,26 @@ export function buildApp(): FastifyInstance {
     const body = (req.body || {}) as any
     const model = String(body.model || '')
     const doc = getPlatform()
-    const item = findCatalogItem(model, doc)
+    let item: any = findCatalogItem(model, doc)
+    const { resolveDshRoute, getDshLlm } = await import('./dsh-runtime.js')
+    let dshRoute: any = null
+    if (item) dshRoute = resolveDshRoute(model, item)
+    else {
+      dshRoute = resolveDshRoute(model, undefined)
+      if (dshRoute) item = { id: model, name: model, displayName: model, provider: dshRoute.platform || dshRoute.provider, upstreamModel: dshRoute.model, multiplier: 1 }
+    }
     if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
-    const block = blockCheck(owner, model, item.provider)
+    const block = blockCheck(owner, model, item.provider) || (dshRoute ? blockCheck(owner, model, dshRoute.provider) : null)
     if (block) { reply.code(403); return { error: { message: `访问被禁止: ${block}`, type: 'permission_error', code: block } } }
     const mult = effectiveMultiplier(model, owner, doc)
-    const estimated = 0
-    if (owner && !chargeUser(owner, estimated, model)) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+    if (owner) {
+      const u = getUser(owner)
+      if (u && Number((u as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+    }
+    if (dshRoute) {
+      const llm = getDshLlm()
+      if (llm) return relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions' })
+    }
     return relayToUpstream(req as any, reply, doc, item, model, body, mult, owner, vkey, '/v1/chat/completions', 'chat')
   })
 
@@ -548,7 +561,7 @@ async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, 
   const base = upstream.replace(/\/$/, '')
   const url = proto === 'chat' ? `${base}/chat/completions` : proto === 'responses' ? `${base}/responses` : proto === 'messages' ? `${base}/messages` : `${base}/search`
   const streaming = body.stream === true
-  inFlightCount++
+  enterInFlight()
   try {
     const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     if (!res.ok) {
@@ -594,6 +607,6 @@ async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, 
     logRow(502, 0, 0, e.message, 0)
     reply.code(502).send({ error: { message: `上游请求失败: ${e.message}`, type: 'server_error', code: 'upstream_failed' } })
   } finally {
-    inFlightCount = Math.max(0, inFlightCount - 1)
+    leaveInFlight()
   }
 }

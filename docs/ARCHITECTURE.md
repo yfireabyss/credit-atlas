@@ -44,3 +44,10 @@
 - 可用时提供 `ctx.get('llm')` 服务（`listProviders()` / `listModels()`）与 `pluginManager` / `settings`；路由 `/api/dsh-host/{status,start,providers,models}`。
 - 未安装 `@deepseek-ai/dsh` 时状态为 `unavailable`，主服务不受影响。
 - 管理：`credit-atlas dsh-host {list,install,remove}` 与 `/api/dsh-host/{bundles,plugins,install,remove}`；市场筛选只放行模型接入类。
+
+## 网关直连 DSH llm.stream（0.3.0 补完）
+- `src/dsh-relay.ts`：OpenAI `/v1/chat/completions` ⇄ DSH `GenerateOptions`/`StreamChunk` 转换。
+  `convertOpenAiRequest` 把 system/developer 合并为 `system`、user/assistant/tool 转为 DSH `RequestMessage`、tools 转 `ToolSchema`；图片输入返回 400 `unsupported_content`。
+- 路由优先：`/v1/chat/completions` 解析模型后，若 `resolveDshRoute` 命中已注册 DSH provider（workbuddy / workbuddy-global / trae / minimaxcode / deepseek-*）且运行时 ready，则直接 `llm.stream(options)`；否则回退 `settings.upstreamBaseUrl` 转发；两者都无则 503 `upstream_not_configured`。
+- 流式：`text-delta/reasoning-delta/tool-call-delta` 转 OpenAI SSE chunk（含 `stream_options.include_usage` 与 `[DONE]`）；非流式聚合为 `chat.completion` JSON。`usage` 按 `(inputTokens+outputTokens)/1000 × 倍率` 扣积分并写 `requests`。
+- 启动播种：`startDshRuntime` 在 boot 后向模型插件 settings 播种 `lastCatalog`（workbuddy 两个 region / trae），否则 pi-ai profiles 无模型会报 `UNKNOWN_MODEL`；凭据通过 `syncDshCredentials` 从 `CRED_DIR`（workbuddy-vault、.workbuddy/.trae/.minimax 文件）软链进嵌入 DSH home。

@@ -94,7 +94,7 @@ program.command('migrate').description('MySQL → SQLite 迁移').option('--from
 
 const dsh = program.command('dsh-host').description('DSH 插件宿主管理')
 dsh.command('list').description('列出已装 bundle').action(() => { ensureDshProfile(); console.log(JSON.stringify({ profile: dshHostDir(), bundles: listBundles() })) })
-dsh.command('install').description('安装模型接入插件').argument('<name>').action((name) => { const r = installBundle(name); console.log(JSON.stringify(r)); if (!r.ok) process.exit(1) })
+dsh.command('install').description('安装模型接入插件').argument('<name>').option('--spec <spec>', 'npm 规格或 file: 本地路径').action((name, o) => { const r = installBundle(name, o.spec); console.log(JSON.stringify(r)); if (!r.ok) process.exit(1) })
 dsh.command('remove').description('卸载插件').argument('<name>').action((name) => { console.log(JSON.stringify(removeBundle(name))) })
 
 program.parseAsync(process.argv).catch((e) => { console.error(e); process.exit(1) })
