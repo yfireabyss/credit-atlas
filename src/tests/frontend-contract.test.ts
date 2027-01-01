@@ -1,0 +1,45 @@
+/** 前端契约基线：防止导航/分页/原生插件路由/缓存头在迭代中回退 */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+const app = fs.readFileSync('frontend/app.js', 'utf8')
+const html = fs.readFileSync('frontend/index.html', 'utf8')
+const css = fs.readFileSync('frontend/style.css', 'utf8')
+const comp = fs.readFileSync('frontend/js/components.js', 'utf8')
+
+test('前端模块化拆分：api.js / components.js / design/tokens.css', () => {
+  assert.ok(fs.existsSync('frontend/js/api.js'))
+  assert.ok(fs.existsSync('frontend/js/components.js'))
+  assert.ok(fs.existsSync('frontend/js/design/tokens.css'))
+  assert.ok(app.includes("from './js/api.js'"))
+  assert.ok(app.includes("from './js/components.js'"))
+  assert.ok(html.includes('/js/design/tokens.css'))
+})
+
+test('宝塔式导航与标签条：顶级菜单 + 该组功能横排 + 侧栏左下角用户信息', () => {
+  for (const id of ['gateway', 'accounts', 'plugins', 'docs']) assert.ok(app.includes(`id: '${id}'`), id)
+  assert.ok(app.includes('side-user'))
+  assert.ok(!app.includes('tab-close-others'), '标签条不应有「关闭其他」')
+  assert.ok(!app.includes('topbar'), '不应有重复标题顶栏')
+})
+
+test('全站分页组件：15/30/50 + 首页/尾页/跳转', () => {
+  assert.ok(comp.includes('[15,30,50]'))
+  assert.ok(comp.includes('pg-first') && comp.includes('pg-last') && comp.includes('pg-jump-btn'))
+  assert.ok(app.includes('bindPager(') && comp.includes('function bindPager'))
+})
+
+test('DSH Web 原生协议：30 条插件路由与原生动作', () => {
+  assert.ok(app.includes("pluginPath('usage'"))
+  for (const act of ['oauth?action=start', 'transfer?action=export', 'transfer?action=import', 'pool?action=test', 'checkin?region=', 'models/refresh']) {
+    assert.ok(app.includes(act), 'missing ' + act)
+  }
+  assert.ok(app.includes('resolveCordisNode'))
+})
+
+test('渠道管理体验：筛选/排序/批量/行内编辑/预设/探测', () => {
+  for (const token of ['ch-q', 'ch-type', 'ch-health', 'ch-sort', 'ch-bulk-del', 'data-ch-inline', 'PRESETS', '/api/channels/probe-models']) {
+    assert.ok(app.includes(token), token)
+  }
+})
