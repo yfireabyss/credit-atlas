@@ -263,7 +263,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/models', async (req, reply) => {
     const id = authOf(req)
     const doc = getPlatform()
-    return { data: exposedCatalog(doc).map((m) => ({ ...m, maskProvider: true, effectiveMultiplier: effectiveMultiplier(m.id, id?.username, doc) })) }
+    return { data: exposedCatalog(doc).map((m) => ({ id: m.id, name: m.name, displayName: m.displayName, exposed: m.exposed, multiplier: m.multiplier, effectiveMultiplier: effectiveMultiplier(m.id, id?.username, doc), contextWindow: m.contextWindow, maxTokens: m.maxTokens, tools: m.tools, input: m.input, output: m.output })) }
   })
 
   app.patch('/api/models/:id', async (req, reply) => {

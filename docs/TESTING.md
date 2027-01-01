@@ -2,8 +2,16 @@
 
 ```bash
 npm run build
+node dist/cli.js guard        # tsc --noEmit + 移除能力扫描 + node --test dist/tests/*.test.js
 node --test dist/tests/*.test.js
 ```
 
-覆盖：PBKDF2 口令兼容、JWT HS256 签发/校验、SQLite 种子、内置 Wiki 分级、HTTP 登录/鉴权、
-封堵生效与解封、模型倍率按用户生效、/v1 品牌与协议清单。
+当前 35 项测试全部通过（`node dist/cli.js guard` 输出 `[guard] PASS`）：
+
+- `smoke.test.ts`：PBKDF2 口令兼容、JWT HS256、SQLite 种子、内置 Wiki 分级、HTTP 登录/鉴权、封堵、倍率生效
+- `gateway.test.ts`：虚拟 Key、`/v1/models` 倍率、chat 转发与扣费、封堵 403、协议转发（responses/messages）、user_provider 封堵与过期
+- `market.test.ts`：DSH 市场模型接入类筛选
+- `acceptance.test.ts`：三级权限越权 403、封堵三种 scope 与到期、模型 exposed/倍率/无供应商字段、Wiki 三级可见、`/v1` 品牌与协议、无 `/mcp`·Ollama·`ak_` 断言、单端口断言、DSH 市场安装二次校验、监控字段、`/api/models` 无供应商字段
+- `dsh-relay.test.ts`：OpenAI⇄DSH 协议转换、图片 400、`collectDsh` 聚合、非流式走 DSH 且扣费/记录、流式 SSE（含 `[DONE]` 与 include_usage）、封堵 403 / 余额 402、DSH 模型对外声明选择
+- `public-models.test.ts`：自动挡一键声明全部上游模型、同 id 多 provider 合并候选链、自定义对外名与多候选故障转移（首个失败自动下一个）、全失败 503 `model_unavailable`
+- `inhouse-plugins.test.ts`：自研插件市场扫描、安装/启停/更新/卸载、普通用户 403

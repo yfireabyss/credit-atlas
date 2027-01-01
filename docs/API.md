@@ -1,52 +1,63 @@
 # Credit Atlas 0.3.0 API
 
-所有 `/api/*` 需 `Authorization: Bearer <JWT>`（`/api/login` 除外）。管理员接口要求 admin/superadmin。
+- 管理面 `/api/*`：需 `Authorization: Bearer <JWT>`（标注 public 的除外）；标注「admin+」要求 admin 或 superadmin。
+- 网关 `/v1/*`：需虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`），返回 OpenAI 风格 `{error:{message,type,code}}`。
 
-## 认证
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| POST | `/api/login` | `{username,password}` → `{ok,token,access_token,session}` + `ct_refresh` Cookie |
-| POST | `/api/auth/refresh` | Cookie 换取新 token |
-| POST | `/api/auth/logout` | 撤销当前会话 |
-| GET | `/api/me` | 当前用户、用量、积分 |
+## 认证 / 账户
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| POST | `/api/login` | public | `{username,password}` → `{ok,token,access_token,session}` + `ct_refresh` Cookie |
+| POST | `/api/auth/refresh` | public(靠 Cookie) | 刷新会话 |
+| POST | `/api/auth/logout` | — | 撤销当前会话 |
+| GET | `/api/me` | 登录 | 当前用户、用量、积分 |
+| GET | `/api/me/credits` | 登录 | 自己的积分流水 |
 
 ## 用户与积分
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/users` | 登录 | admin 只看名下 user，user 只看自己 |
-| POST | `/api/users` | admin+ | 创建用户（admin 只能建 role=user） |
+| POST | `/api/users` | admin+ | 创建用户（admin 只能建 role=user，挂到自己名下） |
 | PATCH | `/api/users/:name` | admin+ | 改 disabled/role/parent_admin/password |
 | DELETE | `/api/users/:name` | admin+ | 删除用户（admin 只可删名下 user） |
 | POST | `/api/users/:name/credits` | admin+ | `{delta,reason}` 充值/扣减，落 `credits_detail` |
 | GET | `/api/users/:name/credits` | 本人或上级 | 积分流水 |
-| GET | `/api/me/credits` | 登录 | 自己的流水 |
 
 ## 封堵
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/blocks` | admin+ | 生效中的封堵 |
-| POST | `/api/blocks` | admin+ | `{scope:user\|user_model\|user_provider,user_id,model_id?,provider_id?,minutes?,reason?}` |
+| GET | `/api/blocks` | admin+ | 生效中的封堵（过期过滤） |
+| POST | `/api/blocks` | admin+ | `{scope:'user'\|'user_model'\|'user_provider',user_id,model_id?,provider_id?,minutes?,reason?}`；`minutes` 缺省/0 = 永久 |
 | DELETE | `/api/blocks/:id` | admin+ | 解封 |
 
 ## 模型与倍率
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/models` | 登录 | 已暴露模型 + `effectiveMultiplier`（不含供应商名） |
-| PATCH | `/api/models/:id` | admin+ | 改 `exposed` / `alias` / `multiplier` / `displayName` |
-| GET | `/api/rates` | 登录 | 倍率覆盖表 |
+| GET | `/api/models` | public（带 JWT 时按用户算倍率） | 已声明模型列表（不含供应商字段） |
+| PATCH | `/api/models/:id` | admin+ | 平台模型改 `exposed` / `alias` / `multiplier` / `displayName` |
+| GET | `/api/rates` | admin+ | 倍率覆盖表 |
 | POST | `/api/rates` | admin+ | `{model_id,multiplier,username?}`（username 空=全局） |
+| GET | `/api/models/available` | admin+ | `{platform:[平台模型含 exposed], dsh:[DSH 运行时模型含 exposed]}` |
+| POST | `/api/models/exposure` | admin+ | `{kind:'dsh'\|'platform', provider?, id, exposed}` 单模型声明开关 |
+
+## 对外声明模型（自定义名 + 多候选故障转移）
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/public-models` | admin+ | 列表（含 routes 顺序与 exposed） |
+| POST | `/api/public-models` | admin+ | `{id,name?,exposed?,routes?:[{provider,model_id}...]}` 新建/覆盖 |
+| DELETE | `/api/public-models/:id` | admin+ | 删除对外模型 |
+| POST | `/api/public-models/auto` | admin+ | 自动挡：把 DSH 运行时全部上游模型声明为对外模型（同 id 多 provider 合并为候选链） |
 
 ## 虚拟 Key
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/platform/virtual-keys` | 登录 | 列表（不含明文与 hash） |
-| POST | `/api/platform/virtual-keys` | admin+ | 创建，返回一次明文 `secret`（`cp_...`） |
+| POST | `/api/platform/virtual-keys` | admin+ | 创建，返回一次明文 `secret`（`cp_...`，owner=创建者） |
 
 ## Wiki
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/wiki` | 登录 | 按角色过滤的页面列表 |
-| GET | `/api/wiki/:slug` | 登录 | 越级 403 |
+| GET | `/api/wiki` | public（带 JWT 按角色过滤） | 页面列表 |
+| GET | `/api/wiki/:slug` | public（越级 403） | 页面内容 |
 | POST | `/api/wiki` | admin+ | superadmin 可写任意级别；admin 只能写 admin 级 |
 
 ## 监控
@@ -54,13 +65,35 @@
 |---|---|---|
 | GET | `/api/monitor/summary` | `{onlineUsers,usersTotal,inFlight,requests24h,totalRequests,qps,tokensPerSec,perUser,perModel,perProvider}` |
 
+## DSH 兼容插件管理（upstream = DSH 官方插件市场）
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/dsh-market` | admin+ | 拉取官方市场索引并筛出模型接入类 |
+| GET | `/api/dsh-host/bundles` / `plugins` | admin+ | 已装 bundle 清单 |
+| POST | `/api/dsh-host/install` / `/plugins/install` | admin+ | `{name, spec?}` 安装（二次校验模型接入类） |
+| POST | `/api/dsh-host/remove` / `/plugins/remove` | admin+ | `{name}` 卸载 |
+| GET | `/api/dsh-host/status` / `providers` / `models` | admin+ | 内嵌 DSH 运行时状态、供应商、模型（含 exposed） |
+| POST | `/api/dsh-host/start` | admin+ | 启动内嵌 DSH 运行时 |
+
+## 自研插件管理（upstream = 仓库 `plugins/` 目录）
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/inhouse-market` | admin+ | 扫描 `plugins/<id>/plugin.json`，含 installed/updatable/enabled |
+| GET | `/api/inhouse-plugins` | admin+ | 已安装列表 |
+| POST | `/api/inhouse-plugins/install` | admin+ | `{id}` 安装（复制到 `DATA_DIR/plugins/<id>/`） |
+| POST | `/api/inhouse-plugins/update` | admin+ | `{id}` 更新 |
+| POST | `/api/inhouse-plugins/toggle` | admin+ | `{id, enabled}` 启用/停用 |
+| POST | `/api/inhouse-plugins/remove` | admin+ | `{id}` 卸载 |
+
 ## 网关（虚拟 Key `cp_...`）
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/v1` | 服务名 + 协议清单 |
+| GET | `/v1` | 服务名 + 协议清单（`openai-chat`/`openai-responses`/`openai-models`/`anthropic-messages`/`openai-search`/`openai-audio` 清单） |
 | GET | `/v1/health` | 健康检查 |
-| GET | `/v1/models` | 已暴露模型（带 `credit_multiplier`） |
-| POST | `/v1/chat/completions` | OpenAI Chat Completions（封堵/积分/上游转发） |
-| POST | `/v1/responses`、`/v1/messages`、`/v1/search`、`/v1/audio/*` | 0.3.0 预留 |
+| GET | `/v1/models` | 已声明模型（public models + 平台/DSH 单模型声明），带 `credit_multiplier`，不含供应商 |
+| POST | `/v1/chat/completions` | OpenAI Chat Completions（SSE/非流式）：public model 按候选顺序故障转移调用 DSH `llm.stream`；否则平台模型走 DSH 或 `upstreamBaseUrl` 转发 |
+| POST | `/v1/responses` `POST /v1/messages` `POST /v1/search` | 经 `settings.upstreamBaseUrl` 转发（无上游时 503 `upstream_not_configured`） |
 
-错误形状：`{"error":{"message","type","code"}}`。
+错误码示例：`invalid_api_key` 401、`insufficient_credits` 402、`user_suspended`/`model_forbidden_for_user`/`provider_forbidden_for_user` 403、`model_not_found` 404、`model_unavailable` 503、`upstream_not_configured` 503、`unsupported_content` 400。
+
+（`/v1/messages/count_tokens`、`/v1/audio/*` 当前**未实现**，请求返回 404。）

@@ -6,7 +6,7 @@
 - 前端：`frontend/index.html` + `app.js` + `style.css`（原生 ES module，无构建），与 API 同源单端口 **3100**。
 - **0.3.0 起无 Python、无 MySQL、无 MCP（`ak_` 管理 Key）、无 Ollama**；只有 `credit-atlas` 一个容器。
 - 包名 `credit-atlas`，`bin: credit-atlas`，`engines.node >= 24`；`npm run build` 产物在 `dist/`（不入库）。
-- 现有旧目录（`backend_py/`、`plugins/`、`scripts/`、`marketplace/` 等）已于 0.3.0 清理；不要再引用。
+- 旧版 Python 目录（`backend_py/`、`scripts/`、`marketplace/` 等）已于 0.3.0 清理；`plugins/` 现在是**自研插件目录**（见下文「自研插件开发与发布规约」）。
 
 ## 数据
 
@@ -53,6 +53,7 @@
 - **两套插件管理器并行、互不影响**：
   - **DSH 兼容插件管理器**：上游 = DSH 官方插件市场（`/api/dsh-market`、`/api/dsh-host/*`，前端顶级栏目「DSH 插件管理」），只放行模型接入类插件。
   - **自研插件管理器**：上游 = **本仓库 `plugins/` 目录**（`/api/inhouse-market`、`/api/inhouse-plugins/*`，前端顶级栏目「自研插件管理」）。
-- **自研插件目录布局**：每个插件单独一个目录 `plugins/<插件id>/`，目录内必须有 `plugin.json`（`{id,name,version,description,entry}`）。每个插件**独立版本号、独立开发线**，不再与核心同一条版本线。
+- **自研插件目录布局**：每个插件单独一个目录 `plugins/<插件id>/`，目录内必须有 `plugin.json`（`{id,name,version,description,entry}`）与 `README.md` **插件说明书**（必须，内容要求见 `docs/PLUGIN_DEV.md` 第四节）。每个插件**独立版本号、独立开发线**，不再与核心同一条版本线。
+- **开发文档**：自研插件开发规范与当前插件清单见 `docs/PLUGIN_DEV.md`；新增/修改自研插件时必须同步更新该插件的 `README.md`，使其与实际一致。
 - **发布途径**：自研插件的发布 = 把插件源码更新到本仓库 `plugins/<插件id>/`（随核心仓库提交/推送）；部署端通过「自研插件管理」页或 API 安装/更新（安装副本落 `DATA_DIR/plugins/<插件id>/`，状态记 SQLite `inhouse_plugins`）。
 - 更新只更新自研插件目录下的插件文件，核心代码的更新仍走核心发版流程；两者互不绑定。

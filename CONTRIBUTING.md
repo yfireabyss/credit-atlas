@@ -7,6 +7,11 @@
 - Node.js 24+（使用内置 `node:sqlite`）。
 - `git clone` 后：`cp .env.example .env`（如存在）→ `npm install` → `npm run build` → `node dist/cli.js start`。
 
+## 自研插件开发
+
+- 自研插件的开发、发布与说明书（`README.md`）要求见 `docs/PLUGIN_DEV.md`。
+- 每个自研插件放在 `plugins/<插件id>/`，必须有 `plugin.json` 与说明实际功能的 `README.md`；发布即更新该目录并提交。
+
 ## 修改代码
 
 ```bash

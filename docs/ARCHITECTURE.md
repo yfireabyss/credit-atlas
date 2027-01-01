@@ -15,6 +15,9 @@
 | `traffic_blocks` | 封堵（scope=user / user_model / user_provider，until_ms、reason） |
 | `model_rates` | 模型倍率（model_id + username：''=全局 / 用户名=用户级） |
 | `wiki_pages` | 分级 Wiki（visibility=public/admin/superadmin） |
+| `dsh_model_exposure` | DSH 模型对外声明开关（provider, model_id, exposed） |
+| `public_models` / `public_model_routes` | 对外声明模型（自定义 id/name/exposed）与有序内部候选链（ord, provider, model_id） |
+| `inhouse_plugins` | 自研插件安装状态（id, version, enabled, source…） |
 | `requests` | 网关请求日志（key_id/provider/model/status/tokens/credit/owner…） |
 | `state_entries` / `account_state` | 账号级运行态与账号行 |
 
@@ -30,14 +33,14 @@
 
 ## 网关
 - `GET /v1/models`：虚拟 Key 鉴权（`cp_` 前缀，只存 SHA-256），返回已暴露模型 + `credit_multiplier`（用户级生效值）。
-- `POST /v1/chat/completions`：虚拟 Key → 模型解析 → 封堵检查 → 积分检查 → 上游转发（`settings.upstreamBaseUrl`）。
-- 错误码：`invalid_api_key` 401、`user_suspended`/`model_forbidden_for_user` 403、`insufficient_credits` 402、`model_not_found` 404、`upstream_not_configured` 503。
-- 其他协议入口（`/v1/responses`、`/v1/messages`、`/v1/search`、`/v1/audio/*`）在 0.3.0 预留并返回明确错误。
+- `POST /v1/chat/completions`：虚拟 Key → 模型解析 → 封堵检查 → 积分检查 → 转发。优先：public model 候选链（按序故障转移调用 DSH `llm.stream`）或单模型映射到已注册 DSH provider；否则走 `settings.upstreamBaseUrl` 转发。
+- 错误码：`invalid_api_key` 401、`user_suspended`/`model_forbidden_for_user`/`provider_forbidden_for_user` 403、`insufficient_credits` 402、`model_not_found` 404、`model_unavailable`/`upstream_not_configured` 503、`unsupported_content` 400。
+- `POST /v1/responses`、`POST /v1/messages`、`POST /v1/search` 经 `settings.upstreamBaseUrl` 转发；`/v1/messages/count_tokens`、`/v1/audio/*` 当前未实现（404）。
 - **无 MCP（不再有 `ak_` 管理 Key 与 `/mcp`）、无 Ollama。**
 
 ## 前端（0.3.0 全新）
 `frontend/index.html + app.js + style.css`（原生 ES module，无构建）。
-页面：监控大屏（实时指标 + 按用户/模型/供应商）、封堵管理、模型管理（改倍率）、用户与积分、Wiki、接入点。
+页面：监控大屏（实时指标 + 按用户/模型/供应商）、封堵管理、模型管理（对外声明/自动挡/候选链/倍率）、用户与积分、Wiki、接入点、DSH 插件管理、自研插件管理。
 
 ## DSH 内嵌运行时
 - `src/dsh-runtime.ts`：通过可选依赖 `@deepseek-ai/dsh`（peerDependencies，可选）的 `profile-boot` 在**同一进程内**启动 profile（`data/dsh-host/profiles/atlas`），**不监听额外端口**（仅加载 `@deepseek-ai/dsh-base` 与已登记 bundle，无 webServer）。
