@@ -30,6 +30,8 @@
 ## 部署与更新
 
 - 单镜像：`Dockerfile`（`node:24-slim`）；`docker-compose.yml` 只有 `credit-atlas` 一个服务，端口 `3100`。
+- **一键部署**：`bash deploy.sh`（`--rebuild`/`--stop`/`--logs`）；运行代码全部固化在镜像内（含 `dist/`、`frontend/`、`wiki/`、`plugins/`、内嵌 DSH 运行时依赖 `@deepseek-ai/dsh`）。
+- **国内源固化进镜像**（Dockerfile ARG）：npm 淘宝源 `NPM_REGISTRY`（默认 `https://registry.npmmirror.com`）、GitHub 加速 `GITHUB_MIRROR`（默认 `https://gh-proxy.com/https://github.com/`，git `insteadOf` 改写）。
 - 命令化（替代旧 `.sh`）：
   - `node dist/cli.js install` 初始化（目录、SQLite、种子管理员、内置 Wiki）
   - `node dist/cli.js start [--port 3100] [--host ...]`

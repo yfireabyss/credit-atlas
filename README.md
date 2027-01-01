@@ -4,6 +4,16 @@ Node.js（24）+ TypeScript 单栈：**中转网关 + 模型/积分控制台**�
 
 ## 快速开始
 
+### Docker 一键部署（推荐，运行代码全部在镜像内）
+
+```bash
+cp .env.example .env    # 改 ADMIN_PASS / JWT_SECRET
+bash deploy.sh           # 构建（npm 淘宝源 + GitHub 加速已固化进镜像）并启动
+curl -s http://127.0.0.1:3100/health
+```
+
+### 本机直接运行
+
 ```bash
 npm install            # 可选：装 @deepseek-ai/dsh 才启用内嵌 DSH 运行时（npm i @deepseek-ai/dsh）
 npm run build
@@ -51,7 +61,7 @@ credit-atlas dsh-host list | install <pkg> [--spec ...] | remove <pkg>
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：架构（Node 单栈、SQLite、用户体系、封堵、倍率、网关、DSH 运行时、两套插件管理器）
 - [docs/API.md](docs/API.md)：HTTP API（含模型管理、对外模型、插件管理）
 - [docs/PLUGIN_DEV.md](docs/PLUGIN_DEV.md)：自研插件开发与发布文档（目录规范、说明书要求、当前插件清单）
-- [docs/UPDATE.md](docs/UPDATE.md)：安装与更新
+- [docs/UPDATE.md](docs/UPDATE.md)：安装、更新与 **Docker 一键部署**
 - [docs/OPERATIONS.md](docs/OPERATIONS.md)：运维与排障
 - [docs/TESTING.md](docs/TESTING.md)：测试
 - [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)：0.3.0 验收对照与已知未完成

@@ -44,6 +44,16 @@ program.command('status').description('查看服务状态').action(async () => {
   console.log(JSON.stringify({ running: !!pid, pid, dataDir: settings.dataDir, version: readVersion() }))
 })
 
+program.command('deploy').description('打印 Docker 一键部署指引').action(() => {
+  console.log([
+    'Docker 一键部署：',
+    '  1) cp .env.example .env   # 改 ADMIN_PASS / JWT_SECRET',
+    '  2) bash deploy.sh          # 构建镜像（npm 淘宝源 + GitHub 加速已固化）并启动',
+    '  3) curl -s http://127.0.0.1:3100/health',
+    '  停止：bash deploy.sh --stop',
+  ].join('\n'))
+})
+
 program.command('doctor').description('环境自检').action(() => {
   const checks = {
     node: process.version,
