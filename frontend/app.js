@@ -438,8 +438,10 @@ addPage('models', '模型管理', async (main) => {
     const dsh = view.dsh
     const page = slicePage(dsh, view)
     sub.innerHTML = `<div class="card"><h2 style="margin:0 0 6px">国内上游模型（DSH 运行时 · ${dsh.length}）</h2>
-      <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>快捷声明</th></tr></thead><tbody>${page.map((m) => `<tr>
-        <td><code>${esc(m.id)}</code></td><td>${esc(m.name || '')}</td><td>${esc(m.provider)}</td><td>${esc(m.contextWindow || '')}</td>
+      <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>图片</th><th>快捷声明</th></tr></thead><tbody>${page.map((m) => `<tr>
+        <td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 80))}</td><td>${esc(m.provider)}</td>
+        <td>${m.contextWindow ? fmt(m.contextWindow) : '—'}${m.maxContextWindow && m.maxContextWindow !== m.contextWindow ? ' / 最大 ' + fmt(m.maxContextWindow) : ''}</td>
+        <td>${m.supportsImages ? '<span class="badge ok">支持</span>' : '<span class="badge">—</span>'}</td>
         <td><button class="btn primary" data-md-decl="${esc(m.provider)}|${esc(m.id)}">声明为 ${esc(m.id)}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">无国内上游模型</td></tr>'}</tbody></table>
       ${pagerHtml(view, dsh.length)}</div>`
     sub.querySelectorAll('[data-md-decl]').forEach((b) => b.onclick = async () => {

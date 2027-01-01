@@ -126,12 +126,42 @@ export async function refreshDshModels(): Promise<DshState> {
   } catch (e: any) {
     errors.push('listProviders: ' + String(e?.message || e).slice(0, 120))
   }
+  // 从插件 settings.lastCatalog 读取上游真实 contextWindow/maxTokens（llm.listModels 不携带）
+  const realMeta = new Map<string, any>()
+  try {
+    const st: any = getDshSettings()
+    for (const d of (st?.describe?.() || [])) {
+      const ns = String(d?.ns || '')
+      const regions = d?.value?.regions || {}
+      for (const [rk, rv] of Object.entries(regions)) {
+        const prefix = ns === 'dsh-connect-workbuddy' ? (rk === 'global' ? 'workbuddy-global' : 'workbuddy')
+          : ns === 'dsh-connect-trae' ? (rk === 'global' ? 'trae-global' : 'trae') : ''
+        for (const m of ((rv as any)?.lastCatalog || [])) {
+          if (!m?.id) continue
+          realMeta.set(prefix + '\u0000' + String(m.id), m)
+          realMeta.set(String(m.id), m)
+        }
+      }
+    }
+  } catch { /* ignore */ }
   const models: any[] = []
   for (const p of providers) {
     const pid = String(p?.id || p?.provider || '')
     try {
       const ms = await llm.listModels?.(pid)
-      for (const m of ms || []) models.push({ provider: pid, providerName: p.name, ...m })
+      for (const m of ms || []) {
+        const id = String((m as any)?.id || (m as any)?.model || '')
+        const meta = realMeta.get(pid + '\u0000' + id) || realMeta.get(id)
+        models.push({
+          provider: pid, providerName: p.name, ...m,
+          ...(meta?.contextWindow ? { contextWindow: Number(meta.contextWindow) } : {}),
+          ...(meta?.nativeContextWindow ? { nativeContextWindow: Number(meta.nativeContextWindow) } : {}),
+          ...(meta?.maxContextWindow ? { maxContextWindow: Number(meta.maxContextWindow) } : {}),
+          ...(meta?.maxTokens ? { maxTokens: Number(meta.maxTokens) } : {}),
+          ...(meta?.supportsImages !== undefined ? { supportsImages: !!meta.supportsImages, input: meta.supportsImages ? ['text', 'image'] : ['text'] } : {}),
+          ...(meta?.multimodal !== undefined ? { multimodal: !!meta.multimodal } : {}),
+        })
+      }
     } catch (e: any) {
       errors.push(`${pid}: ` + String(e?.message || e).slice(0, 120))
     }
