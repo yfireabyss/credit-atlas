@@ -330,7 +330,7 @@ export function initSchema(): void {
   d.exec(`CREATE TABLE IF NOT EXISTS request_policies (
     id TEXT PRIMARY KEY, scope TEXT NOT NULL DEFAULT 'global', target TEXT NOT NULL DEFAULT '*',
     policy_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1,
-    priority INTEGER NOT NULL DEFAULT 100, updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
+    priority INTEGER NOT NULL DEFAULT 100, updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT ''
   )`)
   d.exec(`CREATE TABLE IF NOT EXISTS twofa_enrollments (
     username TEXT PRIMARY KEY, secret_enc TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
@@ -340,7 +340,11 @@ export function initSchema(): void {
     id TEXT PRIMARY KEY, path TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT ''
   )`)
-  try { db().exec('ALTER TABLE subscriptions ADD COLUMN created_at TEXT NOT NULL DEFAULT \'\'') } catch { /* 已存在 */ }
+  const ensureCol = (table: string, col: string, def = "''") => { try { db().exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ${def}`) } catch { /* 已存在 */ } }
+  ensureCol('subscriptions', 'created_at')
+  ensureCol('request_policies', 'created_at')
+  ensureCol('twofa_enrollments', 'created_at')
+  ensureCol('backup_records', 'created_at')
   d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
     section TEXT NOT NULL,
     entry_key TEXT NOT NULL,
