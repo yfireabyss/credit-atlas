@@ -361,7 +361,7 @@ export async function startDshRuntime(): Promise<DshState> {
     try {
       const cur = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : ''
       if (!cur.includes(shimMarker)) {
-        const extra = `\n# ${shimMarker}: 内嵌运行时 webServer 适配，供插件注册原生账号路由\n- id: ${shimMarker}\n  name: ./atlas-webserver-shim.mjs\n`
+        const extra = `\n# ${shimMarker}: 内嵌运行时 webServer 适配，供插件注册原生账号路由\n- insert:\n    - id: ${shimMarker}\n      name: ./atlas-webserver-shim.mjs\n`
         const rootIdx = cur.indexOf('- id: ')
         const next = rootIdx >= 0 ? cur.slice(0, rootIdx) + extra + cur.slice(rootIdx) : cur + extra
         fs.writeFileSync(patchFile, next, 'utf8')
@@ -405,6 +405,14 @@ export async function startDshRuntime(): Promise<DshState> {
     booted = b
     const ctx = b.ctx
     ctxRef = ctx
+    // 若 patch 注入的 webServer 服务没生效，兜底直接 provide（boot 已完成，ctx 可用）
+    try {
+      if (!ctx.get?.('webServer')) {
+        const { createWebServerShim } = await import('./webserver-shim.js')
+        const shim = createWebServerShim()
+        ctx.provide?.('webServer', shim)
+      }
+    } catch { /* ignore */ }
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
     // 宿主 logger 诊断输出：exporter 需带 levels（默认 2=info 及以上），error=0/warn=1 都会通过
