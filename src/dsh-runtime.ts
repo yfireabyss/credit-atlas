@@ -51,8 +51,13 @@ export async function startDshRuntime(): Promise<DshState> {
     const ctx = b.ctx
     const llm = ctx.get?.('llm')
     const providers = llm?.listProviders?.() ? llm.listProviders() : []
-    let models: any[] = []
-    try { models = (await llm?.listModels?.({})) || [] } catch { /* 可能无 adapter */ }
+    const models: any[] = []
+    for (const p of providers) {
+      try {
+        const ms = await llm?.listModels?.(p.id)
+        for (const m of ms || []) models.push({ provider: p.id, providerName: p.name, ...m })
+      } catch { /* 该 provider 可能无 adapter */ }
+    }
     state = { status: 'ready', providers, models, bundles, profileDir }
     return state
   } catch (e: any) {
