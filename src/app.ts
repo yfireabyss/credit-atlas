@@ -320,6 +320,43 @@ export function buildApp(): FastifyInstance {
     return { onlineUsers: usersWithKey, usersTotal, inFlight, requests24h, totalRequests, qps: 0, tokensPerSec: 0, perUser, perModel, perProvider }
   })
 
+  // ---- DSH 宿主与插件市场 ----
+  app.get('/api/dsh-host/bundles', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { listBundles } = await import('./dsh-host.js')
+    return { bundles: listBundles() }
+  })
+  app.post('/api/dsh-host/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { installBundle } = await import('./dsh-host.js')
+    const r = installBundle(String(b.name || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true }
+  })
+  app.post('/api/dsh-host/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { removeBundle } = await import('./dsh-host.js')
+    return removeBundle(String(b.name || ''))
+  })
+  app.get('/api/dsh-market', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    try {
+      const url = 'https://fastly.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
+      const r = await fetch(url, { signal: AbortSignal.timeout(15000) })
+      const doc = await r.json()
+      const { filterMarketPlugins } = await import('./dsh-market.js')
+      return { total: (doc.plugins || []).length, data: filterMarketPlugins(doc.plugins || []).map((p: any) => ({ name: p.name, title: p.title, description: p.description, metadata: p.metadata })) }
+    } catch (e: any) {
+      reply.code(502); return { error: '插件市场索引不可达: ' + e.message }
+    }
+  })
+
   // ---- /v1 网关 ----
   app.get('/v1', async () => ({
     service: settings.brandName,
