@@ -60,9 +60,9 @@ RUN npm run build \
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
- && mkdir -p ${WORKSPACE} \
- && chown -R node:node ${WORKSPACE} /opt/credit-atlas \
- && chown node:node /home/node
+ && mkdir -p ${WORKSPACE} /home/node \
+ && chown node:node ${WORKSPACE} /home/node \
+ && chmod -R a+rX /opt/credit-atlas
 WORKDIR ${WORKSPACE}
 # 容器以非 root 运行（node 用户 uid=1000 gid=1000，与宿主 fireabyss 一致）：
 # 固化目录里的源码/依赖/数据都归宿主普通用户所有，不再产生 root 属主文件。
