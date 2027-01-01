@@ -371,6 +371,23 @@ export async function startDshRuntime(): Promise<DshState> {
     ctxRef = ctx
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
+    // 宿主 logger 诊断输出：DSH 插件（trae/wb shim）的 error/warn 落到进程 stdout，便于排障
+    try {
+      const logger = ctx.get?.('logger')
+      if (logger && typeof logger.hook === 'function') {
+        logger.hook((record: any) => {
+          try {
+            const level = String(record?.level || '')
+            if (level === 'error' || level === 'warn') {
+              const args = Array.isArray(record?.arguments) ? record.arguments : []
+              const line = '[dsh:' + level + '] ' + args.map((a: any) => (a instanceof Error ? (a.stack || a.message) : typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')
+              console.error(line.slice(0, 1200))
+            }
+          } catch { /* ignore */ }
+          return record
+        })
+      }
+    } catch { /* logger 不可用则忽略 */ }
     state = { status: 'ready', bundles, profileDir, errors: log }
     await refreshAndSyncFree('runtime-start')
     await seedPluginCatalogs(ctx, log)
