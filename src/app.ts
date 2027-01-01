@@ -1375,9 +1375,12 @@ export function buildApp(): FastifyInstance {
   // ---- 静态前端（0.3.0 新前端） ----
   const feDir = path.join(ROOT, 'frontend')
   if (fs.existsSync(feDir)) {
-    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false, setHeaders: (res: any, filePath: string) => {
-      if (/\.(html|js|css)$/.test(filePath)) res.setHeader('cache-control', 'no-cache, must-revalidate')
-    } })
+    app.addHook('onSend', async (req, reply, payload) => {
+      const u = String(req.url || '').split('?')[0]
+      if (/\.(html|js|css)$/.test(u)) reply.header('cache-control', 'no-cache, must-revalidate')
+      return payload
+    })
+    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
   }
 
   // API 404
