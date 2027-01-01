@@ -376,7 +376,6 @@ export async function startDshRuntime(): Promise<DshState> {
       // ctx 是 Proxy：直接属性访问 logger（cordis ctx.logger 是 getter）
       let logger: any = null
       try { logger = (ctx as any).logger ?? null } catch { /* ignore */ }
-      console.error('[dsh-diag] ctx.logger =', logger ? 'present' : 'absent', '| exporter =', logger && typeof logger.exporter === 'function' ? 'fn' : 'missing', '| proto has exporter =', logger && Object.getPrototypeOf(logger) && typeof Object.getPrototypeOf(logger).exporter === 'function' ? 'fn' : 'no')
       if (logger && typeof logger.exporter === 'function') {
         const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
