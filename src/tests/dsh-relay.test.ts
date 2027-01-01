@@ -111,7 +111,7 @@ test('路由：/v1/chat/completions 走 DSH llm.stream（非流式），计费�
   const app = buildApp()
   const { secret } = await tokenAndKey(app)
   db().prepare("DELETE FROM requests").run()
-  const before = (db().prepare("SELECT credits FROM users WHERE username='admin'").get() as any).credits
+  const before = (db().prepare("SELECT used_credits FROM users WHERE username='admin'").get() as any).used_credits
   const r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'dsh-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
   assert.equal(r.statusCode, 200, r.body)
   const j = r.json()
@@ -123,9 +123,9 @@ test('路由：/v1/chat/completions 走 DSH llm.stream（非流式），计费�
   assert.equal(calls.length, 1)
   assert.equal(calls[0].provider, 'workbuddy')
   assert.equal(calls[0].model, 'dsh-model')
-  const after = (db().prepare("SELECT credits FROM users WHERE username='admin'").get() as any).credits
-  // (100+200)/1000 * 倍率 2 = 0.6
-  assert.ok(Math.abs((Number(before) - Number(after)) - 0.6) < 1e-9, `扣费 ${Number(before) - Number(after)}`)
+  const after = (db().prepare("SELECT used_credits FROM users WHERE username='admin'").get() as any).used_credits
+  // 超级管理员余额无限：不扣 credits，只累计已用；(100+200)/1000 * 倍率 2 = 0.6
+  assert.ok(Math.abs((Number(after) - Number(before)) - 0.6) < 1e-9, `已用增加 ${Number(after) - Number(before)}`)
   const row = db().prepare('SELECT * FROM requests ORDER BY id DESC LIMIT 1').get() as any
   assert.equal(row.provider, 'workbuddy')
   assert.equal(row.input_tokens, 100)
@@ -165,12 +165,12 @@ test('封堵 user_provider 命中返回 403；余额不足 402；图片 400', as
   assert.equal(r.statusCode, 403)
   assert.equal(r.json().error.code, 'provider_forbidden_for_user')
   db().prepare('DELETE FROM traffic_blocks').run()
-  // 余额不足
-  db().prepare("UPDATE users SET credits = 0 WHERE username='admin'").run()
+  // 余额不足（普通用户才有余额限制；临时把 admin 降为 user，测完恢复）
+  db().prepare("UPDATE users SET role='user', credits = 0 WHERE username='admin'").run()
   r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'dsh-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
   assert.equal(r.statusCode, 402)
   assert.equal(r.json().error.code, 'insufficient_credits')
-  db().prepare("UPDATE users SET credits = 1000 WHERE username='admin'").run()
+  db().prepare("UPDATE users SET role='superadmin', credits = 1000 WHERE username='admin'").run()
   // 图片内容：视觉默认开启，不再 400（图片降级为文本占位）
   r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'dsh-model-wb', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://x/a.png' } }] }] } })
   assert.equal(r.statusCode, 200, r.body)

@@ -14,7 +14,7 @@ import {
   identify, issueToken, listUsers, refreshCookieHeader, revokeByRefresh, revokeSession, setPassword, verifyPassword,
 } from './security.js'
 import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
-import { addCredits, chargeUser, creditsLedger } from './credits.js'
+import { addCredits, chargeUser, creditsLedger, isUnlimitedRole } from './credits.js'
 import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
@@ -190,7 +190,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const u = getUser(id.username) as any
     const usage = db().prepare('SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE owner = ?').get(id.username) as any
-    return { user: { name: id.username, username: id.username, role: id.role, credits: Number(u?.credits || 0), mustChangePassword: !!id.mustChangePassword }, usage, credits: Number(u?.credits || 0), bootstrapDone: isBootstrapDone() }
+    return { user: { name: id.username, username: id.username, role: id.role, email: String((u as any)?.email || ''), unlimitedCredits: isUnlimitedRole(id.role), credits: Number(u?.credits || 0), mustChangePassword: !!id.mustChangePassword }, usage, credits: Number(u?.credits || 0), bootstrapDone: isBootstrapDone() }
   })
 
   // ---- 用户与积分（三级：superadmin / admin / user） ----
@@ -200,7 +200,7 @@ export function buildApp(): FastifyInstance {
     let rows = listUsers()
     if (id.role === 'admin') rows = rows.filter((u) => u.role === 'user' && u.parent_admin === id.username)
     if (id.role === 'user') rows = rows.filter((u) => u.username === id.username)
-    return { data: rows.map((u) => ({ username: u.username, role: u.role, parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at })) }
+    return { data: rows.map((u) => ({ username: u.username, role: u.role, email: String((u as any).email || ''), unlimitedCredits: isUnlimitedRole(u.role), parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at })) }
   })
 
   app.post('/api/users', async (req, reply) => {
@@ -217,7 +217,7 @@ export function buildApp(): FastifyInstance {
     const parent = id.role === 'admin' ? id.username : String(b.parent_admin || '')
     const salt = (await import('node:crypto')).randomBytes(16).toString('hex')
     const hash = (await import('node:crypto')).pbkdf2Sync(password, salt, 120000, 32, 'sha256').toString('hex')
-    db().prepare(`INSERT INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(username, salt, hash, 120000, role, parent, 0, 1, Number(b.credits || 0), Number(b.credits || 0), 0, nowIso(), nowIso())
+    db().prepare(`INSERT INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(username, salt, hash, 120000, role, parent, 0, 1, Number(b.credits || 0), Number(b.credits || 0), 0, nowIso(), nowIso(), String(b.email || '').trim())
     return { ok: true, user: { username, role, parent_admin: parent } }
   })
 
@@ -232,6 +232,7 @@ export function buildApp(): FastifyInstance {
     if (typeof b.role === 'string' && id.role === 'superadmin' && ['user', 'admin', 'superadmin'].includes(b.role)) db().prepare('UPDATE users SET role=? WHERE username=?').run(b.role, target.username)
     if (typeof b.parent_admin === 'string') db().prepare('UPDATE users SET parent_admin=? WHERE username=?').run(b.parent_admin, target.username)
     if (typeof b.password === 'string' && b.password) setPassword(target.username, b.password)
+    if (typeof b.email === 'string') db().prepare('UPDATE users SET email=? WHERE username=?').run(b.email.trim(), target.username)
     return { ok: true }
   })
 
@@ -251,6 +252,7 @@ export function buildApp(): FastifyInstance {
     const target = getUser((req.params as any).name)
     if (!target) { reply.code(404); return { error: '用户不存在' } }
     if (!canManage(id, target)) { reply.code(403); return { error: '无权管理该用户积分' } }
+    if (isUnlimitedRole(target.role)) { reply.code(400); return { error: '超级管理员余额无限，只记录已用积分，不可充值或扣减', code: 'unlimited_credits' } }
     const b = (req.body || {}) as any
     const delta = Number(b.delta ?? b.amount ?? 0)
     try { const balance = addCredits(target.username, delta, String(b.reason || '管理员调整'), id.username); return { ok: true, credits: balance } } catch (e: any) { reply.code(400); return { error: e.message } }
@@ -263,6 +265,36 @@ export function buildApp(): FastifyInstance {
     if (!target) { reply.code(404); return { error: '用户不存在' } }
     if (id.username !== target.username && !canManage(id, target)) { reply.code(403); return { error: '无权查看' } }
     return { data: creditsLedger(target.username) }
+  })
+
+  // ---------------- 个人设置：邮箱与自助改密 ----------------
+  app.patch('/api/me/profile', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    if (b.email !== undefined) {
+      const email = String(b.email || '').trim()
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { reply.code(400); return { error: '邮箱格式不正确', code: 'invalid_email' } }
+      db().prepare('UPDATE users SET email=? WHERE username=?').run(email, id.username)
+    }
+    const u = getUser(id.username) as any
+    return { ok: true, email: String(u?.email || '') }
+  })
+
+  app.post('/api/me/change-password', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const oldPassword = String(b.oldPassword || b.old_password || '')
+    const newPassword = String(b.newPassword || b.new_password || '')
+    if (newPassword.length < 8) { reply.code(400); return { error: '新密码至少 8 位', code: 'password_too_short' } }
+    const u = getUser(id.username) as any
+    const { verifyPassword } = await import('./security.js')
+    if (!u || !verifyPassword(oldPassword, { salt: u.salt, hash: u.hash, pbkdf2Iterations: u.pbkdf2_iterations })) {
+      reply.code(400); return { error: '当前密码不正确', code: 'wrong_password' }
+    }
+    setPassword(id.username, newPassword)
+    return { ok: true }
   })
 
   app.get('/api/me/credits', async (req, reply) => {
@@ -860,7 +892,7 @@ export function buildApp(): FastifyInstance {
       const multPub = effectiveMultiplier(model, owner, doc)
       if (owner) {
         const u0 = getUser(owner)
-        if (u0 && Number((u0 as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+        if (u0 && !isUnlimitedRole((u0 as any).role) && Number((u0 as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
       }
       const { dshRuntimeStatus, getDshLlm } = await import('./dsh-runtime.js')
       const st = dshRuntimeStatus()
@@ -899,7 +931,7 @@ export function buildApp(): FastifyInstance {
     const mult = effectiveMultiplier(model, owner, doc)
     if (owner) {
       const u = getUser(owner)
-      if (u && Number((u as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+      if (u && !isUnlimitedRole((u as any).role) && Number((u as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
     }
     if (dshRoute) {
       const llm = getDshLlm()

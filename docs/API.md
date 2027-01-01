@@ -116,3 +116,16 @@
 | POST | `/api/availability/reset` | admin+ | 重置清单 |
 | GET | `/api/inhouse-plugins/:id/ui.js` | admin+ | 已安装自研插件的前端面板模块（`export function mount(root, ctx)`） |
 | GET | `/api/plugins/<id>...` | admin+ | 自研插件自己注册的路由（account-hub / account-rotation / availability / monitor） |
+
+### 0.3.0 用户资料与积分补充
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/me` | 已登录 | `user` 增加 `email`、`unlimitedCredits` |
+| PATCH | `/api/me/profile` | 已登录 | `{email}` 修改自己的邮箱（格式校验，空串清除），返回 `{ok, email}` |
+| POST | `/api/me/change-password` | 已登录 | `{oldPassword, newPassword}` 自助改密：新密码 ≥8 位；改密后旧密码失效、旧 token 立即失效（`password_version` 递增） |
+| POST | `/api/users` | admin+ | 可选 `email` 字段 |
+| PATCH | `/api/users/:name` | admin+ | 支持 `email`、`password`、`disabled`、`role`、`parent_admin` |
+| GET | `/api/users` | 已登录 | 每行带 `email`、`unlimitedCredits` |
+| POST | `/api/users/:name/credits` | admin+ | 对 `superadmin` 返回 400 `unlimited_credits`（余额无限，无需充值/扣减） |
+
+**超级管理员无限余额**：`role='superadmin'` 不设余额上限、不做余额校验（`/v1/chat/completions` 不返回 402）；调用时只累计 `used_credits`，`credits` 余额不再扣减；`/v1/models` 等行为不变。

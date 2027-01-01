@@ -37,12 +37,14 @@ export function initSchema(): void {
     updated_at TEXT NOT NULL DEFAULT '',
     must_change_password INTEGER NOT NULL DEFAULT 0,
     password_changed_at INTEGER NOT NULL DEFAULT 0,
-    password_version INTEGER NOT NULL DEFAULT 0
+    password_version INTEGER NOT NULL DEFAULT 0,
+    email TEXT NOT NULL DEFAULT ''
   )`)
   // 兼容旧库：补列
   try { d.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
   try { d.exec('ALTER TABLE users ADD COLUMN password_changed_at INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
   try { d.exec('ALTER TABLE users ADD COLUMN password_version INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { d.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''") } catch { /* 已存在 */ }
   d.exec(`CREATE TABLE IF NOT EXISTS bootstrap_state (
     id TEXT PRIMARY KEY,
     done INTEGER NOT NULL DEFAULT 0,

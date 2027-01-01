@@ -39,7 +39,7 @@ before(async () => {
   doc.models = { entries: [{ id: 'demo-model', name: 'Demo Model', exposed: true, bindings: { workbuddy: { modelId: 'demo-model', enabled: true, creditMultiplier: 2 } } }] }
   doc.settings = { ...(doc.settings || {}), upstreamBaseUrl: `http://127.0.0.1:${mockPort}/v1` }
   savePlatform(doc)
-  // 给 admin 充值
+  // 给 admin 充值（superadmin 余额无限，仍记录已用）
   db().prepare("UPDATE users SET credits = 1000 WHERE username = 'admin'").run()
 })
 
@@ -56,11 +56,11 @@ test('虚拟 Key 创建 + /v1/models 返回倍率', async () => {
   assert.ok(item, JSON.stringify(m.json()))
   assert.equal(item.credit_multiplier, 2)
   // 请求转发 + 积分扣减
-  const before = db().prepare("SELECT credits FROM users WHERE username='admin'").get() as any
+  const before = db().prepare("SELECT used_credits FROM users WHERE username='admin'").get() as any
   const r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'demo-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
   assert.equal(r.statusCode, 200, r.body)
-  const after = db().prepare("SELECT credits FROM users WHERE username='admin'").get() as any
-  assert.ok(Number(after.credits) < Number(before.credits), '应扣除积分')
+  const after = db().prepare("SELECT used_credits FROM users WHERE username='admin'").get() as any
+  assert.ok(Number(after.used_credits) > Number(before.used_credits), '超级管理员应累计已用积分')
   await app.close()
 })
 
