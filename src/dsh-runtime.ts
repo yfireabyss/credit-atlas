@@ -371,17 +371,24 @@ export async function startDshRuntime(): Promise<DshState> {
     ctxRef = ctx
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
-    // 宿主 logger 诊断输出：注册 exporter，把全部日志落 DATA_DIR/dsh-runtime.log（含 trae/wb shim 的 error/warn 与堆栈）
+    // 宿主 logger 诊断输出：exporter 需带 levels（默认 2=info 及以上），error=0/warn=1 都会通过
     try {
       const logger = ctx.get?.('logger')
       if (logger && typeof logger.exporter === 'function') {
         const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
           colors: 0,
+          levels: { default: 0 } as any,
+          formatters: { o: (v: any) => { try { return JSON.stringify(v) } catch { return String(v) } } } as any,
           export: (message: any) => {
             try {
-              const text = typeof message === 'string' ? message : JSON.stringify(message)
-              fs.appendFileSync(logFile, String(text).slice(0, 4000) + '\n')
+              const args = Array.isArray(message?.args) ? message.args : []
+              let text = args.map((a: any) => (a instanceof Error ? (a.stack || a.message) : typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')
+              if (args.length && typeof args[0] === 'string' && args[0].includes('%')) {
+                text = text.replace(/%[soOdfj]/g, '')
+              }
+              const line = new Date(Number(message?.ts || Date.now())).toISOString() + ' [' + String(message?.type || 'info') + '][' + String(message?.name || '') + '] ' + text
+              fs.appendFileSync(logFile, line.slice(0, 4000) + '\n')
             } catch { /* ignore */ }
           },
         })
