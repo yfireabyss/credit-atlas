@@ -31,6 +31,7 @@ REPO="${ATLAS_REPO:-https://github.com/yfireabyss/credit-atlas.git}"
 REF="${ATLAS_REF:-main}"
 GITHUB_MIRROR="${GITHUB_MIRROR:-https://gh-proxy.com/https://github.com/}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+APT_MIRROR="${APT_MIRROR:-https://mirrors.aliyun.com/debian}"
 DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
 
 while [ $# -gt 0 ]; do
@@ -150,6 +151,7 @@ if [ "$REBUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     --build-arg "NPM_REGISTRY=$NPM_REGISTRY" \
     --build-arg "GITHUB_MIRROR=$GITHUB_MIRROR" \
     --build-arg "DSH_VERSION=$DSH_VERSION" \
+    --build-arg "APT_MIRROR=$APT_MIRROR" \
     -t "$IMAGE" "$ROOT"
 fi
 

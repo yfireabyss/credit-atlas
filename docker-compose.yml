@@ -9,6 +9,7 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
         GITHUB_MIRROR: ${GITHUB_MIRROR:-https://gh-proxy.com/https://github.com/}
         DSH_VERSION: ${DSH_VERSION:-0.3.0-rc.3}
+        APT_MIRROR: ${APT_MIRROR:-https://mirrors.aliyun.com/debian}
     image: ${IMAGE:-credit-atlas:0.3.0}
     container_name: credit-atlas
     restart: unless-stopped
