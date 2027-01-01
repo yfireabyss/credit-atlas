@@ -19,6 +19,7 @@ import { listChannels, getChannel, saveChannel, deleteChannel, testChannel, sync
 import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, resetCircuit, recordFailure, recordSuccess, ROUTE_STRATEGIES } from './selector.js'
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
+import { parsePageQuery, paginate } from './pagination.js'
 import { handlePluginRoute, getShimRoutes } from './webserver-shim.js'
 import { startTraeOAuth, pollTraeOAuth } from './trae-oauth.js'
 import { getSecurityConfig, saveSecurityConfig, checkIp, checkGuardrails, redactPii, assertSafeOutboundUrl, listWebhooks, saveWebhook, deleteWebhook, emitWebhook } from './guard.js'
@@ -220,7 +221,8 @@ export function buildApp(): FastifyInstance {
     let rows = listUsers()
     if (id.role === 'admin') rows = rows.filter((u) => u.role === 'user' && u.parent_admin === id.username)
     if (id.role === 'user') rows = rows.filter((u) => u.username === id.username)
-    return { data: rows.map((u) => ({ username: u.username, role: u.role, email: String((u as any).email || ''), unlimitedCredits: isUnlimitedRole(u.role), parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at })) }
+    const mapped = rows.map((u) => ({ username: u.username, role: u.role, email: String((u as any).email || ''), unlimitedCredits: isUnlimitedRole(u.role), parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at }))
+    return paginate(mapped, parsePageQuery(req.query as any), (u) => [u.username, u.email, u.role, u.parent_admin || ''])
   })
 
   app.post('/api/users', async (req, reply) => {
@@ -423,7 +425,7 @@ export function buildApp(): FastifyInstance {
     const id = requireAuth(req, reply) as any
     if (!id) return
     const keys = (getPlatform().virtualKeys || []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, enabled: k.enabled !== false, revokedAt: k.revokedAt || null, owner: k.owner || '', createdAt: k.createdAt, policy: getVKeyMeta(String(k.id)) }))
-    return { data: keys, keys }
+    return { ...paginate(keys, parsePageQuery(req.query as any), (k) => [k.name, k.prefix, k.owner, k.id]), keys }
   })
 
   app.post('/api/platform/virtual-keys', async (req, reply) => {
@@ -573,7 +575,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/public-models', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
-    return { data: listPublicModels() }
+    return paginate(listPublicModels(), parsePageQuery(req.query as any), (m: any) => [m.id, m.name, ...(m.routes || []).map((r: any) => r.provider + ':' + r.model_id)])
   })
   // ---- 免费模型自动同步（WB 等平台 creditMultiplier===0 的模型自动声明为 `<id>-free`）----
   app.get('/api/models/free', async (req, reply) => {
@@ -1089,7 +1091,7 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     try { syncChannelsFromDsh() } catch { /* ignore */ }
-    return { data: listChannels() }
+    return paginate(listChannels(), parsePageQuery(req.query as any), (c: any) => [c.id, c.name, c.type, c.provider_id, c.base_url, ...(c.models || [])])
   })
   app.post('/api/channels', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -1223,8 +1225,13 @@ export function buildApp(): FastifyInstance {
     if (q.status) { where.push('status = ?'); args.push(Number(q.status)) }
     if (q.request_id) { where.push('request_id = ?'); args.push(String(q.request_id)) }
     try {
-      const sql = `SELECT * FROM requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`
-      return { data: db().prepare(sql).all(...args, limit) as any[] }
+      const baseSql = `SELECT * FROM requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC`
+      const all = db().prepare(baseSql).all(...args) as any[]
+      const pq = parsePageQuery(q)
+      const filtered = pq.q ? all.filter((r: any) => [r.model, r.provider, r.owner, r.error, r.key_id, r.path].join(' ').toLowerCase().includes(pq.q)) : all
+      const total = Math.min(filtered.length, limit)
+      const pageRows = q.page ? filtered.slice((pq.page - 1) * pq.pageSize, Math.min(pq.page * pq.pageSize, limit)) : filtered.slice(0, limit)
+      return { data: pageRows, total, page: q.page ? pq.page : 1, pageSize: q.page ? pq.pageSize : limit, pages: Math.max(1, Math.ceil(total / (q.page ? pq.pageSize : limit))) }
     } catch (e: any) { return { data: [], error: e.message } }
   })
 
@@ -1323,7 +1330,10 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const q = req.query as any
-    return { data: listAudit(Number(q.limit || 200), { actor: q.actor ? String(q.actor) : undefined, action: q.action ? String(q.action) : undefined, target: q.target ? String(q.target) : undefined }) }
+    const all = listAudit(Number(q.limit || 1000), { actor: q.actor ? String(q.actor) : undefined, action: q.action ? String(q.action) : undefined, target: q.target ? String(q.target) : undefined })
+    const pq = parsePageQuery(q)
+    const filtered = pq.q ? all.filter((x: any) => [x.actor, x.action, x.target, x.detail].join(' ').toLowerCase().includes(pq.q)) : all
+    return { data: filtered.slice((pq.page - 1) * pq.pageSize, pq.page * pq.pageSize), total: filtered.length, page: pq.page, pageSize: pq.pageSize, pages: Math.max(1, Math.ceil(filtered.length / pq.pageSize)) }
   })
 
   // ---- 账单 / 计费 / 分组 ----

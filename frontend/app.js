@@ -2,6 +2,7 @@
 // Credit Atlas 0.3.0 前端装配入口（零构建原生 ES module，模块化拆分见 frontend/js/）
 import { state, $, el, esc, fmt, api, toast } from './js/api.js'
 import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog } from './js/components.js'
+import { loadPref, savePref, buildQuery, renderServerTable } from './js/table.js'
 
 
 // ---------------- 登录 ----------------
@@ -1196,25 +1197,14 @@ addPage('channels', '渠道管理', async (main) => {
       </div>
       <div id="ch-list"><span class="muted">加载中…</span></div>
     </div>`
-  const prefKey = 'atlas.channels.pref'
-  let pref = { page: 1, size: 15, q: '', type: '', health: '', sort: 'priority' }
-  try { pref = { ...pref, ...JSON.parse(localStorage.getItem(prefKey) || '{}') } } catch {}
-  const savePref = () => { try { localStorage.setItem(prefKey, JSON.stringify(pref)) } catch {} }
+  let pref = loadPref('channels', { page: 1, size: 15, q: '', type: '', health: '', sort: 'priority', order: 'asc' })
   let allRows = [], selected = new Set()
-  const filtered = () => {
-    const q = String(pref.q || '').toLowerCase()
-    let rows = allRows.filter((c) => (!q || [c.id, c.name, c.type, c.provider_id, c.base_url, ...(c.models || [])].join(' ').toLowerCase().includes(q)) &&
-      (!pref.type || c.type === pref.type) && (!pref.health || c.health?.status === pref.health))
-    const by = pref.sort
-    rows = rows.slice().sort((a, b) => by === 'name' ? String(a.name).localeCompare(String(b.name)) :
-      by === 'health' ? String(a.health?.status).localeCompare(String(b.health?.status)) : Number(a.priority || 100) - Number(b.priority || 100))
-    return rows
-  }
-  const render = () => {
-    const rows = filtered(), st = { page: pref.page, size: pref.size }
-    const page = slicePage(rows, st); pref.page = st.page; pref.size = st.size; savePref()
+  const savePrefLocal = () => savePref('channels', pref)
+  const render = (resp) => {
+    const rows = resp.data || [], total = resp.total ?? rows.length
+    const page = rows
     $('#ch-q').value = pref.q; $('#ch-type').value = pref.type; $('#ch-health').value = pref.health; $('#ch-sort').value = pref.sort
-    $('#ch-meta').textContent = `共 ${rows.length} 条（总 ${allRows.length}）`
+    $('#ch-meta').textContent = `共 ${total} 条（当前页 ${rows.length}）`
     const hasSel = selected.size > 0
     for (const id of ['ch-bulk-info','ch-bulk-enable','ch-bulk-disable','ch-bulk-del']) $(`#${id}`).style.display = hasSel ? '' : 'none'
     $('#ch-bulk-info').textContent = `已选 ${selected.size} 条`
@@ -1227,15 +1217,15 @@ addPage('channels', '渠道管理', async (main) => {
       <td><input type="number" step="0.1" data-ch-inline="weight" data-id="${esc(c.id)}" value="${Number(c.weight || 1)}" style="width:56px"></td>
       <td><input type="checkbox" data-ch-inline="enabled" data-id="${esc(c.id)}" ${c.enabled ? 'checked' : ''}></td>
       <td>${c.health?.status === 'healthy' ? '<span class="badge ok">healthy</span>' : (c.health?.status === 'degraded' ? '<span class="badge">degraded</span>' : `<span class="badge">${esc(c.health?.status || 'unknown')}</span>`)}${c.health?.last_error ? `<div class="muted" style="font-size:11px">${esc(String(c.health.last_error).slice(0, 60))}</div>` : ''}</td>
-      <td><button class="btn" data-ch-test="${esc(c.id)}">测试</button> <button class="btn" data-ch-edit="${esc(c.id)}">编辑</button> <button class="btn danger" data-ch-del="${esc(c.id)}">删除</button></td></tr>`).join('')}</tbody></table>${pagerHtml(st, rows.length)}` : '<div class="muted">无匹配渠道</div>'
-    bindPager($('#ch-list'), st, render)
-    $('#ch-check-all').onchange = (e) => { for (const c of page) e.target.checked ? selected.add(c.id) : selected.delete(c.id); render() }
-    $('#ch-list').querySelectorAll('[data-ch-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.chSel) : selected.delete(i.dataset.chSel); render() })
+      <td><button class="btn" data-ch-test="${esc(c.id)}">测试</button> <button class="btn" data-ch-edit="${esc(c.id)}">编辑</button> <button class="btn danger" data-ch-del="${esc(c.id)}">删除</button></td></tr>`).join('')}</tbody></table>${pagerHtml({ page: resp.page, size: resp.pageSize }, total)}` : '<div class="muted">无匹配渠道</div>'
+    bindPager($('#ch-list'), { page: resp.page, size: resp.pageSize }, () => load())
+    $('#ch-check-all').onchange = (e) => { for (const c of page) e.target.checked ? selected.add(c.id) : selected.delete(c.id); render(resp) }
+    $('#ch-list').querySelectorAll('[data-ch-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.chSel) : selected.delete(i.dataset.chSel); render(resp) })
     $('#ch-list').querySelectorAll('[data-ch-inline]').forEach((i) => i.onchange = async () => {
       const c = allRows.find((x) => x.id === i.dataset.id); if (!c) return
       const k = i.dataset.chInline, v = k === 'enabled' ? i.checked : Number(i.value)
       if (c[k] === v) return
-      try { await api('/api/channels/' + encodeURIComponent(c.id), { method: 'PATCH', body: { [k]: v } }); c[k] = v; toast('已更新'); render() } catch (e) { toast(e.message); render() }
+      try { await api('/api/channels/' + encodeURIComponent(c.id), { method: 'PATCH', body: { [k]: v } }); c[k] = v; toast('已更新'); load() } catch (e) { toast(e.message); render(resp) }
     })
     $('#ch-list').querySelectorAll('[data-ch-test]').forEach((b) => b.onclick = async () => {
       b.disabled = true; b.textContent = '测试中…'
@@ -1247,7 +1237,10 @@ addPage('channels', '渠道管理', async (main) => {
     }))
   }
   const load = async () => {
-    try { allRows = (await api('/api/channels')).data || []; render() }
+    try {
+      const resp = await api('/api/channels?' + buildQuery(pref, { type: pref.type, health: pref.health }))
+      allRows = resp.data || []; render(resp)
+    }
     catch (e) { $('#ch-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
   }
   const PRESETS = {
@@ -1327,10 +1320,10 @@ addPage('channels', '渠道管理', async (main) => {
     }
     return m
   }
-  $('#ch-q').oninput = (e) => { pref.q = e.target.value; pref.page = 1; render() }
-  $('#ch-type').onchange = (e) => { pref.type = e.target.value; pref.page = 1; render() }
-  $('#ch-health').onchange = (e) => { pref.health = e.target.value; pref.page = 1; render() }
-  $('#ch-sort').onchange = (e) => { pref.sort = e.target.value; pref.page = 1; render() }
+  $('#ch-q').oninput = (e) => { pref.q = e.target.value; pref.page = 1; savePrefLocal(); load() }
+  $('#ch-type').onchange = (e) => { pref.type = e.target.value; pref.page = 1; savePrefLocal(); load() }
+  $('#ch-health').onchange = (e) => { pref.health = e.target.value; pref.page = 1; savePrefLocal(); load() }
+  $('#ch-sort').onchange = (e) => { pref.sort = e.target.value; pref.page = 1; savePrefLocal(); load() }
   $('#ch-new').onclick = () => editChannel(null)
   $('#ch-refresh').onclick = load
   $('#ch-sync').onclick = async () => { try { const r = await api('/api/channels/sync', { method: 'POST' }); toast(`已同步：新建 ${r.created} 更新 ${r.updated} 共 ${r.total}`); load() } catch (e) { toast(e.message) } }
