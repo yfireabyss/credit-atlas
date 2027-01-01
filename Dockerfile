@@ -9,8 +9,8 @@
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG GITHUB_MIRROR=https://gh-proxy.com/https://github.com/
 ARG DSH_VERSION=0.3.0-rc.3
-ARG APT_MIRROR=http://mirrors.aliyun.com/debian
-ARG APT_SECURITY_MIRROR=http://mirrors.aliyun.com/debian-security
+ARG APT_MIRROR=https://mirrors.aliyun.com/debian
+ARG APT_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
 
 FROM node:24-slim
 ARG NPM_REGISTRY
@@ -29,9 +29,12 @@ ENV NODE_ENV=production \
 # apt 源固化到国内镜像（阿里云），再装完整运行环境
 RUN set -eux; \
     . /etc/os-release; \
-    sed -i "s|http://deb.debian.org/debian-security|${APT_SECURITY_MIRROR}|g; s|http://deb.debian.org/debian|${APT_MIRROR}|g; s|https://deb.debian.org/debian-security|${APT_SECURITY_MIRROR}|g; s|https://deb.debian.org/debian|${APT_MIRROR}|g" \
+    # 先用 http（bootstrap 镜像里可能缺 ca-certificates），装完 CA 再切 https
+    APT_MIRROR_HTTP="$(echo "${APT_MIRROR}" | sed 's#^https://#http://#')"; \
+    APT_SECURITY_HTTP="$(echo "${APT_SECURITY_MIRROR}" | sed 's#^https://#http://#')"; \
+    sed -i "s|http://deb.debian.org/debian-security|${APT_SECURITY_HTTP}|g; s|http://deb.debian.org/debian|${APT_MIRROR_HTTP}|g; s|https://deb.debian.org/debian-security|${APT_SECURITY_HTTP}|g; s|https://deb.debian.org/debian|${APT_MIRROR_HTTP}|g" \
         /etc/apt/sources.list.d/debian.sources; \
-    if [ -f /etc/apt/sources.list ]; then sed -i "s|deb.debian.org/debian-security|${APT_SECURITY_MIRROR#https://}|g; s|deb.debian.org/debian|${APT_MIRROR#https://}|g" /etc/apt/sources.list; fi; \
+    if [ -f /etc/apt/sources.list ]; then sed -i "s|deb.debian.org/debian-security|${APT_SECURITY_HTTP#http://}|g; s|deb.debian.org/debian|${APT_MIRROR_HTTP#http://}|g" /etc/apt/sources.list; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends git ca-certificates build-essential python3 make g++; \
     rm -rf /var/lib/apt/lists/*; \
