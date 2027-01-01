@@ -981,7 +981,11 @@ async function openPluginConfig(name) {
       body.querySelectorAll('[data-cap]').forEach((inp) => inp.onchange = async () => {
         try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { [inp.dataset.cap]: inp.checked === true } } }); val[inp.dataset.cap] = inp.checked === true; toast('已生效') } catch (e) { toast(e.message); inp.checked = !inp.checked }
       })
-      const pollSel = body.querySelector('#cap-poll')
+      const posSel = body.querySelector('#cap-pos')
+    if (posSel) posSel.onchange = async () => {
+      try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { creditPosition: posSel.value } } }); val.creditPosition = posSel.value; toast('已生效') } catch (e) { toast(e.message) }
+    }
+    const pollSel = body.querySelector('#cap-poll')
       if (pollSel) pollSel.onchange = async () => {
         try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { refreshIntervalMinutes: Number(pollSel.value) } } }); val.refreshIntervalMinutes = Number(pollSel.value); toast('已生效') } catch (e) { toast(e.message) }
       }
@@ -1028,8 +1032,9 @@ async function openPluginConfig(name) {
           const enabled = (usage.enabledModelIds || []).length === 0 || usage.enabledModelIds.includes(m.id)
           // 图片能力默认跟随上游 multimodal（imageModelIds 未显式配置时按上游声明展示）
           const imageExplicit = (usage.imageModelIds || []).length > 0
-          const image = imageExplicit ? usage.imageModelIds.includes(m.id) : !!m.multimodal
-          const imgBadge = m.multimodal ? '<span class="badge ok">上游支持</span>' : '<span class="badge">上游不支持</span>'
+          const upstreamImg = m.multimodal ?? m.supportsImages ?? false
+          const image = imageExplicit ? usage.imageModelIds.includes(m.id) : !!upstreamImg
+          const imgBadge = upstreamImg ? '<span class="badge ok">上游支持</span>' : '<span class="badge">上游不支持</span>'
           return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 60))}</td><td>${mult}</td><td><select class="ctx-select" data-ctx-model="${esc(m.id)}">${ctxTiers(m).map(([label, v]) => `<option value="${v}" ${Number(m.contextWindow) === v ? 'selected' : ''}>${label}</option>`).join('')}</select></td>
             <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="enabled" ${enabled ? 'checked' : ''}></td>
             <td>${imgBadge}<input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${image ? 'checked' : ''} ${m.multimodal ? '' : 'disabled title="上游不支持图片输入"'}></td></tr>`
@@ -1077,12 +1082,15 @@ async function openPluginConfig(name) {
         <div class="muted">该插件未注册 Cordis settings 命名空间（<code>settings.describe()</code> 无对应条目），内嵌运行时没有可编辑的配置节。如需查看该插件的 Web 卡片，请使用完整 DSH Web 界面。</div></div>`
       return
     }
-    const capBlock = isTrae ? `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">能力开关（点击立即生效，对齐 DSH Web）</h3>
-      <div class="row" style="gap:14px;flex-wrap:wrap">${[['showPointsInMainUi','在输入框工具栏显示积分读数'],['cacheUsageBackfill','缓存用量回填']].map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-cap="${k}" ${val[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+    const capRows = isTrae
+      ? [['showPointsInMainUi','在输入框工具栏显示积分读数'],['cacheUsageBackfill','缓存用量回填']]
+      : [['imageToolEnabled','图片生成工具（调用会扣积分）'],['videoToolEnabled','视频生成工具'],['compactComposer','紧凑输入框'],['creditLedger','积分账本面板'],['showCreditsInMainUi','输入框显示积分']]
+    const capBlock = `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">能力开关（点击立即生效，对齐 DSH Web）</h3>
+      <div class="row" style="gap:14px;flex-wrap:wrap">${capRows.map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-cap="${k}" ${val[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div>
       <div class="row" style="gap:14px;margin-top:8px;flex-wrap:wrap">
-        <label>自动刷新 <select id="cap-poll">${[1, 5, 10, 30, 60].map((n) => `<option value="${n}" ${Number(val.refreshIntervalMinutes ?? 5) === n ? 'selected' : ''}>${n} 分钟</option>`).join('')}</select></label>
-        <label class="row" style="gap:6px"><input type="checkbox" data-cap="sidebarPanel" ${val.sidebarPanel ? 'checked' : ''}> 在侧边栏显示 Trae</label>
-      </div></div>` : ''
+        ${isTrae ? `<label>自动刷新 <select id="cap-poll">${[1, 5, 10, 30, 60].map((n) => `<option value="${n}" ${Number(val.refreshIntervalMinutes ?? 5) === n ? 'selected' : ''}>${n} 分钟</option>`).join('')}</select></label>
+        <label class="row" style="gap:6px"><input type="checkbox" data-cap="sidebarPanel" ${val.sidebarPanel ? 'checked' : ''}> 在侧边栏显示 Trae</label>` : `<label>积分显示位置 <select id="cap-pos">${[['composer','输入框'],['sidebar','侧栏']].map(([v, t]) => `<option value="${v}" ${(val.creditPosition || 'composer') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`}
+      </div></div>`
     const fields = (rootSpec?.fields || []).filter((f) => f.key !== 'sidebarPanel' && !/^(accounts|regions)$/.test(f.key))
     const q = abilityFilter.trim().toLowerCase()
     const list = fields.filter((f) => (!catOnly || CFG_CATEGORY(f.key) === catOnly) &&
