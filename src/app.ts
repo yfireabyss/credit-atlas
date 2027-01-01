@@ -40,6 +40,17 @@ function canManage(actor: { username: string; role: string }, target: { username
   return String(target.parent_admin || '') === actor.username
 }
 
+export function blockCheck(username: string, modelId: string, provider: string): string | null {
+  const now = Date.now()
+  const rows = (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[])
+  for (const b of rows) {
+    if (b.scope === 'user' && b.user_id === username) return 'user_suspended'
+    if (b.scope === 'user_model' && b.user_id === username && (b.model_id === modelId || b.model_id === '*')) return 'model_forbidden_for_user'
+    if (b.scope === 'user_provider' && b.user_id === username && b.provider_id === provider) return 'provider_forbidden_for_user'
+  }
+  return null
+}
+
 export function buildApp(): FastifyInstance {
   initSchema()
   const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
@@ -187,15 +198,6 @@ export function buildApp(): FastifyInstance {
   const activeBlocks = (now = Date.now()): Block[] =>
     (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[]) as Block[]
 
-  const blockCheck = (username: string, modelId: string, provider: string): string | null => {
-    const now = Date.now()
-    for (const b of activeBlocks(now)) {
-      if (b.scope === 'user' && b.user_id === username) return 'user_suspended'
-      if (b.scope === 'user_model' && b.user_id === username && (b.model_id === modelId || b.model_id === '*')) return 'model_forbidden_for_user'
-      if (b.scope === 'user_provider' && b.user_id === username && b.provider_id === provider) return 'provider_forbidden_for_user'
-    }
-    return null
-  }
 
   app.get('/api/blocks', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -392,19 +394,18 @@ export function buildApp(): FastifyInstance {
     const mult = effectiveMultiplier(model, owner, doc)
     const estimated = 0
     if (owner && !chargeUser(owner, estimated, model)) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
-    // 上游转发：未配置上游时给出明确错误（DSH 宿主插件就绪后在此转发）
-    const upstream = String((doc.settings && (doc.settings as any).upstreamBaseUrl) || process.env.UPSTREAM_BASE_URL || '')
-    if (!upstream) {
-      const d = db()
-      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(String(vkey.id || ''), item.provider, model, 503, 0, 0, 0, '/v1/chat/completions', 'upstream_not_configured', owner, 0, nowIso())
-      reply.code(503)
-      return { error: { message: '上游模型供应商未就绪（尚未配置上游转发）', type: 'server_error', code: 'upstream_not_configured' } }
-    }
-    return forwardOpenAI(upstream, body, mult, owner, vkey, reply)
+    return relayToUpstream(req as any, reply, doc, item, model, body, mult, owner, vkey, '/v1/chat/completions', 'chat')
   })
 
-  app.post('/v1/responses', async (req, reply) => reply.code(501).send({ error: { message: 'responses 协议在 0.3.0 由统一网关转发（待接入）', type: 'not_implemented' } }))
+  app.post('/v1/responses', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'responses')
+  })
+  app.post('/v1/messages', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'messages')
+  })
+  app.post('/v1/search', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'search')
+  })
 
   // ---- 静态前端（0.3.0 新前端） ----
   const feDir = path.join(ROOT, 'frontend')
@@ -437,16 +438,87 @@ function virtualKeyFrom(req: FastifyRequest): string {
   return x ? String(x) : ''
 }
 
-async function forwardOpenAI(upstream: string, body: any, mult: number, owner: string, vkey: any, reply: FastifyReply) {
+function upstreamOf(doc: PlatformDoc): string {
+  return String((doc.settings && (doc.settings as any).upstreamBaseUrl) || process.env.UPSTREAM_BASE_URL || '')
+}
+
+async function relayByProtocol(req: any, reply: FastifyReply, proto: 'responses' | 'messages' | 'search') {
+  const key = virtualKeyFrom(req)
+  const vkey = key ? findVirtualKey(key) : null
+  if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+  const owner = String(vkey.owner || '')
+  const body = (req.body || {}) as any
+  const model = String(body.model || '')
+  const doc = getPlatform()
+  const item = findCatalogItem(model, doc)
+  if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
+  const blocked = blockCheck(owner, model, item.provider)
+  if (blocked) { reply.code(403); return { error: { message: `访问被禁止: ${blocked}`, type: 'permission_error', code: blocked } } }
+  const mult = effectiveMultiplier(model, owner, doc)
+  return relayToUpstream(req, reply, doc, item, model, body, mult, owner, vkey, `/v1/${proto}`, proto)
+}
+
+async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, item: any, model: string, body: any, mult: number, owner: string, vkey: any, pathname: string, proto: string) {
+  const upstream = upstreamOf(doc)
+  const d = db()
+  const started = Date.now()
+  const logRow = (status: number, inputTokens: number, outputTokens: number, err: string, credit: number) => {
+    try {
+      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(String(vkey.id || ''), item.provider, model, status, Date.now() - started, inputTokens, outputTokens, pathname, err, owner, credit, nowIso())
+    } catch { /* ignore */ }
+  }
+  if (!upstream) {
+    logRow(503, 0, 0, 'upstream_not_configured', 0)
+    reply.code(503)
+    return { error: { message: '上游模型供应商未就绪（尚未配置上游转发）', type: 'server_error', code: 'upstream_not_configured' } }
+  }
+  const base = upstream.replace(/\/$/, '')
+  const url = proto === 'chat' ? `${base}/chat/completions` : proto === 'responses' ? `${base}/responses` : proto === 'messages' ? `${base}/messages` : `${base}/search`
+  const streaming = body.stream === true
   try {
-    const res = await fetch(`${upstream.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    if (!res.ok) {
+      const text = await res.text()
+      logRow(res.status, 0, 0, text.slice(0, 300), 0)
+      reply.code(res.status).type('application/json').send(text)
+      return
+    }
+    if (streaming && res.body) {
+      reply.hijack()
+      reply.raw.writeHead(200, { 'content-type': res.headers.get('content-type') || 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+      const reader = (res.body as any).getReader()
+      let usageIn = 0, usageOut = 0, buf = ''
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = Buffer.from(value)
+        reply.raw.write(chunk)
+        try {
+          buf += chunk.toString('utf8')
+          const m = buf.match(/"prompt_tokens"\s*:\s*(\d+)[\s\S]*?"completion_tokens"\s*:\s*(\d+)/)
+          if (m) { usageIn = Number(m[1]); usageOut = Number(m[2]) }
+        } catch { /* ignore */ }
+      }
+      reply.raw.end()
+      const credit = ((usageIn + usageOut) / 1000) * mult
+      if (owner && credit > 0) { try { chargeUser(owner, credit, model) } catch { /* ignore */ } }
+      logRow(200, usageIn, usageOut, '', credit)
+      return
+    }
     const text = await res.text()
-    reply.code(res.status).type('application/json').send(text)
+    let usageIn = 0, usageOut = 0
+    try {
+      const j = JSON.parse(text)
+      usageIn = Number(j.usage?.prompt_tokens || j.usage?.input_tokens || 0)
+      usageOut = Number(j.usage?.completion_tokens || j.usage?.output_tokens || 0)
+    } catch { /* ignore */ }
+    const credit = ((usageIn + usageOut) / 1000) * mult
+    if (owner && credit > 0) { try { chargeUser(owner, credit, model) } catch { /* ignore */ } }
+    logRow(200, usageIn, usageOut, '', credit)
+    reply.code(200).type('application/json').send(text)
   } catch (e: any) {
+    logRow(502, 0, 0, e.message, 0)
     reply.code(502).send({ error: { message: `上游请求失败: ${e.message}`, type: 'server_error', code: 'upstream_failed' } })
   }
 }
