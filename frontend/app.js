@@ -7,6 +7,8 @@ import { loadPref, savePref, buildQuery, renderServerTable } from './js/table.js
 
 // ---------------- 登录 ----------------
 function renderLogin() {
+  // 登录态失效时可能残留插件弹窗遮罩（z-index:120）覆盖整个页面，导致密码框无法点击
+  document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
   $('#app').innerHTML = `<div class="login-wrap">
     <div class="login-hero">
       <div class="login-logo"><span>A</span></div>
