@@ -128,7 +128,7 @@ function buildShell() {
   ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
   $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
   $('#tab-close-others').onclick = () => closeOtherTabs()
-  $('#tab-close-all').onclick = () => closeOtherTabs()
+  $('#tab-close-all').onclick = () => closeAllTabs()
   $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
   $('#nav-toggle').onclick = () => document.body.classList.toggle('side-open')
   renderSidebar()
@@ -199,6 +199,15 @@ function closeTab(id) {
   renderedPanes.delete(id); scrollMem.delete(id)
   if (tabState.active === id) { const next = tabState.tabs[Math.min(idx, tabState.tabs.length - 1)]; tabState.active = next; openPage(next) }
   else { saveTabs(); renderTabs() }
+}
+function closeAllTabs() {
+  if (!ELS) return
+  for (const [id, pane] of [...paneStore]) { if (id !== 'dashboard') { pane.remove(); paneStore.delete(id); renderedPanes.delete(id); scrollMem.delete(id) } }
+  tabState.tabs = ['dashboard']
+  tabState.active = 'dashboard'
+  saveTabs()
+  openPage('dashboard')
+  toast('已关闭全部标签')
 }
 function closeOtherTabs() {
   if (!ELS) return
