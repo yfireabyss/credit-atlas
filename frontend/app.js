@@ -85,7 +85,7 @@ function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { P
 const NAV_TOPS = [
   { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'availability', 'health', 'logs'] },
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'vkeys', 'billing', 'blocks', 'audit'] },
-  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground', 'availability'] },
+  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
   { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
