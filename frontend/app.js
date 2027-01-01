@@ -947,6 +947,13 @@ async function openPluginConfig(name) {
 
   let cfgFilter = ''
   function drawAbility(catOnly) {
+    if (!cfg) {
+      body.innerHTML = `<div class="card"><h3 style="margin:0 0 6px">${esc(name)} · 配置说明</h3>
+        <div class="muted">该插件未注册 Cordis settings 命名空间（<code>settings.describe()</code> 无对应条目），因此内嵌运行时没有可编辑的配置节。</div>
+        <div class="muted" style="margin-top:8px">清单信息：${esc(detail.version ? 'v' + detail.version + ' · ' : '')}${esc(detail.description || '无描述')}</div>
+        <div class="muted" style="margin-top:8px">如需查看该插件的 Web 卡片，请使用完整 DSH Web 界面；内嵌运行时不挂载 webServer。</div></div>`
+      return
+    }
     const fields = rootFields.filter((f) => f.key !== 'sidebarPanel')
     const q = cfgFilter.trim().toLowerCase()
     const allowed = (key) => !hasRegions || CFG_CATEGORY(key) !== '账号'
