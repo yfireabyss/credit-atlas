@@ -478,7 +478,9 @@ addPage('models', '模型管理', async (main) => {
       <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>图片</th><th>状态</th><th>操作</th></tr></thead><tbody>${page.map((m) => `<tr>
         <td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 80))}</td>
         <td><span class="badge prov-${esc(String(m.provider || '').replace(/[^a-zA-Z0-9_-]/g, '_'))}">${esc(m.provider)}</span></td>
-        <td>${m.contextWindow ? fmt(m.contextWindow) : '—'}${m.maxContextWindow && m.maxContextWindow !== m.contextWindow ? ' / 最大 ' + fmt(m.maxContextWindow) : ''}</td>
+        <td><select class="ctx-select" data-ctx-model="${esc(m.id)}">
+          ${ctxTiers(m).map(([label, v]) => `<option value="${v}" ${Number(m.contextWindow) === v ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></td>
         <td>${m.supportsImages ? '<span class="badge ok">支持</span>' : '<span class="badge">—</span>'}</td>
         <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
         <td><button class="btn ${m.exposed ? 'danger' : 'primary'}" data-md-decl="${esc(m.provider)}|${esc(m.id)}" data-md-exposed="${m.exposed ? '1' : '0'}">${m.exposed ? '取消声明' : '声明为 ' + esc(m.id)}</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">无国内上游模型</td></tr>'}</tbody></table>
@@ -968,6 +970,22 @@ async function openPluginConfig(name) {
       }
     }
     body.querySelectorAll('[data-pool]').forEach((inp) => inp.onchange = () => setField(`regions.${region}.pool.${inp.dataset.pool}`, inp.checked === true))
+    // 能力开关（DSH Web 语义：点一下立即生效，无保存按钮）—— 即时写 settings 并持久化
+    const capToggles = [['showPointsInMainUi','在输入框工具栏显示积分读数'],['cacheUsageBackfill','缓存用量回填'],['sidebarPanel','在侧边栏显示 Trae']]
+    if (isTrae) {
+      body.insertAdjacentHTML('afterbegin', `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">能力开关（点击立即生效）</h3>
+        <div class="row" style="gap:14px;flex-wrap:wrap">${capToggles.map(([k,label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-cap="${k}" ${val[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+        <div class="row" style="gap:14px;margin-top:8px;flex-wrap:wrap">
+          <label>自动刷新 <select id="cap-poll">${[1,5,10,30,60].map((n) => `<option value="${n}" ${Number(val.refreshIntervalMinutes ?? 5) === n ? 'selected' : ''}>${n} 分钟</option>`).join('')}</select></label>
+        </div></div>`)
+      body.querySelectorAll('[data-cap]').forEach((inp) => inp.onchange = async () => {
+        try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { [inp.dataset.cap]: inp.checked === true } } }); val[inp.dataset.cap] = inp.checked === true; toast('已生效') } catch (e) { toast(e.message); inp.checked = !inp.checked }
+      })
+      const pollSel = body.querySelector('#cap-poll')
+      if (pollSel) pollSel.onchange = async () => {
+        try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { refreshIntervalMinutes: Number(pollSel.value) } } }); val.refreshIntervalMinutes = Number(pollSel.value); toast('已生效') } catch (e) { toast(e.message) }
+      }
+    }
     body.querySelectorAll('[data-acct-del]').forEach((b) => b.onclick = () => {
       const a = accounts[Number(b.dataset.acctDel)]
       confirmDialog(`删除账号 ${a.accountName || a.id}？`, () => action(`pool?action=${isWb ? 'remove' : 'delete'}&accountId=${encodeURIComponent(a.id)}&region=${region}`, {}, '删除账号'))
@@ -982,6 +1000,12 @@ async function openPluginConfig(name) {
     })
   }
 
+  const ctxTiers = (m) => {
+    const max = Number(m.maxContextWindow || m.contextWindow || 0)
+    const dev = Number(m.contextWindow || 0)
+    const tiers = new Set([dev, max, 32768, 65536, 131072, 200000, 262144, 400000, 1000000])
+    return [...tiers].filter((v) => v > 0 && v <= (max || v)).sort((a, b) => a - b).map((v) => [v >= 1000 ? (v / 1000) + 'K' : String(v), v])
+  }
   function drawModel() {
     if (!usage) { body.innerHTML = `<div class="muted">usage 不可用</div>`; return }
     const cat = usage.models || [], st = { page: 1, size: 15, q: '' }
@@ -1002,10 +1026,13 @@ async function openPluginConfig(name) {
           const idx = (st.page - 1) * st.size + i
           const mult = m.creditMultiplier === undefined ? (m.pricing ? JSON.stringify(m.pricing).slice(0, 40) : '—') : Number(m.creditMultiplier) === 0 ? '<span class="badge ok">免费 0</span>' : 'x' + m.creditMultiplier
           const enabled = (usage.enabledModelIds || []).length === 0 || usage.enabledModelIds.includes(m.id)
-          const image = (usage.imageModelIds || []).includes(m.id)
+          // 图片能力默认跟随上游 multimodal（imageModelIds 未显式配置时按上游声明展示）
+          const imageExplicit = (usage.imageModelIds || []).length > 0
+          const image = imageExplicit ? usage.imageModelIds.includes(m.id) : !!m.multimodal
+          const imgBadge = m.multimodal ? '<span class="badge ok">上游支持</span>' : '<span class="badge">上游不支持</span>'
           return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 60))}</td><td>${mult}</td><td>${esc(m.contextWindow || '')}</td>
             <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="enabled" ${enabled ? 'checked' : ''}></td>
-            <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${image ? 'checked' : ''}></td></tr>`
+            <td>${imgBadge}<input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${image ? 'checked' : ''} ${m.multimodal ? '' : 'disabled title="上游不支持图片输入"'}></td></tr>`
         }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>${pagerHtml(st, filtered.length)}`
       bindPager(box, st, render)
       const qEl = box.querySelector('#pm-model-q'); qEl.oninput = (e) => { st.q = e.target.value; st.page = 1; render(); const n = box.querySelector('#pm-model-q'); n.focus(); try { n.setSelectionRange(st.q.length, st.q.length) } catch {} }
@@ -1023,6 +1050,11 @@ async function openPluginConfig(name) {
       box.querySelector('#pm-refresh-mult').onclick = () => action('models/multipliers?region=' + region, {}, '刷新倍率')
       box.querySelector('#pm-auto-mult').onchange = (e) => { setField(`regions.${region}.autoRefreshMultipliers`, e.target.checked); markDirty() }
       box.querySelector('#pm-mult-hours').onchange = (e) => { setField(`regions.${region}.multiplierRefreshHours`, Number(e.target.value)); markDirty() }
+      box.querySelectorAll('.ctx-select').forEach((sel) => sel.onchange = () => {
+        const m = cat.find((x) => x.id === sel.dataset.ctxModel); if (!m) return
+        setField(`regions.${region}.contextBudgets`, { ...(val.regions?.[region]?.contextBudgets || {}), [m.id]: Number(sel.value) })
+        markDirty()
+      })
       box.querySelectorAll('[data-model-idx]').forEach((inp) => inp.onchange = () => {
         const m = filtered[(st.page - 1) * st.size + Number(inp.dataset.modelIdx)]; if (!m) return
         const key = inp.dataset.modelFlag === 'enabled' ? 'enabledModelIds' : 'imageModelIds'
