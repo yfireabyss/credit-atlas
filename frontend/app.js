@@ -708,6 +708,270 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
   await loadRemote(false)
 })
 
+// ======================= 0.3.0 补齐：通用组件 + 新栏目 =======================
+// 统一弹窗（ESC / 遮罩关闭 / 焦点回收），替代原生 confirm/prompt
+function openModal(title, bodyHtml, opts = {}) {
+  document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
+  const mask = el(`<div class="modal-mask" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:90;display:flex;align-items:center;justify-content:center;padding:20px">
+    <div class="modal-box" style="width:min(${opts.width || '820px'},96vw);max-height:86vh;display:flex;flex-direction:column;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
+      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid #e5e7eb;background:#f8fafc">
+        <h2 style="margin:0;font-size:18px">${esc(title)}</h2><button class="btn" data-modal-close>关闭</button></div>
+      <div class="modal-body" style="padding:18px 20px;overflow:auto;flex:1">${bodyHtml}</div>
+    </div></div>`)
+  document.body.appendChild(mask)
+  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey) }
+  const onKey = (e) => { if (e.key === 'Escape') close() }
+  mask.querySelector('[data-modal-close]').onclick = close
+  mask.addEventListener('click', (e) => { if (e.target === mask) close() })
+  document.addEventListener('keydown', onKey)
+  return { mask, close, body: mask.querySelector('.modal-body') }
+}
+// 统一确认框（替代 confirm）
+function confirmDialog(message, onOk) {
+  const m = openModal('请确认', `<div style="margin-bottom:14px">${esc(message)}</div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '440px' })
+  m.body.querySelector('[data-cancel]').onclick = m.close
+  m.body.querySelector('[data-ok]').onclick = () => { m.close(); onOk() }
+}
+// 统一输入框（替代 prompt）
+function promptDialog(title, value, onOk) {
+  const m = openModal(title, `<input id="pd-input" style="width:100%" value="${esc(value ?? '')}">
+    <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '460px' })
+  const input = m.body.querySelector('#pd-input')
+  m.body.querySelector('[data-cancel]').onclick = m.close
+  m.body.querySelector('[data-ok]').onclick = () => { const v = input.value; m.close(); onOk(v) }
+  setTimeout(() => input.focus(), 30)
+}
+
+// ---------------- 渠道管理 ----------------
+addPage('channels', '渠道管理', async (main) => {
+  main.innerHTML = `<h1>渠道管理</h1><div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；DSH 插件安装后自动同步</div>
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:center">
+      <h2 style="margin:0">渠道列表</h2>
+      <div class="row"><button class="btn primary" id="ch-new">新建渠道</button><button class="btn" id="ch-import">批量导入</button><button class="btn" id="ch-sync">从 DSH 同步</button><button class="btn" id="ch-refresh">刷新</button></div>
+    </div><div id="ch-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const load = async () => {
+    try {
+      const r = await api('/api/channels')
+      const rows = r.data || []
+      $('#ch-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>类型</th><th>上游</th><th>模型数</th><th>分组</th><th>优先级</th><th>权重</th><th>健康</th><th>操作</th></tr></thead><tbody>${rows.map((c) => `<tr>
+        <td><code>${esc(c.id)}</code></td><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td><code>${esc(c.provider_id || c.base_url || '—')}</code></td>
+        <td>${c.models.length}</td><td>${esc(c.groups.join(', '))}</td><td>${c.priority}</td><td>${c.weight}</td>
+        <td>${c.health.status === 'healthy' ? '<span class="badge ok">healthy</span>' : (c.health.status === 'degraded' ? '<span class="badge">degraded</span>' : `<span class="badge">${esc(c.health.status)}</span>`) }${c.health.last_error ? `<div class="muted" style="font-size:11px">${esc(c.health.last_error.slice(0, 80))}</div>` : ''}</td>
+        <td><button class="btn" data-ch-test="${esc(c.id)}">测试</button> <button class="btn" data-ch-edit="${esc(c.id)}">编辑</button> <button class="btn danger" data-ch-del="${esc(c.id)}">删除</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无渠道；点「从 DSH 同步」或「新建渠道」</div>'
+      $('#ch-list').querySelectorAll('[data-ch-test]').forEach((b) => b.onclick = async () => {
+        b.disabled = true; b.textContent = '测试中…'
+        try { const t = await api('/api/channels/' + encodeURIComponent(b.dataset.chTest) + '/test', { method: 'POST' }); toast('健康：' + t.status + ' 耗时 ' + t.latency_ms + 'ms'); load() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '测试' }
+      })
+      $('#ch-list').querySelectorAll('[data-ch-edit]').forEach((b) => b.onclick = () => editChannel((r.data || []).find((x) => x.id === b.dataset.chEdit)))
+      $('#ch-list').querySelectorAll('[data-ch-del]').forEach((b) => b.onclick = () => confirmDialog('删除渠道 ' + b.dataset.chDel + '？', async () => {
+        try { await api('/api/channels/' + encodeURIComponent(b.dataset.chDel), { method: 'DELETE' }); toast('已删除'); load() } catch (e) { toast(e.message) }
+      }))
+    } catch (e) { $('#ch-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
+  }
+  const editChannel = (c) => {
+    const isNew = !c
+    const v = c || { id: '', name: '', type: 'openai_compat', provider_id: '', base_url: '', credentials_ref: '', models: [], groups: ['default'], priority: 100, weight: 1, enabled: true }
+    const m = openModal(isNew ? '新建渠道' : '编辑渠道 ' + v.id, `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="field"><label>渠道 ID</label><input id="cf-id" value="${esc(v.id)}" ${isNew ? '' : 'disabled'} placeholder="ch_xxx"></div>
+        <div class="field"><label>名称</label><input id="cf-name" value="${esc(v.name)}"></div>
+        <div class="field"><label>类型</label><select id="cf-type">
+          <option value="dsh_plugin" ${v.type === 'dsh_plugin' ? 'selected' : ''}>dsh_plugin（内嵌 DSH 插件）</option>
+          <option value="openai_compat" ${v.type === 'openai_compat' ? 'selected' : ''}>openai_compat</option>
+          <option value="anthropic_compat" ${v.type === 'anthropic_compat' ? 'selected' : ''}>anthropic_compat</option>
+          <option value="gemini_compat" ${v.type === 'gemini_compat' ? 'selected' : ''}>gemini_compat</option>
+        </select></div>
+        <div class="field"><label>上游 provider ID</label><input id="cf-prov" value="${esc(v.provider_id)}" placeholder="如 workbuddy / openai"></div>
+        <div class="field"><label>Base URL（兼容型）</label><input id="cf-url" value="${esc(v.base_url)}" placeholder="https://api.x.com/v1"></div>
+        <div class="field"><label>凭据引用</label><input id="cf-cred" value="${esc(v.credentials_ref)}" placeholder="env:OPENAI_API_KEY 或 cred://xxx"></div>
+        <div class="field"><label>模型（逗号分隔）</label><input id="cf-models" value="${esc((v.models || []).join(', '))}"></div>
+        <div class="field"><label>分组（逗号分隔）</label><input id="cf-groups" value="${esc((v.groups || ['default']).join(', '))}"></div>
+        <div class="field"><label>优先级（越小越优先）</label><input id="cf-prio" type="number" value="${v.priority}"></div>
+        <div class="field"><label>权重</label><input id="cf-weight" type="number" step="0.1" value="${v.weight}"></div>
+      </div>
+      <div class="row" style="margin-top:12px;justify-content:space-between"><label class="muted"><input type="checkbox" id="cf-enabled" ${v.enabled ? 'checked' : ''}> 启用</label>
+        <div class="row"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>保存</button></div></div>`)
+    m.body.querySelector('[data-cancel]').onclick = m.close
+    m.body.querySelector('[data-ok]').onclick = async () => {
+      const payload = { id: $('#cf-id').value.trim(), name: $('#cf-name').value.trim(), type: $('#cf-type').value, provider_id: $('#cf-prov').value.trim(), base_url: $('#cf-url').value.trim(), credentials_ref: $('#cf-cred').value.trim(),
+        models: $('#cf-models').value.split(',').map((s) => s.trim()).filter(Boolean), groups: $('#cf-groups').value.split(',').map((s) => s.trim()).filter(Boolean), priority: Number($('#cf-prio').value), weight: Number($('#cf-weight').value), enabled: $('#cf-enabled').checked }
+      try {
+        if (isNew) await api('/api/channels', { method: 'POST', body: payload })
+        else await api('/api/channels/' + encodeURIComponent(v.id), { method: 'PATCH', body: payload })
+        m.close(); toast('已保存'); load()
+      } catch (e) { toast(e.message) }
+    }
+    return m
+  }
+  $('#ch-new').onclick = () => editChannel(null)
+  $('#ch-refresh').onclick = load
+  $('#ch-sync').onclick = async () => { try { const r = await api('/api/channels/sync', { method: 'POST' }); toast(`已同步：新建 ${r.created} 更新 ${r.updated} 共 ${r.total}`); load() } catch (e) { toast(e.message) } }
+  $('#ch-import').onclick = () => {
+    const m = openModal('批量导入渠道', `<div class="muted" style="margin-bottom:6px">JSON 数组或 CSV（表头：name,type,provider_id,base_url,credentials_ref,models,groups,priority,weight）</div>
+      <textarea id="ci-text" rows="10" style="width:100%"></textarea>
+      <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>导入</button></div>`)
+    m.body.querySelector('[data-cancel]').onclick = m.close
+    m.body.querySelector('[data-ok]').onclick = async () => {
+      const text = m.body.querySelector('#ci-text').value.trim()
+      if (!text) return
+      try {
+        const body = text.startsWith('[') || text.startsWith('{') ? { json: text } : { csv: text }
+        const r = await api('/api/channels/import', { method: 'POST', body })
+        toast(`已导入 ${r.imported} 条` + (r.errors && r.errors.length ? '，错误：' + r.errors[0] : ''))
+        m.close(); load()
+      } catch (e) { toast(e.message) }
+    }
+  }
+  await load()
+})
+
+// ---------------- 使用日志 ----------------
+addPage('logs', '使用日志', async (main) => {
+  main.innerHTML = `<h1>使用日志</h1><div class="sub">请求明细（可按错误码/渠道/用户过滤，支持 CSV 导出）</div>
+    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <input id="lg-q-model" placeholder="模型" style="width:160px"><input id="lg-q-owner" placeholder="用户" style="width:120px"><input id="lg-q-provider" placeholder="渠道" style="width:140px">
+      <button class="btn primary" id="lg-search">筛选</button><button class="btn" id="lg-export">导出 CSV</button>
+    </div><div id="lg-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  let rows = []
+  const draw = () => {
+    $('#lg-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>请求 ID</th><th>用户</th><th>模型</th><th>渠道</th><th>状态</th><th>耗时 ms</th><th>Token(入/出)</th><th>积分</th><th>错误</th></tr></thead><tbody>${rows.slice(0, 300).map((r) => `<tr>
+      <td>${esc(String(r.created_at || '').slice(0, 19))}</td><td><code>${esc(r.request_id || '—')}</code></td><td>${esc(r.owner || '')}</td><td>${esc(r.model || '')}</td><td>${esc(r.provider || '')}</td>
+      <td>${Number(r.status) >= 200 && Number(r.status) < 400 ? '<span class="badge ok">' + esc(r.status) + '</span>' : '<span class="badge">' + esc(r.status) + '</span>'}</td>
+      <td>${esc(r.latency_ms || 0)}</td><td>${esc(r.input_tokens || 0)}/${esc(r.output_tokens || 0)}</td><td>${esc(r.credit || 0)}</td><td>${esc(String(r.error || '').slice(0, 60))}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无日志</div>'
+  }
+  const load = async () => {
+    try {
+      const q = new URLSearchParams()
+      if ($('#lg-q-model').value.trim()) q.set('model', $('#lg-q-model').value.trim())
+      if ($('#lg-q-owner').value.trim()) q.set('owner', $('#lg-q-owner').value.trim())
+      if ($('#lg-q-provider').value.trim()) q.set('provider', $('#lg-q-provider').value.trim())
+      const r = await api('/api/logs?' + q.toString())
+      rows = r.data || []
+      draw()
+    } catch (e) { $('#lg-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
+  }
+  $('#lg-search').onclick = load
+  $('#lg-export').onclick = () => {
+    const head = ['created_at', 'request_id', 'owner', 'model', 'provider', 'status', 'latency_ms', 'input_tokens', 'output_tokens', 'credit', 'error']
+    const escCsv = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+    const csv = [head.join(',')].concat(rows.map((r) => head.map((h) => escCsv(r[h])).join(','))).join('\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a'); a.href = url; a.download = 'usage-logs-' + new Date().toISOString().slice(0, 10) + '.csv'; a.click(); URL.revokeObjectURL(url)
+  }
+  await load()
+})
+
+// ---------------- 审计日志 ----------------
+addPage('audit', '审计日志', async (main) => {
+  main.innerHTML = `<h1>审计日志</h1><div class="sub">管理操作留痕：渠道 / 虚拟 Key / 路由策略 / 熔断重置等</div>
+    <div class="card"><div class="row" style="gap:8px"><input id="au-actor" placeholder="操作人" style="width:140px"><input id="au-action" placeholder="动作，如 channel." style="width:180px"><button class="btn primary" id="au-search">筛选</button></div>
+    <div id="au-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const load = async () => {
+    try {
+      const q = new URLSearchParams()
+      if ($('#au-actor').value.trim()) q.set('actor', $('#au-actor').value.trim())
+      if ($('#au-action').value.trim()) q.set('action', $('#au-action').value.trim())
+      const r = await api('/api/audit?' + q.toString())
+      const rows = r.data || []
+      $('#au-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.created_at)}</td><td>${esc(x.actor)}</td><td><code>${esc(x.action)}</code></td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无审计日志</div>'
+    } catch (e) { $('#au-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
+  }
+  $('#au-search').onclick = load
+  await load()
+})
+
+// ---------------- 健康检查与熔断 ----------------
+addPage('health', '健康检查', async (main) => {
+  main.innerHTML = `<h1>健康检查与熔断</h1><div class="sub">各上游 provider / 模型的熔断状态、冷却倒计时与手动重置</div>
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">熔断状态</h2><div class="row"><button class="btn" id="hl-refresh">刷新</button><button class="btn" id="hl-reset">全部重置</button></div></div>
+    <div id="hl-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const load = async () => {
+    try {
+      const r = await api('/api/circuits')
+      const rows = r.data || []
+      $('#hl-list').innerHTML = rows.length ? `<table><thead><tr><th>上游</th><th>模型</th><th>状态</th><th>失败次数</th><th>剩余冷却</th><th>最后错误</th><th>操作</th></tr></thead><tbody>${rows.map((c) => `<tr>
+        <td><code>${esc(c.provider)}</code></td><td><code>${esc(c.model_id)}</code></td>
+        <td>${c.open ? '<span class="badge">熔断中</span>' : '<span class="badge ok">正常</span>'}</td><td>${esc(c.fail_count)}</td><td>${c.open ? Math.ceil(c.remaining_ms / 1000) + 's' : '—'}</td><td>${esc(String(c.last_error || '').slice(0, 80))}</td>
+        <td><button class="btn" data-ct-reset="${esc(c.provider)}|${esc(c.model_id)}">重置</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无熔断记录</div>'
+      $('#hl-list').querySelectorAll('[data-ct-reset]').forEach((b) => b.onclick = async () => {
+        const [p, mdel] = b.dataset.ctReset.split('|')
+        try { await api('/api/circuits/reset', { method: 'POST', body: { provider: p, model_id: mdel } }); toast('已重置'); load() } catch (e) { toast(e.message) }
+      })
+    } catch (e) { $('#hl-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
+  }
+  $('#hl-refresh').onclick = load
+  $('#hl-reset').onclick = async () => { try { await api('/api/circuits/reset', { method: 'POST', body: {} }); toast('已全部重置'); load() } catch (e) { toast(e.message) } }
+  await load()
+})
+
+// ---------------- 账单与额度 ----------------
+addPage('billing', '账单与额度', async (main) => {
+  main.innerHTML = `<h1>账单与额度</h1><div class="sub">近 7 天用量按天聚合；套餐与分组倍率（admin 可管理）</div>
+    <div class="card"><h2 style="margin-top:0">每日用量</h2><div id="bl-usage"><span class="muted">加载中…</span></div></div>
+    <div class="card" style="margin-top:14px"><h2 style="margin-top:0">套餐</h2><div id="bl-plans"></div></div>`
+  try {
+    const r = await api('/api/billing/usage?days=7')
+    const rows = r.data || []
+    $('#bl-usage').innerHTML = rows.length ? `<table><thead><tr><th>日期</th><th>用户</th><th>模型</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>积分</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.day)}</td><td>${esc(x.username)}</td><td>${esc(x.model)}</td><td>${esc(x.requests)}</td><td>${esc(x.input_tokens)}</td><td>${esc(x.output_tokens)}</td><td>${esc(x.credits)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">近 7 天暂无用量</div>'
+  } catch (e) { $('#bl-usage').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
+  try {
+    const r = await api('/api/billing/plans')
+    const rows = r.data || []
+    $('#bl-plans').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>价格</th><th>额度</th><th>有效期(天)</th></tr></thead><tbody>${rows.map((p) => `<tr><td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.price)}</td><td>${esc(p.quota)}</td><td>${esc(p.days)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无套餐</div>'
+  } catch {}
+})
+
+// ---------------- Playground ----------------
+addPage('playground', 'Playground', async (main) => {
+  main.innerHTML = `<h1>Playground</h1><div class="sub">选择一个已声明的对外模型发一条测试请求，查看响应/耗时/用量</div>
+    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>模型</label><select id="pg-model"></select></div>
+      <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>虚拟 Key</label><input id="pg-key" placeholder="cp_..." style="width:280px"></div>
+      <button class="btn primary" id="pg-send">发送</button>
+    </div>
+    <div class="field" style="margin-top:8px"><label>消息</label><textarea id="pg-msg" rows="3" style="width:100%">你好，请回复一句话</textarea></div>
+    <div id="pg-result" style="margin-top:12px"></div></div>`
+  try {
+    const r = await api('/api/public-models')
+    const ms = (r.data || []).filter((p) => p.exposed).map((p) => p.id)
+    $('#pg-model').innerHTML = ms.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('') || '<option value="">（暂无已声明模型）</option>'
+  } catch {}
+  $('#pg-send').onclick = async () => {
+    const model = $('#pg-model').value, key = $('#pg-key').value.trim(), msg = $('#pg-msg').value
+    if (!model || !key) { toast('请选择模型并填写虚拟 Key'); return }
+    $('#pg-result').innerHTML = '<span class="muted">请求中…</span>'
+    const t0 = Date.now()
+    try {
+      const res = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, messages: [{ role: 'user', content: msg }] }) })
+      const text = await res.text()
+      let data = null; try { data = JSON.parse(text) } catch {}
+      const elapsed = Date.now() - t0
+      $('#pg-result').innerHTML = `<div class="row" style="gap:6px;margin-bottom:6px"><span class="badge ${res.ok ? 'ok' : ''}">HTTP ${res.status}</span><span class="badge">${elapsed}ms</span>${data?.usage ? `<span class="badge">输入 ${data.usage.prompt_tokens} / 输出 ${data.usage.completion_tokens}</span>` : ''}</div>
+        <pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;overflow:auto;font-size:12px">${esc(data?.choices?.[0]?.message?.content || text.slice(0, 2000))}</pre>`
+    } catch (e) { $('#pg-result').innerHTML = `<div class="muted">请求失败：${esc(e.message)}</div>` }
+  }
+})
+
+// ---------------- 系统设置 ----------------
+addPage('settings', '系统设置', async (main) => {
+  main.innerHTML = `<h1>系统设置</h1><div class="sub">路由策略、分组倍率（admin+）</div>
+    <div class="card"><h2 style="margin-top:0">选路策略</h2><div id="st-strategy"><span class="muted">加载中…</span></div></div>
+    <div class="card" style="margin-top:14px"><h2 style="margin-top:0">分组倍率</h2><div id="st-groups"><span class="muted">加载中…</span></div></div>`
+  try {
+    const r = await api('/api/routing/strategy')
+    $('#st-strategy').innerHTML = `<div class="row" style="gap:8px;align-items:center">
+      <select id="st-sel">${(r.strategies || []).map((s) => `<option value="${esc(s)}" ${s === r.strategy ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      <button class="btn primary" id="st-save">保存策略</button><span class="muted">当前：<code>${esc(r.strategy)}</code>（priority 最优先 / weighted 权重 / round_robin 轮询 / least_used 最少使用 / cost_optimized / quota_aware）</span></div>`
+    $('#st-save').onclick = async () => { try { await api('/api/routing/strategy', { method: 'POST', body: { strategy: $('#st-sel').value } }); toast('已保存'); loadView() } catch (e) { toast(e.message) } }
+  } catch (e) { $('#st-strategy').innerHTML = `<div class="muted">读取失败：${esc(e.message)}</div>` }
+  try {
+    const r = await api('/api/groups/rates')
+    const rows = r.data || []
+    $('#st-groups').innerHTML = (rows.length ? `<table><thead><tr><th>分组</th><th>模型</th><th>倍率</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.grp)}</td><td>${esc(x.model_id)}</td><td>${esc(x.multiplier)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无分组倍率（默认 1）</div>')
+  } catch {}
+})
+
 // ---------------- 路由 ----------------
 async function boot() {
   try {

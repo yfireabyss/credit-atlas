@@ -15,6 +15,12 @@ import {
 } from './security.js'
 import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
 import { addCredits, chargeUser, creditsLedger, isUnlimitedRole } from './credits.js'
+import { listChannels, getChannel, saveChannel, deleteChannel, testChannel, syncChannelsFromDsh, importChannels, CHANNEL_TYPES } from './channels.js'
+import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, resetCircuit, recordFailure, recordSuccess, ROUTE_STRATEGIES } from './selector.js'
+import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
+import { auditWrite, listAudit } from './audit.js'
+import { bumpDaily, latencyPercentiles, requestId } from './usage.js'
+import { anthropicToOpenAI, responsesToOpenAI, openAIToAnthropic, openAIToResponses } from './relay-translate.js'
 import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
@@ -402,7 +408,7 @@ export function buildApp(): FastifyInstance {
   app.get('/api/platform/virtual-keys', async (req, reply) => {
     const id = requireAuth(req, reply) as any
     if (!id) return
-    const keys = (getPlatform().virtualKeys || []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, enabled: k.enabled !== false, revokedAt: k.revokedAt || null, owner: k.owner || '', createdAt: k.createdAt }))
+    const keys = (getPlatform().virtualKeys || []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, enabled: k.enabled !== false, revokedAt: k.revokedAt || null, owner: k.owner || '', createdAt: k.createdAt, policy: getVKeyMeta(String(k.id)) }))
     return { data: keys, keys }
   })
 
@@ -412,9 +418,68 @@ export function buildApp(): FastifyInstance {
     const b = (req.body || {}) as any
     const secret = 'cp_' + (await import('node:crypto')).randomBytes(24).toString('hex')
     const digest = (await import('./security.js')).sha256Hex(secret)
-    const key = { id: 'key_' + (await import('node:crypto')).randomBytes(10).toString('hex'), name: String(b.name || '默认'), prefix: secret.slice(0, 10), hash: digest, enabled: true, revokedAt: null, owner: id.username, createdAt: nowIso() }
+    const keyId = 'key_' + (await import('node:crypto')).randomBytes(10).toString('hex')
+    const key = { id: keyId, name: String(b.name || '默认'), prefix: secret.slice(0, 10), hash: digest, enabled: true, revokedAt: null, owner: id.username, createdAt: nowIso() }
     updatePlatform((doc) => { doc.virtualKeys = [...(doc.virtualKeys || []), key]; return doc })
-    return { ok: true, secret, key: { ...key, hash: undefined } }
+    // 策略字段：expires_at / quota / allowed_models / ip_allowlist / rate_limit_rpm / grp
+    try {
+      saveVKeyMeta(keyId, {
+        expires_at: b.expiresAt ? Number(b.expiresAt) : (b.expiresInDays ? Date.now() + Number(b.expiresInDays) * 86400e3 : 0),
+        quota: Number(b.quota || 0), allowed_models: Array.isArray(b.allowedModels) ? b.allowedModels : (Array.isArray(b.allowed_models) ? b.allowed_models : []),
+        ip_allowlist: Array.isArray(b.ipAllowlist) ? b.ipAllowlist : (Array.isArray(b.ip_allowlist) ? b.ip_allowlist : []),
+        rate_limit_rpm: Number(b.rateLimitRpm || b.rate_limit_rpm || 0), grp: String(b.grp || b.group || 'default'),
+      })
+    } catch { /* ignore */ }
+    auditWrite(id.username, 'vkey.create', keyId, key.name)
+    return { ok: true, secret, key: { ...key, hash: undefined, policy: getVKeyMeta(keyId) } }
+  })
+  app.patch('/api/platform/virtual-keys/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const kid = String((req.params as any).id)
+    const b = (req.body || {}) as any
+    let found = false
+    updatePlatform((doc) => {
+      const arr = doc.virtualKeys || []
+      for (const k of arr) {
+        if (String(k.id) !== kid) continue
+        found = true
+        if (b.name !== undefined) k.name = String(b.name)
+        if (b.enabled !== undefined) k.enabled = b.enabled !== false
+        if (b.revoke === true) k.revokedAt = nowIso()
+        if (b.revoke === false) k.revokedAt = null
+      }
+      doc.virtualKeys = arr
+      return doc
+    })
+    if (!found) { reply.code(404); return { error: '虚拟 Key 不存在' } }
+    const patch: any = {}
+    if (b.expiresAt !== undefined) patch.expires_at = Number(b.expiresAt) || 0
+    if (b.expiresInDays !== undefined) patch.expires_at = b.expiresInDays ? Date.now() + Number(b.expiresInDays) * 86400e3 : 0
+    if (b.quota !== undefined) patch.quota = Number(b.quota) || 0
+    if (b.allowedModels !== undefined) patch.allowed_models = Array.isArray(b.allowedModels) ? b.allowedModels : []
+    if (b.allowed_models !== undefined) patch.allowed_models = Array.isArray(b.allowed_models) ? b.allowed_models : []
+    if (b.ipAllowlist !== undefined) patch.ip_allowlist = Array.isArray(b.ipAllowlist) ? b.ipAllowlist : []
+    if (b.ip_allowlist !== undefined) patch.ip_allowlist = Array.isArray(b.ip_allowlist) ? b.ip_allowlist : []
+    if (b.rateLimitRpm !== undefined) patch.rate_limit_rpm = Number(b.rateLimitRpm) || 0
+    if (b.rate_limit_rpm !== undefined) patch.rate_limit_rpm = Number(b.rate_limit_rpm) || 0
+    if (b.grp !== undefined) patch.grp = String(b.grp || 'default')
+    if (b.group !== undefined) patch.grp = String(b.group || 'default')
+    if (b.resetQuota === true) patch.used_quota = 0
+    if (Object.keys(patch).length) saveVKeyMeta(kid, patch)
+    auditWrite(id.username, 'vkey.update', kid, JSON.stringify(Object.keys(patch)))
+    return { ok: true, policy: getVKeyMeta(kid) }
+  })
+  app.delete('/api/platform/virtual-keys/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const kid = String((req.params as any).id)
+    let removed = false
+    updatePlatform((doc) => { doc.virtualKeys = (doc.virtualKeys || []).filter((k: any) => { if (String(k.id) === kid) { removed = true; return false } return true }); return doc })
+    try { db().prepare('DELETE FROM virtual_keys_meta WHERE id = ?').run(kid) } catch {}
+    if (!removed) { reply.code(404); return { error: '虚拟 Key 不存在' } }
+    auditWrite(id.username, 'vkey.delete', kid)
+    return { ok: true }
   })
 
   // ---- 监控 ----
@@ -431,7 +496,17 @@ export function buildApp(): FastifyInstance {
     const recent = d.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ?').get(since) as any
     const qps = Math.round(Number(recent.n || 0) / 60 * 100) / 100
     const tokensPerSec = Math.round(Number(recent.tokens || 0) / 60 * 100) / 100
-    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlight(), requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider }
+    let latency: any = { p50: 0, p95: 0, p99: 0, count: 0 }
+    let errorRate = 0
+    let perKey: any[] = []
+    try {
+      const latRows = d.prepare("SELECT latency_ms AS v FROM requests WHERE created_at >= ? ORDER BY id DESC LIMIT 2000").all(new Date(Date.now() - 86400e3).toISOString()) as any[]
+      latency = latencyPercentiles(latRows.map((r) => Number(r.v || 0)))
+      const errRow = d.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN status >= 400 OR status = 0 THEN 1 ELSE 0 END) AS bad FROM requests WHERE created_at >= ?").get(new Date(Date.now() - 86400e3).toISOString()) as any
+      errorRate = Number(errRow?.n || 0) > 0 ? Math.round((Number(errRow.bad || 0) / Number(errRow.n)) * 10000) / 100 : 0
+      perKey = d.prepare("SELECT key_id, COUNT(*) AS n, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ? AND key_id <> '' GROUP BY key_id ORDER BY n DESC LIMIT 20").all(new Date(Date.now() - 86400e3).toISOString()) as any[]
+    } catch { /* ignore */ }
+    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlight(), requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider, latency, errorRate, perKey }
   })
 
   // ---- DSH 宿主与插件市场 ----
@@ -823,6 +898,222 @@ export function buildApp(): FastifyInstance {
     return reply.type('text/javascript; charset=utf-8').send(fs.readFileSync(ui, 'utf8'))
   })
 
+  // ================= 0.3.0 补齐：渠道管理 / 选路策略 / 熔断 / Key 生命周期 / 审计 =================
+  // ---- 渠道管理 ----
+  app.get('/api/channels', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    try { syncChannelsFromDsh() } catch { /* ignore */ }
+    return { data: listChannels() }
+  })
+  app.post('/api/channels', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = saveChannel({ id: b.id, name: b.name, type: b.type, provider_id: b.provider_id, base_url: b.base_url, credentials_ref: b.credentials_ref, models: Array.isArray(b.models) ? b.models : undefined, groups: Array.isArray(b.groups) ? b.groups : undefined, priority: b.priority, weight: b.weight, enabled: b.enabled }, id.username)
+    if (!r.ok) { reply.code(400); return { error: r.error } }
+    auditWrite(id.username, 'channel.create', r.channel!.id, JSON.stringify({ name: r.channel!.name, type: r.channel!.type }))
+    return { ok: true, channel: r.channel }
+  })
+  app.patch('/api/channels/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const cur = getChannel(String((req.params as any).id))
+    if (!cur) { reply.code(404); return { error: '渠道不存在' } }
+    const r = saveChannel({ id: cur.id, name: b.name, type: b.type, provider_id: b.provider_id, base_url: b.base_url, credentials_ref: b.credentials_ref, models: Array.isArray(b.models) ? b.models : undefined, groups: Array.isArray(b.groups) ? b.groups : undefined, priority: b.priority, weight: b.weight, enabled: b.enabled }, id.username)
+    if (!r.ok) { reply.code(400); return { error: r.error } }
+    auditWrite(id.username, 'channel.update', cur.id, JSON.stringify(b).slice(0, 300))
+    return { ok: true, channel: r.channel }
+  })
+  app.delete('/api/channels/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const cid = String((req.params as any).id)
+    const ok = deleteChannel(cid)
+    if (!ok) { reply.code(404); return { error: '渠道不存在' } }
+    auditWrite(id.username, 'channel.delete', cid)
+    return { ok: true }
+  })
+  app.post('/api/channels/:id/test', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const r = await testChannel(String((req.params as any).id))
+    auditWrite(id.username, 'channel.test', String((req.params as any).id), r.status)
+    return r
+  })
+  app.post('/api/channels/sync', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { ok: true, ...syncChannelsFromDsh() }
+  })
+  app.post('/api/channels/import', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    let rows: any[] = []
+    if (Array.isArray(b.rows)) rows = b.rows
+    else if (typeof b.csv === 'string') {
+      const lines = b.csv.split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean)
+      if (!lines.length) return { ok: false, imported: 0, errors: ['CSV 为空'] }
+      const header = lines[0].split(',').map((c: string) => c.trim())
+      for (const line of lines.slice(1)) {
+        const cells = line.split(',').map((c: string) => c.trim())
+        const row: any = {}
+        header.forEach((h: string, i: number) => { row[h] = cells[i] ?? '' })
+        if (row.models) row.models = String(row.models).split(/[|;]/).map((x: string) => x.trim()).filter(Boolean)
+        if (row.groups) row.groups = String(row.groups).split(/[|;]/).map((x: string) => x.trim()).filter(Boolean)
+        rows.push(row)
+      }
+    } else if (typeof b.json === 'string') {
+      try { const j = JSON.parse(b.json); rows = Array.isArray(j) ? j : (j.channels || j.data || []) } catch { reply.code(400); return { error: 'JSON 解析失败' } }
+    }
+    if (!rows.length) { reply.code(400); return { error: '没有可导入的渠道行' } }
+    const r = importChannels(rows, id.username)
+    auditWrite(id.username, 'channel.import', '', `imported=${r.imported}`)
+    return r
+  })
+
+  // ---- 选路策略与熔断 ----
+  app.get('/api/routing/strategy', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { strategy: getRouteStrategy(), strategies: ROUTE_STRATEGIES }
+  })
+  app.post('/api/routing/strategy', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = setRouteStrategy(String(b.strategy || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error } }
+    auditWrite(id.username, 'routing.strategy', String(b.strategy))
+    return { ok: true, strategy: getRouteStrategy() }
+  })
+  app.get('/api/circuits', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listCircuitState() }
+  })
+  app.post('/api/circuits/reset', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const n = resetCircuit(b.provider ? String(b.provider) : undefined, b.model_id ? String(b.model_id) : undefined)
+    auditWrite(id.username, 'circuit.reset', String(b.provider || 'all'))
+    return { ok: true, cleared: n, data: listCircuitState() }
+  })
+
+  // ---- 使用日志（requests 明细） ----
+  app.get('/api/logs', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const q = req.query as any
+    const limit = Math.max(1, Math.min(1000, Number(q.limit || 300)))
+    const where: string[] = []; const args: any[] = []
+    if (q.model) { where.push('model LIKE ?'); args.push('%' + String(q.model) + '%') }
+    if (q.owner) { where.push('owner = ?'); args.push(String(q.owner)) }
+    if (q.provider) { where.push('provider = ?'); args.push(String(q.provider)) }
+    if (q.status) { where.push('status = ?'); args.push(Number(q.status)) }
+    if (q.request_id) { where.push('request_id = ?'); args.push(String(q.request_id)) }
+    try {
+      const sql = `SELECT * FROM requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`
+      return { data: db().prepare(sql).all(...args, limit) as any[] }
+    } catch (e: any) { return { data: [], error: e.message } }
+  })
+
+  // ---- 配置导入导出（渠道 + 选路策略 + 分组倍率，不含凭据明文） ----
+  app.get('/api/config/export', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return {
+      exported_at: nowIso(), version: '0.3.0',
+      routing: { strategy: getRouteStrategy() },
+      channels: listChannels().map((c) => ({ id: c.id, name: c.name, type: c.type, provider_id: c.provider_id, base_url: c.base_url, credentials_ref: c.credentials_ref, models: c.models, groups: c.groups, priority: c.priority, weight: c.weight, enabled: c.enabled })),
+      group_rates: (() => { try { return db().prepare('SELECT grp, model_id, multiplier FROM group_rates').all() } catch { return [] } })(),
+      public_models: listPublicModels(),
+    }
+  })
+  app.post('/api/config/import', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const out: any = { ok: true, channels: 0, group_rates: 0, public_models: 0, strategy: '' }
+    try {
+      if (b.routing?.strategy) { const r = setRouteStrategy(String(b.routing.strategy)); if (r.ok) out.strategy = String(b.routing.strategy) }
+      if (Array.isArray(b.channels)) out.channels = importChannels(b.channels, id.username).imported
+      if (Array.isArray(b.group_rates)) {
+        for (const g of b.group_rates) {
+          db().prepare(`INSERT INTO group_rates (grp, model_id, multiplier, updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(grp, model_id) DO UPDATE SET multiplier=excluded.multiplier, updated_at=excluded.updated_at`).run(String(g.grp || 'default'), String(g.model_id || '*'), Number(g.multiplier ?? 1), nowIso())
+          out.group_rates++
+        }
+      }
+      if (Array.isArray(b.public_models)) {
+        const { savePublicModel } = await import('./public-models.js')
+        for (const pm of b.public_models) {
+          try { savePublicModel({ id: String(pm.id || ''), name: pm.name, exposed: pm.exposed !== false, routes: Array.isArray(pm.routes) ? pm.routes.map((r: any) => ({ provider: String(r.provider), model_id: String(r.model_id) })) : undefined }, id.username); out.public_models++ } catch { /* skip */ }
+        }
+      }
+      auditWrite(id.username, 'config.import', '', JSON.stringify(out))
+      return out
+    } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+
+  // ---- 审计日志 ----
+  app.get('/api/audit', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const q = req.query as any
+    return { data: listAudit(Number(q.limit || 200), { actor: q.actor ? String(q.actor) : undefined, action: q.action ? String(q.action) : undefined, target: q.target ? String(q.target) : undefined }) }
+  })
+
+  // ---- 账单 / 计费 / 分组 ----
+  app.get('/api/billing/usage', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const q = req.query as any
+    const days = Math.max(1, Math.min(90, Number(q.days || 7)))
+    const since = new Date(Date.now() - days * 86400e3).toISOString()
+    try {
+      const rows = db().prepare(`SELECT substr(created_at,1,10) AS day, owner AS username, model, COUNT(*) AS requests,
+        COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(credit),0) AS credits
+        FROM requests WHERE created_at >= ? GROUP BY day, owner, model ORDER BY day DESC, credits DESC LIMIT 500`).all(since) as any[]
+      return { data: id.role === 'user' ? rows.filter((r) => r.username === id.username) : rows, days }
+    } catch { return { data: [], days } }
+  })
+  app.get('/api/billing/plans', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    try { return { data: db().prepare('SELECT * FROM billing_plans ORDER BY price ASC').all() } } catch { return { data: [] } }
+  })
+  app.post('/api/billing/plans', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const pid = String(b.id || ('plan_' + Math.random().toString(36).slice(2, 8)))
+    const name = String(b.name || pid), price = Number(b.price || 0), quota = Number(b.quota || 0), days = Number(b.days || 30)
+    if (!name) { reply.code(400); return { error: '缺少套餐名称' } }
+    db().prepare(`INSERT INTO billing_plans (id, name, price, quota, days, enabled, created_at) VALUES (?,?,?,?,?,1,?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, price=excluded.price, quota=excluded.quota, days=excluded.days`).run(pid, name, price, quota, days, nowIso())
+    auditWrite(id.username, 'billing.plan.save', pid)
+    return { ok: true, id: pid }
+  })
+  app.get('/api/groups/rates', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    try { return { data: db().prepare('SELECT * FROM group_rates ORDER BY grp, model_id').all() } } catch { return { data: [] } }
+  })
+  app.post('/api/groups/rates', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const grp = String(b.grp || 'default'), modelId = String(b.model_id || '*'), mult = Number(b.multiplier ?? 1)
+    db().prepare(`INSERT INTO group_rates (grp, model_id, multiplier, updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(grp, model_id) DO UPDATE SET multiplier=excluded.multiplier, updated_at=excluded.updated_at`).run(grp, modelId, mult, nowIso())
+    auditWrite(id.username, 'group.rate', grp + '/' + modelId, String(mult))
+    return { ok: true }
+  })
+
   // ---- /v1 网关 ----
   app.get('/v1', async (req) => ({
     service: settings.brandName,
@@ -884,6 +1175,8 @@ export function buildApp(): FastifyInstance {
     const owner = String(vkey.owner || '')
     const body = (req.body || {}) as any
     const model = String(body.model || '')
+    const vkCheck = validateVKey(vkey, model, String((req as any).ip || ''))
+    if (!vkCheck.ok) { reply.code(vkCheck.status || 403); return { error: { message: vkCheck.message || '虚拟 Key 不可用', type: 'permission_error', code: vkCheck.code } } }
     const doc = getPlatform()
     // 1) 对外声明模型（可对应多个内部候选，按顺序故障转移）
     const pub = getPublicModel(model)
@@ -899,15 +1192,20 @@ export function buildApp(): FastifyInstance {
       const llm = getDshLlm()
       const registered = new Set((st.providers || []).map((p: any) => String(p.id || p.provider || '')))
       let blockCode: string | null = null
-      // 严格按 routes 顺序从上往下尝试（可用性清单用于展示/探活记录；某候选失败即标 unavailable 并换下一个）
-      const ordered = [...pub.routes]
+      // 选路策略（priority 默认保持原 routes 顺序；其余按权重/轮询/最少使用/成本）+ 熔断（连续失败 3 次打开 60s）
+      const ordered = orderCandidates(pub.routes.map((r) => ({ provider: r.provider, model_id: r.model_id })), getRouteStrategy())
       for (const cand of ordered) {
         const blockCand = blockCheck(owner, model, cand.provider) || blockCheck(owner, cand.model_id, cand.provider)
         if (blockCand) { blockCode = blockCand; continue }
         if (st.status !== 'ready' || !llm || !registered.has(cand.provider)) continue
         const tCand = Date.now()
         const res = await relayViaDsh({ req, reply, llm, route: { provider: cand.provider, model: cand.model_id, platform: cand.provider }, model, body, mult: multPub, owner, vkey, pathname: '/v1/chat/completions', soft: true })
-        if (res && res.ok === false) { setModelAvailability(cand.provider, cand.model_id, 'unavailable', String(res.error?.message || '上游失败'), Date.now() - tCand); continue }
+        if (res && res.ok === false) {
+          recordFailure(cand.provider, cand.model_id, String(res.error?.message || '上游失败'))
+          setModelAvailability(cand.provider, cand.model_id, 'unavailable', String(res.error?.message || '上游失败'), Date.now() - tCand)
+          continue
+        }
+        recordSuccess(cand.provider, cand.model_id)
         setModelAvailability(cand.provider, cand.model_id, 'available', '', Date.now() - tCand)
         return res
       }
@@ -938,8 +1236,13 @@ export function buildApp(): FastifyInstance {
       if (llm) {
         const tSingle = Date.now()
         const out = await relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions', soft: true })
-        if (out && out.ok === false) setModelAvailability(dshRoute.provider, dshRoute.model, 'unavailable', String(out.error?.message || '上游失败'), Date.now() - tSingle)
-        else setModelAvailability(dshRoute.provider, dshRoute.model, 'available', '', Date.now() - tSingle)
+        if (out && out.ok === false) {
+          recordFailure(dshRoute.provider, dshRoute.model, String(out.error?.message || '上游失败'))
+          setModelAvailability(dshRoute.provider, dshRoute.model, 'unavailable', String(out.error?.message || '上游失败'), Date.now() - tSingle)
+        } else {
+          recordSuccess(dshRoute.provider, dshRoute.model)
+          setModelAvailability(dshRoute.provider, dshRoute.model, 'available', '', Date.now() - tSingle)
+        }
         if (out && out.ok === false) {
           // 单模型转发：按原样回错误（保持既有行为）
           reply.code(out.status || 502)
@@ -1003,23 +1306,38 @@ async function relayByProtocol(req: any, reply: FastifyReply, proto: 'responses'
   const owner = String(vkey.owner || '')
   const body = (req.body || {}) as any
   const model = String(body.model || '')
+  const vkCheck = validateVKey(vkey, model, String((req as any).ip || ''))
+  if (!vkCheck.ok) { reply.code(vkCheck.status || 403); return { error: { message: vkCheck.message || '虚拟 Key 不可用', type: 'permission_error', code: vkCheck.code } } }
   const doc = getPlatform()
   const item = findCatalogItem(model, doc)
   if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
   const blocked = blockCheck(owner, model, item.provider)
   if (blocked) { reply.code(403); return { error: { message: `访问被禁止: ${blocked}`, type: 'permission_error', code: blocked } } }
   const mult = effectiveMultiplier(model, owner, doc)
+  // 协议转换：Anthropic / Responses → OpenAI Chat，转发后反向转换响应
+  if (proto === 'messages' || proto === 'responses') {
+    const openBody = proto === 'messages' ? anthropicToOpenAI(body) : responsesToOpenAI(body)
+    const r: any = await relayToUpstream(req, reply, doc, item, model, openBody, mult, owner, vkey, `/v1/${proto}`, 'chat', true)
+    if (r && r.__openaiJson) {
+      const out = proto === 'messages' ? openAIToAnthropic(r.__openaiJson, model) : openAIToResponses(r.__openaiJson, model)
+      return out
+    }
+    return r
+  }
   return relayToUpstream(req, reply, doc, item, model, body, mult, owner, vkey, `/v1/${proto}`, proto)
 }
 
-async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, item: any, model: string, body: any, mult: number, owner: string, vkey: any, pathname: string, proto: string) {
+async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, item: any, model: string, body: any, mult: number, owner: string, vkey: any, pathname: string, proto: string, collectJson = false) {
   const upstream = upstreamOf(doc)
   const d = db()
   const started = Date.now()
+  const rid = requestId()
   const logRow = (status: number, inputTokens: number, outputTokens: number, err: string, credit: number) => {
     try {
-      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(String(vkey.id || ''), item.provider, model, status, Date.now() - started, inputTokens, outputTokens, pathname, err, owner, credit, nowIso())
+      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at, request_id, error_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(String(vkey.id || ''), item.provider, model, status, Date.now() - started, inputTokens, outputTokens, pathname, err, owner, credit, nowIso(), rid, err ? 'upstream_error' : '')
+      bumpDaily(owner, model, inputTokens, outputTokens, credit)
+      addVKeyUsage(String(vkey.id || ''), credit)
     } catch { /* ignore */ }
   }
   if (!upstream) {
@@ -1063,14 +1381,16 @@ async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, 
     }
     const text = await res.text()
     let usageIn = 0, usageOut = 0
+    let parsed: any = null
     try {
-      const j = JSON.parse(text)
-      usageIn = Number(j.usage?.prompt_tokens || j.usage?.input_tokens || 0)
-      usageOut = Number(j.usage?.completion_tokens || j.usage?.output_tokens || 0)
+      parsed = JSON.parse(text)
+      usageIn = Number(parsed?.usage?.prompt_tokens || parsed?.usage?.input_tokens || 0)
+      usageOut = Number(parsed?.usage?.completion_tokens || parsed?.usage?.output_tokens || 0)
     } catch { /* ignore */ }
     const credit = ((usageIn + usageOut) / 1000) * mult
     if (owner && credit > 0) { try { chargeUser(owner, credit, model) } catch { /* ignore */ } }
     logRow(200, usageIn, usageOut, '', credit)
+    if (collectJson) return { status: 200, __openaiJson: parsed || {} }
     reply.code(200).type('application/json').send(text)
   } catch (e: any) {
     logRow(502, 0, 0, e.message, 0)

@@ -129,3 +129,29 @@
 | POST | `/api/users/:name/credits` | admin+ | 对 `superadmin` 返回 400 `unlimited_credits`（余额无限，无需充值/扣减） |
 
 **超级管理员无限余额**：`role='superadmin'` 不设余额上限、不做余额校验（`/v1/chat/completions` 不返回 402）；调用时只累计 `used_credits`，`credits` 余额不再扣减；`/v1/models` 等行为不变。
+
+### 0.3.0 补齐能力接口（渠道 / 选路 / 熔断 / Key 策略 / 审计 / 账单 / 配置导入导出）
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/channels` | admin+ | 渠道列表（首次调用自动从 DSH 运行时/已声明模型同步） |
+| POST | `/api/channels` | admin+ | 新建渠道 `{id?,name,type,provider_id,base_url,credentials_ref,models[],groups[],priority,weight,enabled}`；`type ∈ dsh_plugin|openai_compat|anthropic_compat|gemini_compat` |
+| PATCH / DELETE | `/api/channels/:id` | admin+ | 更新 / 删除渠道 |
+| POST | `/api/channels/:id/test` | admin+ | 连通性测试（dsh_plugin 检查运行时 provider 模型；兼容型用 base_url 探测），结果写 `health` |
+| POST | `/api/channels/sync` | admin+ | 从 DSH 运行时同步渠道（幂等，不覆盖用户配置） |
+| POST | `/api/channels/import` | admin+ | 批量导入 `{rows:[...]}` / `{csv:"..."}` / `{json:"..."}` |
+| GET / POST | `/api/routing/strategy` | admin+ | 读/写选路策略：`priority`（默认，保持原顺序）/`weighted`/`round_robin`/`least_used`/`cost_optimized`/`quota_aware` |
+| GET | `/api/circuits` | admin+ | 熔断状态列表（provider/model/是否打开/剩余冷却/失败次数/最后错误） |
+| POST | `/api/circuits/reset` | admin+ | 重置熔断（可传 `provider`/`model_id`，空则全部） |
+| GET | `/api/logs` | admin+ | 请求明细，支持 `model/owner/provider/status/request_id/limit` 过滤 |
+| GET | `/api/audit` | admin+ | 审计日志（管理操作），支持 `actor/action/target/limit` |
+| GET | `/api/billing/usage?days=7` | 已登录 | 按天/用户/模型聚合的用量与积分（来自 `requests`） |
+| GET / POST | `/api/billing/plans` | 读:已登录 / 写:admin+ | 套餐列表 / 新建或更新套餐 `{id?,name,price,quota,days}` |
+| GET / POST | `/api/groups/rates` | 读:admin+ / 写:admin+ | 分组倍率列表 / 设置 `{grp,model_id,multiplier}` |
+| GET | `/api/config/export` | admin+ | 导出配置（路由策略 + 渠道 + 分组倍率 + 对外模型，不含凭据明文） |
+| POST | `/api/config/import` | admin+ | 导入上述配置（幂等合并） |
+| GET / POST / PATCH / DELETE | `/api/platform/virtual-keys[/:id]` | admin+ | 虚拟 Key 全生命周期：创建返回 `secret` 一次；支持 `quota/expires_at/expiresInDays/allowed_models/ip_allowlist/rate_limit_rpm/grp/enabled/revoke`；`GET` 每项带 `policy` |
+
+**选路与熔断**：`/v1/chat/completions` 对外声明模型候选链按策略排序（`priority` 严格保持原顺序，其余策略会优先尝试「未熔断且可用」的候选）；候选失败即写 `model_availability='unavailable'` 并累计熔断失败（连续 3 次打开 60s 冷却），成功则清除熔断计数。
+**虚拟 Key 策略**：网关 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/search` 校验过期、额度、允许模型、IP 白名单（支持 CIDR）与每分钟限流。
+**协议转换**：`/v1/messages`（Anthropic）与 `/v1/responses`（OpenAI Responses）请求转换为 OpenAI Chat 请求转发，响应再转回对应协议形状。
+**请求追踪**：`requests` 新增 `request_id`、`upstream_latency_ms`、`error_code`、`vkey_name`、`grp` 列；`/api/monitor/summary` 返回 `latency{p50,p95,p99}`、`errorRate`、`perKey`。

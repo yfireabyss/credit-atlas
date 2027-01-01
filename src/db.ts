@@ -169,6 +169,92 @@ export function initSchema(): void {
     data TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL DEFAULT ''
   )`)
+  // ---------------- 0.3.0 补齐：渠道 / 熔断 / Key 生命周期 / 审计 / 计费 ----------------
+  d.exec(`CREATE TABLE IF NOT EXISTS channels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'dsh_plugin',
+    provider_id TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
+    credentials_ref TEXT NOT NULL DEFAULT '',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    groups_json TEXT NOT NULL DEFAULT '["default"]',
+    priority INTEGER NOT NULL DEFAULT 100,
+    weight REAL NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    health_status TEXT NOT NULL DEFAULT 'unknown',
+    health_latency_ms INTEGER NOT NULL DEFAULT 0,
+    last_probe_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS circuit_state (
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    open_until_ms INTEGER NOT NULL DEFAULT 0,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, model_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS virtual_keys_meta (
+    id TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    quota REAL NOT NULL DEFAULT 0,
+    used_quota REAL NOT NULL DEFAULT 0,
+    allowed_models_json TEXT NOT NULL DEFAULT '[]',
+    grp TEXT NOT NULL DEFAULT 'default',
+    ip_allowlist_json TEXT NOT NULL DEFAULT '[]',
+    rate_limit_rpm INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS billing_plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    price REAL NOT NULL DEFAULT 0,
+    quota REAL NOT NULL DEFAULT 0,
+    days INTEGER NOT NULL DEFAULT 30,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS group_rates (
+    grp TEXT NOT NULL,
+    model_id TEXT NOT NULL DEFAULT '*',
+    multiplier REAL NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (grp, model_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS user_groups (
+    username TEXT PRIMARY KEY,
+    grp TEXT NOT NULL DEFAULT 'default',
+    plan_id TEXT NOT NULL DEFAULT '',
+    plan_expires_at INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS usage_daily (
+    day TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    requests INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    credits REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, username, model)
+  )`)
+  // requests 表补列（请求追踪 / 审计）
+  for (const col of ["request_id TEXT NOT NULL DEFAULT ''", "upstream_latency_ms INTEGER NOT NULL DEFAULT 0", "error_code TEXT NOT NULL DEFAULT ''", "vkey_name TEXT NOT NULL DEFAULT ''", "grp TEXT NOT NULL DEFAULT ''"]) {
+    try { d.exec(`ALTER TABLE requests ADD COLUMN ${col}`) } catch { /* 已存在 */ }
+  }
   d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
     section TEXT NOT NULL,
     entry_key TEXT NOT NULL,
