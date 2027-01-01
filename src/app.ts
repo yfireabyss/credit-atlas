@@ -20,6 +20,8 @@ import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, 
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
 import { listChannelKeys, saveChannelKey, deleteChannelKey, syncModelMetadata, getAffinity, setAffinity } from './relay-enhance.js'
+import { enroll2fa, verify2faEnroll, disable2fa, is2faEnabled, listRequestPolicies, saveRequestPolicy, deleteRequestPolicy, aggregateMetrics, createBackup, listBackups, restoreBackup } from './security-extra.js'
+import { listSubscriptions, createSubscription, walletTransactions, topupWallet, listUserGroups, saveUserGroup, usageRankings } from './commerce-extra.js'
 import { createRedemptionCodes, listRedemptionCodes, redeemCode, listNotifications, createNotification, markNotificationRead, createSystemTask, listSystemTasks, runSystemTasks } from './ops-Commerce.js'
 import { parsePageQuery, paginate } from './pagination.js'
 import { handlePluginRoute, getShimRoutes } from './webserver-shim.js'
@@ -1283,6 +1285,85 @@ export function buildApp(): FastifyInstance {
     const b = (req.body || {}) as any
     setAffinity(String(b.token_id || ''), String(b.model || ''), String(b.channel_id || ''), Number(b.ttl_ms || 300000))
     return { ok: true }
+  })
+
+  // ---- 0.4.0 Sprint-4：2FA / 请求策略 / 性能监控 / 备份 ----
+  app.get('/api/auth/2fa/status', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return { enabled: is2faEnabled(id.username) }
+  })
+  app.post('/api/auth/2fa/enroll', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return enroll2fa(id.username)
+  })
+  app.post('/api/auth/2fa/verify', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return verify2faEnroll(id.username, String((req.body as any)?.code || ''))
+  })
+  app.post('/api/auth/2fa/disable', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return disable2fa(id.username, String((req.body as any)?.code || ''))
+  })
+  app.get('/api/request-policies', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return paginate(listRequestPolicies(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/request-policies', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return saveRequestPolicy(req.body || {}, id.username)
+  })
+  app.delete('/api/request-policies/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { ok: deleteRequestPolicy(String((req.params as any).id)) }
+  })
+  app.get('/api/performance/metrics', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { data: aggregateMetrics(Number((req.query as any).minutes || 60)) }
+  })
+  app.get('/api/backup', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { data: listBackups() }
+  })
+  app.post('/api/backup', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return createBackup(String((req.body as any)?.note || ''))
+  })
+  app.post('/api/backup/restore', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return restoreBackup(String((req.body as any)?.id || ''))
+  })
+
+  // ---- 0.4.0 Sprint-3：订阅 / 钱包 / 用户组 / 排行 ----
+  app.get('/api/subscriptions', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return paginate(listSubscriptions(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/subscriptions', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return createSubscription(req.body || {})
+  })
+  app.get('/api/wallet/transactions', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    const username = id.role === 'superadmin' ? String((req.query as any).username || '') : id.username
+    return paginate(walletTransactions(username), parsePageQuery(req.query as any))
+  })
+  app.post('/api/wallet/topup', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    return topupWallet(String(b.username || ''), Number(b.delta || 0), String(b.reason || ''), id.username)
+  })
+  app.get('/api/user-groups', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return paginate(listUserGroups(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/user-groups', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    return saveUserGroup(String(b.grp || ''), String(b.model_id || ''), Number(b.multiplier || 1))
+  })
+  app.get('/api/analytics/rankings', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return usageRankings(Number((req.query as any).days || 7))
   })
 
   // ---- 0.4.0 Sprint-3/4：兑换码 / 通知 / 系统任务 ----

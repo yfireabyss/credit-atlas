@@ -86,9 +86,9 @@ function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { P
 const NAV_TOPS = [
   { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'availability', 'health', 'logs'] },
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'vkeys', 'billing', 'blocks', 'audit'] },
-  { id: 'commerce',   title: '运营与商业', icon: 'M2 4h12v10H2zM5 8h6', items: ['redemptions', 'notifications', 'system-tasks'] },
+  { id: 'commerce',   title: '运营与商业', icon: 'M2 4h12v10H2zM5 8h6', items: ['redemptions', 'commerce', 'notifications', 'system-tasks'] },
   { id: 'plugins',    title: '插件与工具', icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
-  { id: 'docs',       title: '系统与设置', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
+  { id: 'docs',       title: '系统与设置', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security', 'ops-center'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
 const TAB_STORE = 'atlas_tabs'
@@ -1995,6 +1995,97 @@ addPage('system-tasks', '系统任务', async (main) => {
     { t: '创建时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
   ], {}, { prefKey: 'system-tasks' })
   await load()
+})
+// ---------------- 0.4.0 订阅/钱包/用户组/排行/策略/性能/备份 ----------------
+addPage('commerce', '订阅与钱包', async (main) => {
+  main.innerHTML = `<div class="modal-tabs" id="cm-tabs"><button class="on" data-cm="sub">订阅</button><button data-cm="wallet">钱包流水</button><button data-cm="grp">用户组倍率</button><button data-cm="rank">用量排行</button></div><div id="cm-body" style="margin-top:10px"></div>`
+  let cur = 'sub'
+  const subP = loadPref('v040_subs', { page: 1, size: 15 }), walP = loadPref('v040_wallet', { page: 1, size: 15 }), grpP = loadPref('v040_grp', { page: 1, size: 15 })
+  const draw = () => {
+    document.querySelectorAll('#cm-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.cm === cur))
+    if (cur === 'sub') {
+      $('#cm-body').innerHTML = `<div class="card"><div class="row" style="gap:8px;align-items:flex-end"><input id="sb-u" placeholder="用户名" style="width:160px"><input id="sb-q" type="number" value="100" placeholder="额度" style="width:120px"><input id="sb-d" type="number" value="30" placeholder="天数" style="width:100px"><button class="btn primary" id="sb-add">创建订阅</button></div><div id="sb-list" style="margin-top:8px"></div></div>`
+      $('#sb-add').onclick = async () => { try { await api('/api/subscriptions', { method: 'POST', body: { username: $('#sb-u').value.trim(), quota: Number($('#sb-q').value), days: Number($('#sb-d').value) } }); toast('已创建'); draw() } catch (e) { toast(e.message) } }
+      renderServerTable($('#sb-list'), subP, '/api/subscriptions', [
+        { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` }, { t: '用户', f: (r) => esc(r.username) },
+        { t: '套餐', f: (r) => esc(r.plan_id || '自定义') }, { t: '额度', f: (r) => fmt(r.quota) },
+        { t: '已用', f: (r) => fmt(r.used_quota) }, { t: '到期', f: (r) => esc(String(r.ends_at || '').slice(0, 10)) },
+        { t: '状态', f: (r) => `<span class="badge ok">${esc(r.status)}</span>` },
+      ], {}, { prefKey: 'v040_subs' })
+    } else if (cur === 'wallet') {
+      $('#cm-body').innerHTML = `<div class="card"><div class="row" style="gap:8px;align-items:flex-end"><input id="wt-u" placeholder="用户名" style="width:160px"><input id="wt-d" type="number" value="100" placeholder="变动额度" style="width:120px"><input id="wt-r" placeholder="原因" style="width:240px"><button class="btn primary" id="wt-add">调整额度</button></div><div id="wt-list" style="margin-top:8px"></div></div>`
+      $('#wt-add').onclick = async () => { try { await api('/api/wallet/topup', { method: 'POST', body: { username: $('#wt-u').value.trim(), delta: Number($('#wt-d').value), reason: $('#wt-r').value.trim() } }); toast('已调整'); draw() } catch (e) { toast(e.message) } }
+      renderServerTable($('#wt-list'), walP, '/api/wallet/transactions', [
+        { t: '时间', f: (r) => esc(String(r.created_at || '').replace('T', ' ').slice(0, 19)) },
+        { t: '用户', f: (r) => esc(r.username) }, { t: '变动', f: (r) => `<span class="${Number(r.delta) >= 0 ? 'badge ok' : 'badge'}">${r.delta >= 0 ? '+' : ''}${esc(r.delta)}</span>` },
+        { t: '余额', f: (r) => fmt(r.balance_after) }, { t: '原因', f: (r) => esc(r.reason || '') }, { t: '操作人', f: (r) => esc(r.actor || '') },
+      ], {}, { prefKey: 'v040_wallet' })
+    } else if (cur === 'grp') {
+      $('#cm-body').innerHTML = `<div class="card"><div class="row" style="gap:8px;align-items:flex-end"><input id="gp-g" value="default" placeholder="分组" style="width:140px"><input id="gp-m" value="*" placeholder="模型（*=全部）" style="width:160px"><input id="gp-x" type="number" step="0.01" value="1" placeholder="倍率" style="width:100px"><button class="btn primary" id="gp-add">保存分组倍率</button></div><div id="gp-list" style="margin-top:8px"></div></div>`
+      $('#gp-add').onclick = async () => { try { await api('/api/user-groups', { method: 'POST', body: { grp: $('#gp-g').value.trim(), model_id: $('#gp-m').value.trim(), multiplier: Number($('#gp-x').value) } }); toast('已保存'); draw() } catch (e) { toast(e.message) } }
+      renderServerTable($('#gp-list'), grpP, '/api/user-groups', [
+        { t: '分组', f: (r) => esc(r.grp) }, { t: '倍率条数', f: (r) => r.rates }, { t: '平均倍率', f: (r) => Number(r.avg_multiplier || 0).toFixed(2) },
+      ], {}, { prefKey: 'v040_grp' })
+    } else {
+      api('/api/analytics/rankings?days=7').then(async (r) => {
+        $('#cm-body').innerHTML = `<div class="grid g3">
+          ${['users','models','providers'].map((k) => `<div class="card"><h3 style="margin:0 0 6px">${k === 'users' ? '用户排行' : k === 'models' ? '模型排行' : '供应商排行'}</h3>
+          <table><thead><tr><th>名称</th><th>请求</th><th>积分</th></tr></thead><tbody>${(r[k] || []).map((x) => `<tr><td><code>${esc(x.name || '—')}</code></td><td>${fmt(x.requests)}</td><td>${fmt(x.credit)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">暂无</td></tr>'}</tbody></table></div>`).join('')}
+        </div>`
+      }).catch((e) => { $('#cm-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    }
+  }
+  document.querySelectorAll('#cm-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.cm; draw() })
+  draw()
+})
+
+addPage('ops-center', '策略与运维', async (main) => {
+  main.innerHTML = `<div class="modal-tabs" id="op-tabs"><button class="on" data-op="policy">请求策略</button><button data-op="perf">性能监控</button><button data-op="backup">备份恢复</button><button data-op="2fa">双因素认证</button></div><div id="op-body" style="margin-top:10px"></div>`
+  let cur = 'policy'
+  const polP = loadPref('v040_pol', { page: 1, size: 15 })
+  const draw = () => {
+    document.querySelectorAll('#op-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.op === cur))
+    if (cur === 'policy') {
+      $('#op-body').innerHTML = `<div class="card"><div class="row" style="gap:8px;align-items:flex-end"><input id="pl-t" placeholder="目标（* = 全部）" value="*" style="width:160px"><input id="pl-j" placeholder='策略 JSON，如 {"max_tokens":32000}' style="width:420px"><button class="btn primary" id="pl-add">新增策略</button></div><div id="pl-list" style="margin-top:8px"></div></div>`
+      $('#pl-add').onclick = async () => { try { await api('/api/request-policies', { method: 'POST', body: { scope: 'global', target: $('#pl-t').value.trim(), policy: JSON.parse($('#pl-j').value || '{}') } }); toast('已保存'); draw() } catch (e) { toast(e.message) } }
+      renderServerTable($('#pl-list'), polP, '/api/request-policies', [
+        { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` }, { t: '范围', f: (r) => esc(r.scope) }, { t: '目标', f: (r) => esc(r.target) },
+        { t: '策略', f: (r) => `<code>${esc(String(r.policy_json || '').slice(0, 100))}</code>` },
+        { t: '优先级', f: (r) => r.priority }, { t: '状态', f: (r) => `<span class="badge ${r.enabled ? 'ok' : ''}">${r.enabled ? '启用' : '停用'}</span>` },
+        { t: '操作', f: (r) => `<button class="btn danger" data-pl-del="${esc(r.id)}">删除</button>` },
+      ], {}, { prefKey: 'v040_pol', onRendered: (rows, root) => root.querySelectorAll('[data-pl-del]').forEach((b) => b.onclick = async () => { try { await api('/api/request-policies/' + encodeURIComponent(b.dataset.plDel), { method: 'DELETE' }); toast('已删除'); draw() } catch (e) { toast(e.message) } }) })
+    } else if (cur === 'perf') {
+      api('/api/performance/metrics?minutes=60').then((r) => {
+        const rows = r.data || []
+        $('#op-body').innerHTML = `<div class="card"><h3 style="margin:0 0 6px">近 60 分钟性能（按 provider × model）</h3>
+          <table><thead><tr><th>供应商</th><th>模型</th><th>请求</th><th>错误率</th><th>平均耗时 ms</th><th>Tokens</th><th>积分</th></tr></thead><tbody>${rows.map((x) => `<tr>
+          <td>${esc(x.provider)}</td><td><code>${esc(x.model)}</code></td><td>${fmt(x.requests)}</td>
+          <td>${(Number(x.error_rate || 0) * 100).toFixed(1)}%</td><td>${fmt(x.avg_latency_ms)}</td>
+          <td>${fmt((x.input_tokens || 0) + (x.output_tokens || 0))}</td><td>${fmt(x.credit)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无数据</td></tr>'}</tbody></table></div>`
+      }).catch((e) => { $('#op-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    } else if (cur === 'backup') {
+      api('/api/backup').then((r) => {
+        const rows = r.data || []
+        $('#op-body').innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">数据备份（不覆盖现有数据）</h3><button class="btn primary" id="bk-make">立即备份</button></div>
+          <div style="margin-top:8px"><table><thead><tr><th>ID</th><th>大小</th><th>备注</th><th>时间</th><th>操作</th></tr></thead><tbody>${rows.map((x) => `<tr>
+          <td><code>${esc(x.id)}</code></td><td>${fmt(x.bytes)} B</td><td>${esc(x.note || '')}</td>
+          <td>${esc(String(x.created_at || '').replace('T',' ').slice(0,19))}</td>
+          <td><button class="btn danger" data-bk-restore="${esc(x.id)}">恢复</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">暂无备份</td></tr>'}</tbody></table></div></div>`
+        $('#bk-make').onclick = async () => { try { await api('/api/backup', { method: 'POST', body: {} }); toast('备份已创建'); draw() } catch (e) { toast(e.message) } }
+        $('#op-body').querySelectorAll('[data-bk-restore]').forEach((b) => b.onclick = () => confirmDialog('恢复备份 ' + b.dataset.bkRestore + '？当前数据库将被替换为该副本', async () => { try { await api('/api/backup/restore', { method: 'POST', body: { id: b.dataset.bkRestore } }); toast('已恢复，请刷新页面') } catch (e) { toast(e.message) } }))
+      }).catch((e) => { $('#op-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    } else {
+      api('/api/auth/2fa/status').then((s) => {
+        $('#op-body').innerHTML = `<div class="card"><h3 style="margin:0 0 8px">TOTP 双因素认证</h3><div class="muted" style="margin-bottom:8px">当前状态：${s.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">未启用</span>'}</div>
+          <div class="row" style="gap:8px"><button class="btn primary" id="tf-enroll">生成密钥</button><input id="tf-code" placeholder="6 位验证码" style="width:140px"><button class="btn" id="tf-verify">启用/关闭验证</button></div>
+          <div id="tf-out" style="margin-top:10px"></div></div>`
+        $('#tf-enroll').onclick = async () => { try { const r = await api('/api/auth/2fa/enroll', { method: 'POST' }); $('#tf-out').innerHTML = `<div class="muted">密钥：<code>${esc(r.secret)}</code></div><pre style="background:var(--line-soft);padding:8px;border-radius:6px">${esc(r.otpauth_uri)}</pre><div class="muted">恢复码：${esc((r.recovery_codes || []).join(', '))}</div>` } catch (e) { toast(e.message) } }
+        $('#tf-verify').onclick = async () => { try { const r = await api(s.enabled ? '/api/auth/2fa/disable' : '/api/auth/2fa/verify', { method: 'POST', body: { code: $('#tf-code').value.trim() } }); toast(r.ok ? '成功' : (r.error || '失败')); draw() } catch (e) { toast(e.message) } }
+      }).catch((e) => { $('#op-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    }
+  }
+  document.querySelectorAll('#op-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.op; draw() })
+  draw()
 })
 // ---------------- 路由 ----------------
 async function boot() {
