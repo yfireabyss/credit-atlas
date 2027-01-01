@@ -5,21 +5,21 @@
 import { db, nowIso } from './db.js'
 
 export interface PublicRoute { provider: string; model_id: string }
-export interface PublicModel { id: string; name: string; exposed: boolean; routes: PublicRoute[]; updated_at?: string }
+export interface PublicModel { id: string; name: string; exposed: boolean; routes: PublicRoute[]; updated_at?: string; auto_source?: string; manual_override?: boolean; note?: string }
 
 function routesOf(id: string): PublicRoute[] {
   return db().prepare('SELECT provider, model_id FROM public_model_routes WHERE public_id = ? ORDER BY ord ASC').all(id) as any[]
 }
 
 export function listPublicModels(): PublicModel[] {
-  const rows = db().prepare('SELECT id, name, exposed, updated_at FROM public_models ORDER BY id ASC').all() as any[]
-  return rows.map((r) => ({ id: r.id, name: r.name || r.id, exposed: !!Number(r.exposed), updated_at: r.updated_at, routes: routesOf(r.id) }))
+  const rows = db().prepare('SELECT id, name, exposed, updated_at, auto_source, manual_override, note FROM public_models ORDER BY id ASC').all() as any[]
+  return rows.map((r) => ({ id: r.id, name: r.name || r.id, exposed: !!Number(r.exposed), updated_at: r.updated_at, auto_source: r.auto_source || '', manual_override: !!Number(r.manual_override), note: r.note || '', routes: routesOf(r.id) }))
 }
 
 export function getPublicModel(id: string): PublicModel | null {
-  const r = db().prepare('SELECT id, name, exposed, updated_at FROM public_models WHERE id = ?').get(id) as any
+  const r = db().prepare('SELECT id, name, exposed, updated_at, auto_source, manual_override, note FROM public_models WHERE id = ?').get(id) as any
   if (!r) return null
-  return { id: r.id, name: r.name || r.id, exposed: !!Number(r.exposed), updated_at: r.updated_at, routes: routesOf(r.id) }
+  return { id: r.id, name: r.name || r.id, exposed: !!Number(r.exposed), updated_at: r.updated_at, auto_source: r.auto_source || '', manual_override: !!Number(r.manual_override), note: r.note || '', routes: routesOf(r.id) }
 }
 
 export function savePublicModel(input: { id: string; name?: string; exposed?: boolean; routes?: PublicRoute[] }, by = ''): PublicModel {
@@ -30,9 +30,13 @@ export function savePublicModel(input: { id: string; name?: string; exposed?: bo
   const existing = getPublicModel(id)
   const name = input.name !== undefined ? String(input.name) : (existing?.name || id)
   const exposed = input.exposed !== undefined ? input.exposed : (existing?.exposed ?? true)
-  d.prepare(`INSERT INTO public_models (id, name, exposed, updated_by, updated_at) VALUES (?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, exposed=excluded.exposed, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
-    .run(id, name, exposed ? 1 : 0, by, now)
+  const autoSource = (input as any).auto_source !== undefined ? String((input as any).auto_source || '') : (existing?.auto_source || '')
+  const note = (input as any).note !== undefined ? String((input as any).note || '') : (existing?.note || '')
+  const manual = (input as any).manual_override !== undefined ? ((input as any).manual_override ? 1 : 0) : (existing?.manual_override ? 1 : 0)
+  d.prepare(`INSERT INTO public_models (id, name, exposed, updated_by, updated_at, auto_source, manual_override, note) VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name, exposed=excluded.exposed, updated_by=excluded.updated_by, updated_at=excluded.updated_at,
+      auto_source=excluded.auto_source, manual_override=excluded.manual_override, note=excluded.note`)
+    .run(id, name, exposed ? 1 : 0, by, now, autoSource, manual, note)
   if (input.routes !== undefined) {
     d.prepare('DELETE FROM public_model_routes WHERE public_id = ?').run(id)
     const seen = new Set<string>()
@@ -75,4 +79,85 @@ export function autoDeclareDshModels(models: any[], by = ''): { created: number;
     created++
   }
   return { created, total: groups.size }
+}
+
+
+// ---------------- 免费模型自动声明与动态同步（0.3.0 补齐） ----------------
+export interface FreeModel { provider: string; modelId: string; name: string; creditMultiplier: number }
+
+/** 从运行时模型清单提取免费模型：creditMultiplier 严格等于 0 才算免费（WB 插件口径）。 */
+export function freeModelsOf(models: any[]): FreeModel[] {
+  const out: FreeModel[] = []
+  const seen = new Set<string>()
+  for (const m of models || []) {
+    const cm = m && (m.creditMultiplier !== undefined ? m.creditMultiplier : m.credit_multiplier)
+    if (cm === undefined || cm === null) continue
+    if (Number(cm) !== 0) continue
+    const provider = String(m?.provider || '')
+    const modelId = String(m?.id || m?.model || '')
+    if (!provider || !modelId) continue
+    const key = provider + '\u0000' + modelId
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ provider, modelId, name: String(m?.name || m?.title || modelId), creditMultiplier: 0 })
+  }
+  return out
+}
+
+export function freePublicId(modelId: string): string {
+  const base = String(modelId || '').replace(/-free$/i, '')
+  return `${base}-free`
+}
+
+/**
+ * 同步免费模型到对外声明：
+ * - 新出现的免费模型 → 自动声明 `<模型ID>-free`，名称带「（免费）」，备注「免费模型，自动同步」
+ * - 不再免费的自动声明 → 取消声明（exposed=false），保留记录以便后续恢复
+ * - 用户手动改过的（manual_override=1）→ 不动
+ * - 同名手工声明（auto_source=''）→ 不覆盖
+ */
+export function syncFreeModels(runtimeModels: any[], by = ''): { freeCount: number; created: number; updated: number; revoked: number; skipped: number; free: FreeModel[] } {
+  const free = freeModelsOf(runtimeModels)
+  const freeByPublicId = new Map<string, FreeModel>()
+  for (const f of free) {
+    // 同一模型 ID 多平台都免费时合并为候选链；以外层公开 ID 为主键
+    const pid = freePublicId(f.modelId)
+    if (!freeByPublicId.has(pid)) freeByPublicId.set(pid, f)
+  }
+  // 按 publicId 聚合全部免费平台
+  const groups = new Map<string, FreeModel[]>()
+  for (const f of free) {
+    const pid = freePublicId(f.modelId)
+    if (!groups.has(pid)) groups.set(pid, [])
+    groups.get(pid)!.push(f)
+  }
+  let created = 0, updated = 0, revoked = 0, skipped = 0
+  const now = nowIso()
+  const all = listPublicModels()
+  // 1) 新出现 / 仍需的免费模型
+  for (const [pid, fs] of groups) {
+    const existing = getPublicModel(pid)
+    const routes = fs.map((f) => ({ provider: f.provider, model_id: f.modelId }))
+    if (existing) {
+      if (existing.auto_source !== 'free') { skipped++; continue }
+      if (existing.manual_override) { skipped++; continue }
+      const sameRoutes = existing.routes.length === routes.length && existing.routes.every((r, i) => r.provider === routes[i].provider && r.model_id === routes[i].model_id)
+      if (existing.exposed === true && sameRoutes) continue
+      savePublicModel({ id: pid, name: existing.name, exposed: true, routes, auto_source: 'free', manual_override: false, note: existing.note || '免费模型（creditMultiplier=0），自动同步' } as any, by)
+      updated++
+    } else {
+      savePublicModel({ id: pid, name: (fs[0].name || fs[0].modelId) + '-free', exposed: true, routes, auto_source: 'free', manual_override: false, note: '免费模型（creditMultiplier=0），自动同步' } as any, by)
+      created++
+    }
+  }
+  // 2) 不再免费的自动声明 → 取消声明
+  for (const pm of all) {
+    if (pm.auto_source !== 'free') continue
+    if (pm.manual_override) { skipped++; continue }
+    if (freeByPublicId.has(pm.id)) continue
+    if (pm.exposed === false) continue
+    savePublicModel({ id: pm.id, name: pm.name, exposed: false, routes: pm.routes, auto_source: 'free', manual_override: false, note: '已不再免费，自动撤销声明' } as any, by)
+    revoked++
+  }
+  return { freeCount: free.length, created, updated, revoked, skipped, free }
 }

@@ -26,7 +26,7 @@ import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
 import { availabilityOverview, isModelAvailable, probeAvailability, resetAvailability, setModelAvailability, setAccountAvailability, markModelFailure, reapExpired, startRecoveryScheduler } from './availability.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
-import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
+import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel, syncFreeModels, freeModelsOf } from './public-models.js'
 import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
 import { DEFAULT_ADMIN_PASS, bootstrapState, isBootstrapDone, setMustChangePassword } from './bootstrap.js'
 import { completeBootstrap } from './seed.js'
@@ -563,13 +563,38 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     return { data: listPublicModels() }
   })
+  // ---- 免费模型自动同步（WB 等平台 creditMultiplier===0 的模型自动声明为 `<id>-free`）----
+  app.get('/api/models/free', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    const free = freeModelsOf(st.models || [])
+    return { free, count: free.length, refreshedAt: (st as any).refreshedAt || '', models: (st.models || []).length }
+  })
+  app.post('/api/public-models/sync-free', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus, refreshAndSyncFree } = await import('./dsh-runtime.js')
+    // 刷新运行时模型后重新同步（若运行时未就绪则用已有模型）
+    let r: any
+    try { r = await refreshAndSyncFree(id.username) } catch { r = null }
+    if (!r) {
+      const st = dshRuntimeStatus()
+      r = syncFreeModels(st.models || [], id.username)
+    }
+    auditWrite(id.username, 'models.sync_free', '', JSON.stringify({ freeCount: r.freeCount, created: r.created, revoked: r.revoked }))
+    return { ok: true, ...r }
+  })
   app.post('/api/public-models', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
     try {
       const routes = Array.isArray(b.routes) ? b.routes.map((r: any) => ({ provider: String(r.provider || ''), model_id: String(r.model_id || '') })) : undefined
-      const model = savePublicModel({ id: String(b.id || ''), name: b.name !== undefined ? String(b.name) : undefined, exposed: b.exposed !== undefined ? b.exposed === true : undefined, routes }, id.username)
+      const prev = getPublicModel(String(b.id || ''))
+      const manual = prev && prev.auto_source === 'free' ? true : undefined
+      const model = savePublicModel({ id: String(b.id || ''), name: b.name !== undefined ? String(b.name) : undefined, exposed: b.exposed !== undefined ? b.exposed === true : undefined, routes, manual_override: manual } as any, id.username)
       return { ok: true, model }
     } catch (e: any) { reply.code(400); return { error: e.message } }
   })

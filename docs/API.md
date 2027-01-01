@@ -167,3 +167,12 @@
 - **并行恢复线**：`reapExpired()` 把所有 `next_retry_at <= now` 的不可用行自动放回可用清单（清空 kind/失败计数），并在 `buildApp()` 中由 30s 间隔的调度器周期执行；读取与选路前也会惰性执行一次。成功调用 (`setModelAvailability(..., 'available')`) 同样清除这些字段。
 - **换平台线**：`/v1/chat/completions` 对外声明模型的候选链按策略（`priority` 默认原序）依次尝试：某平台失败即标记不可用并切到下一个平台；全部失败返回 503 `model_unavailable`。
 - 接口：`GET /api/availability/overview` 的不可用行新增 `kind / unavailable_since / next_retry_at / retry_note / fail_count / recoverable / remaining_ms`；`POST /api/availability/probe` 失败也走同一分类；`POST /api/availability/reset` 清空清单。
+
+### 免费模型自动声明与动态同步（0.3.0 新增）
+- **判定口径**：`creditMultiplier === 0` 严格等于 0 才是免费（来自运行时 `llm.listModels` / WB 插件目录）；倍率缺失或 >0 均不算免费。
+- **自动声明**：`syncFreeModels()` 为每个免费模型创建对外模型 `<模型ID>-free`（名称带 `-free` 后缀、备注「免费模型（creditMultiplier=0），自动同步」、`exposed=true`、路由指向对应 `provider + model_id`）；多平台同一模型免费时合并为候选链。`auto_source='free'` 标记自动声明，`manual_override=1` 标记用户手动改过（尊重用户，不再自动改）。
+- **动态调整**：每次同步（运行时启动、DSH 模型刷新、手动刷新）都会：新免费 → 自动声明；不再免费 → 自动撤销（`exposed=false`，保留记录）；手工声明的同名模型不覆盖；手工改过的自动声明不撤销。
+- **刷新周期**：`startModelRefreshScheduler(6)` 每 6 小时调用 `refreshAndSyncFree()`；WB 插件自身 `multiplierRefreshHours` 默认 6 小时。`refreshDshModels()` 完成后自动同步免费模型。
+- **倍率**：`effectiveMultiplier('<id>-free')` 返回 0（除非用户在 `model_rates` 中显式覆盖）。
+- **接口**：`GET /api/models/free`（admin+，当前免费模型清单与上次刷新时间）、`POST /api/public-models/sync-free`（admin+，立即刷新并同步），`GET /api/public-models` 每项返回 `auto_source / manual_override / note`。
+- **前端**：模型管理页「同步免费模型」按钮 + 免费模型计数与刷新时间；对外声明模型列表对自动免费项显示「免费·自动」徽标。

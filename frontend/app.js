@@ -160,7 +160,7 @@ addPage('models', '模型管理', async (main) => {
     <div class="card">
       <div class="row" style="justify-content:space-between">
         <h2 style="margin:0">对外声明模型</h2>
-        <div class="row"><button class="btn primary" id="pm-auto">自动挡：声明全部上游模型</button><button class="btn" id="pm-new">新建对外模型</button></div>
+        <div class="row"><button class="btn primary" id="pm-auto">自动挡：声明全部上游模型</button><button class="btn" id="pm-sync-free">同步免费模型（creditMultiplier=0）</button><button class="btn" id="pm-new">新建对外模型</button><span class="muted" id="pm-free-meta"></span></div>
       </div>
       <div id="pm-list" style="margin-top:10px"></div>
     </div>
@@ -183,7 +183,7 @@ addPage('models', '模型管理', async (main) => {
   function renderList() {
     const rows = pubRes.data || []
     $('#pm-list').innerHTML = rows.length ? `<table><thead><tr><th>对外 ID</th><th>显示名</th><th>候选链（按序）</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((pm) => `<tr>
-      <td><code>${esc(pm.id)}</code></td><td>${esc(pm.name)}</td>
+      <td><code>${esc(pm.id)}</code>${pm.auto_source === 'free' ? ' <span class="badge ok">免费·自动</span>' : ''}${pm.manual_override ? ' <span class="badge">已手改</span>' : ''}</td><td>${esc(pm.name)}</td>
       <td>${pm.routes.length ? pm.routes.map((r, i) => `<span class="badge">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') : '<span class="muted">未配置</span>'}</td>
       <td>${pm.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
       <td>
@@ -285,6 +285,15 @@ addPage('models', '模型管理', async (main) => {
   }
   $('#pm-new').onclick = () => openEditor(null)
   renderList(); renderDsh(); renderPlatform(); bindLegacy()
+  const sfBtn = document.getElementById('pm-sync-free')
+  if (sfBtn) sfBtn.onclick = async () => {
+    try { const r = await api('/api/public-models/sync-free', { method: 'POST' }); toast(`免费模型 ${r.freeCount} 个：新增 ${r.created} 更新 ${r.updated} 撤销 ${r.revoked}`); loadView() } catch (e) { toast(e.message) }
+  }
+  try {
+    const f = await api('/api/models/free')
+    const el2 = document.getElementById('pm-free-meta')
+    if (el2) el2.textContent = `当前免费模型 ${f.count} 个` + (f.refreshedAt ? ` · 上次刷新 ${String(f.refreshedAt).replace('T',' ').slice(0,19)}` : '')
+  } catch {}
 })
 
 // ---------------- 用户与积分 ----------------

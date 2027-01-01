@@ -7,6 +7,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { settings } from './config.js'
 import { dshProfileDir, ensureDshProfile, listBundles } from './dsh-host.js'
+import { nowIso } from './db.js'
 
 export interface DshModelInfo {
   provider: string
@@ -133,9 +134,43 @@ export async function refreshDshModels(): Promise<DshState> {
       errors.push(`${pid}: ` + String(e?.message || e).slice(0, 120))
     }
   }
+  // 免费判定：creditMultiplier 严格等于 0（WB 插件口径）
+  for (const m of models) {
+    const cm = (m as any).creditMultiplier !== undefined ? (m as any).creditMultiplier : (m as any).credit_multiplier
+    ;(m as any).free = cm !== undefined && cm !== null && Number(cm) === 0
+    if (cm !== undefined && cm !== null) (m as any).creditMultiplier = Number(cm)
+  }
   state = { ...state, status: state.status === 'ready' ? 'ready' : state.status, providers, models, errors }
   ;(state as any).models = models
+  ;(state as any).refreshedAt = nowIso()
   return state
+}
+
+/** 刷新运行时模型并同步免费模型自动声明（供定时任务与手动刷新共用）。 */
+export async function refreshAndSyncFree(by = 'scheduler'): Promise<{ freeCount: number; created: number; updated: number; revoked: number; skipped: number; models: number }> {
+  const st = await refreshDshModels()
+  try {
+    const { syncFreeModels } = await import('./public-models.js')
+    const r = syncFreeModels(st.models || [], by)
+    return { ...r, models: (st.models || []).length }
+  } catch (e: any) {
+    return { freeCount: 0, created: 0, updated: 0, revoked: 0, skipped: 0, models: (st.models || []).length }
+  }
+}
+
+let modelRefreshTimer: any = null
+/** 免费模型周期刷新（默认 6 小时，可在 state_entries 用 model_refresh_hours 覆盖）。 */
+export function startModelRefreshScheduler(hours = 6): void {
+  if (modelRefreshTimer) return
+  const ms = Math.max(30 * 60 * 1000, Number(hours) * 3600 * 1000)
+  modelRefreshTimer = setInterval(() => { refreshAndSyncFree('scheduler').catch(() => {}) }, ms)
+  if (typeof modelRefreshTimer.unref === 'function') modelRefreshTimer.unref()
+}
+export function stopModelRefreshScheduler(): void {
+  if (modelRefreshTimer) { clearInterval(modelRefreshTimer); modelRefreshTimer = null }
+}
+export function modelRefreshStatus(): any {
+  return { refreshedAt: (state as any).refreshedAt || '', models: (state.models || []).length, freeModels: (state.models || []).filter((m: any) => m && m.free).length, schedulerRunning: !!modelRefreshTimer }
 }
 
 function linkIfMissing(source: string, target: string, log: string[]): void {
@@ -252,8 +287,9 @@ export async function startDshRuntime(): Promise<DshState> {
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
     state = { status: 'ready', bundles, profileDir, errors: log }
-    await refreshDshModels()
+    await refreshAndSyncFree('runtime-start')
     await seedPluginCatalogs(ctx, log)
+    startModelRefreshScheduler(6)
     if (log.length) state.errors = [...(state.errors || []), ...log]
     return state
   } catch (e: any) {

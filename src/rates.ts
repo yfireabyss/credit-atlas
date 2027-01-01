@@ -1,6 +1,7 @@
 /** 模型目录与积分倍率（0.3.0：用户侧只暴露模型，不暴露供应商）。 */
 import { db } from './db.js'
 import { getPlatform, type PlatformDoc } from './platform-state.js'
+import { db as _db } from './db.js'
 
 export function platformTag(platform: string): string {
   const p = String(platform || '').toLowerCase()
@@ -81,7 +82,12 @@ export function findCatalogItem(modelId: string, doc?: PlatformDoc): CatalogItem
 export function effectiveMultiplier(modelId: string, username?: string, doc?: PlatformDoc): number {
   const d = doc || getPlatform()
   const item = findCatalogItem(modelId, d)
-  const base = item ? item.multiplier : 1
+  // 免费模型（自动声明的 -free 对外模型）：默认倍率 0，除非用户显式在 model_rates 覆盖
+  let base = item ? item.multiplier : 1
+  try {
+    const pm = _db().prepare('SELECT auto_source FROM public_models WHERE id = ?').get(modelId) as any
+    if (pm && String(pm.auto_source || '') === 'free' && !item) base = 0
+  } catch { /* ignore */ }
   try {
     const rowUser = username
       ? (db().prepare('SELECT multiplier FROM model_rates WHERE model_id = ? AND username = ?').get(modelId, username) as any)

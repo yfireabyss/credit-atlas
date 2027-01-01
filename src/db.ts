@@ -112,8 +112,14 @@ export function initSchema(): void {
     name TEXT NOT NULL DEFAULT '',
     exposed INTEGER NOT NULL DEFAULT 1,
     updated_by TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    auto_source TEXT NOT NULL DEFAULT '',
+    manual_override INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT ''
   )`)
+  for (const col of ["auto_source TEXT NOT NULL DEFAULT ''", "manual_override INTEGER NOT NULL DEFAULT 0", "note TEXT NOT NULL DEFAULT ''"]) {
+    try { d.exec(`ALTER TABLE public_models ADD COLUMN ${col}`) } catch { /* 已存在 */ }
+  }
   d.exec(`CREATE TABLE IF NOT EXISTS public_model_routes (
     public_id TEXT NOT NULL,
     ord INTEGER NOT NULL,
