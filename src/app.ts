@@ -15,9 +15,10 @@ import {
 } from './security.js'
 import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
 import { addCredits, chargeUser, creditsLedger } from './credits.js'
-import { effectiveMultiplier, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
+import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
+import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -328,6 +329,51 @@ export function buildApp(): FastifyInstance {
   })
 
   // ---- DSH 宿主与插件市场 ----
+  // ---- 模型对外声明（模型管理） ----
+  app.get('/api/models/available', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const doc = getPlatform()
+    const platform = entriesOf(doc).map((e: any) => {
+      const bindings = e.bindings || {}
+      const p = Object.keys(bindings).find((k) => bindings[k] && bindings[k].enabled !== false) || Object.keys(bindings)[0] || ''
+      return { kind: 'platform', id: String(e.id), name: String(e.customName || e.name || e.id), provider: p, exposed: e.exposed !== false, multiplier: Number(e.multiplier ?? bindings[p]?.creditMultiplier ?? 1), contextWindow: bindings[p]?.contextWindow, maxTokens: bindings[p]?.maxTokens }
+    })
+    let dsh: any[] = []
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      if (st.status === 'ready' && Array.isArray(st.models)) {
+        dsh = st.models.map((m: any) => ({ kind: 'dsh', id: String(m.id || m.model || ''), name: String(m.name || m.title || m.id), provider: String(m.provider || ''), exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')), multiplier: 1, contextWindow: Number(m.contextWindow || m.context_length || 128000), maxTokens: Number(m.maxTokens || 8192) }))
+      }
+    } catch { /* ignore */ }
+    return { platform, dsh }
+  })
+
+  app.post('/api/models/exposure', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const kind = String(b.kind || 'dsh')
+    const exposed = b.exposed === true
+    if (kind === 'platform') {
+      const mid = String(b.id || '')
+      let found = false
+      updatePlatform((doc) => {
+        const e = (doc.models as any).entries.find((x: any) => x.id === mid || x.alias === mid)
+        if (e) { e.exposed = exposed; found = true }
+        return doc
+      })
+      if (!found) { reply.code(404); return { error: '模型不存在' } }
+      return { ok: true }
+    }
+    const provider = String(b.provider || '')
+    const model = String(b.id || '')
+    if (!provider || !model) { reply.code(400); return { error: '缺少 provider 或模型 id' } }
+    setDshModelExposed(provider, model, exposed, id.username)
+    return { ok: true }
+  })
+
   app.get('/api/dsh-host/bundles', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
@@ -401,7 +447,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const { dshRuntimeStatus } = await import('./dsh-runtime.js')
     const st = dshRuntimeStatus()
-    return { status: st.status, models: st.models || [] }
+    return { status: st.status, models: (st.models || []).map((m: any) => ({ ...m, exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')) })) }
   })
   app.get('/api/dsh-market', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -442,9 +488,11 @@ export function buildApp(): FastifyInstance {
         const seen = new Set(data.map((x: any) => x.id))
         for (const m of st.models) {
           const id = String(m.id || m.model || '')
+          const provider = String(m.provider || '')
           if (!id || seen.has(id)) continue
+          if (!isDshModelExposed(provider, id)) continue
           seen.add(id)
-          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: 1, context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192) })
+          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: effectiveMultiplier(id, owner, doc), context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192) })
         }
       }
     } catch { /* DSH 运行时不可用不影响 */ }
@@ -465,6 +513,7 @@ export function buildApp(): FastifyInstance {
     if (item) dshRoute = resolveDshRoute(model, item)
     else {
       dshRoute = resolveDshRoute(model, undefined)
+      if (dshRoute && !isDshModelExposed(dshRoute.provider, dshRoute.model)) dshRoute = null
       if (dshRoute) item = { id: model, name: model, displayName: model, provider: dshRoute.platform || dshRoute.provider, upstreamModel: dshRoute.model, multiplier: 1 }
     }
     if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }

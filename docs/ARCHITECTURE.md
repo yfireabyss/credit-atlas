@@ -51,3 +51,9 @@
 - 路由优先：`/v1/chat/completions` 解析模型后，若 `resolveDshRoute` 命中已注册 DSH provider（workbuddy / workbuddy-global / trae / minimaxcode / deepseek-*）且运行时 ready，则直接 `llm.stream(options)`；否则回退 `settings.upstreamBaseUrl` 转发；两者都无则 503 `upstream_not_configured`。
 - 流式：`text-delta/reasoning-delta/tool-call-delta` 转 OpenAI SSE chunk（含 `stream_options.include_usage` 与 `[DONE]`）；非流式聚合为 `chat.completion` JSON。`usage` 按 `(inputTokens+outputTokens)/1000 × 倍率` 扣积分并写 `requests`。
 - 启动播种：`startDshRuntime` 在 boot 后向模型插件 settings 播种 `lastCatalog`（workbuddy 两个 region / trae），否则 pi-ai profiles 无模型会报 `UNKNOWN_MODEL`；凭据通过 `syncDshCredentials` 从 `CRED_DIR`（workbuddy-vault、.workbuddy/.trae/.minimax 文件）软链进嵌入 DSH home。
+
+## 模型对外声明选择（模型管理）
+- 新增表 `dsh_model_exposure(provider, model_id, exposed, updated_by, updated_at)`：DSH 上游插件（workbuddy/trae/minimax 等）的模型**默认不对外声明**，管理员在「模型管理」页逐个放行。
+- `GET /api/models/available`（admin）：返回 `{platform:[平台模型含 exposed], dsh:[运行时模型含 exposed]}`。
+- `POST /api/models/exposure`（admin）：`{kind:'dsh'|'platform', provider, id, exposed}`；平台模型写 `platform.json` 的 `exposed`，DSH 模型写 `dsh_model_exposure`。
+- `GET /v1/models` 只列出已声明的模型；`POST /v1/chat/completions` 对未声明的 DSH-only 模型返回 404 `model_not_found`。用户侧响应仍不含供应商字段。

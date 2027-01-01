@@ -120,19 +120,40 @@ addPage('blocks', '封堵管理', async (main) => {
   await refresh()
 })
 
-// ---------------- 模型管理（暴露/倍率/别名） ----------------
+// ---------------- 模型管理（对外声明/倍率） ----------------
 addPage('models', '模型管理', async (main) => {
-  main.innerHTML = `<h1>模型管理</h1><div class="sub">对外只暴露模型名与倍率，不暴露上游供应商；后台映射可自由配置</div>
-    <div class="card"><h2>模型目录</h2><div id="md-list"></div></div>`
-  const r = await api('/api/models'); const rows = r.data || []
-  $('#md-list').innerHTML = rows.length ? `<table><thead><tr><th>对外模型 ID</th><th>名称</th><th>倍率</th><th>上下文</th><th>操作</th></tr></thead><tbody>${rows.map((m) => `<tr>
-    <td><code>${esc(m.id)}</code></td><td>${esc(m.displayName)}</td>
-    <td>x${esc(m.effectiveMultiplier)}</td><td>${esc(m.contextWindow || '')}</td>
-    <td><button class="btn" data-rate="${esc(m.id)}">改倍率</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无已暴露模型（在 platform.json 的 models.entries 中设置 exposed）</div>'
-  $('#md-list').querySelectorAll('[data-rate]').forEach((b) => b.onclick = async () => {
-    const v = prompt('新的倍率（数字）：', '1'); if (v === null) return
-    try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
-  })
+  main.innerHTML = `<h1>模型管理</h1><div class="sub">选择哪些上游模型对外声明；用户侧只暴露模型名与倍率，不暴露供应商；未声明的模型外部调用返回 404</div>
+    <div class="card"><h2>上游模型（DSH 插件）</h2><div id="md-dsh"></div></div>
+    <div class="card" style="margin-top:14px"><h2>平台模型目录</h2><div id="md-platform"></div></div>`
+  const r = await api('/api/models/available')
+  const dsh = r.dsh || [], platform = r.platform || []
+  const switchHtml = (kind, m) => `<button class="btn ${m.exposed ? 'danger' : 'primary'}" data-kind="${esc(kind)}" data-provider="${esc(m.provider || '')}" data-id="${esc(m.id)}" data-exposed="${m.exposed ? '1' : '0'}">${m.exposed ? '取消声明' : '对外声明'}</button>`
+  const renderDsh = () => {
+    $('#md-dsh').innerHTML = dsh.length ? `<table><thead><tr><th>对外模型 ID</th><th>名称</th><th>上游类型</th><th>上下文</th><th>状态</th><th>操作</th></tr></thead><tbody>${dsh.map((m) => `<tr>
+      <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${esc(m.provider)}</td><td>${esc(m.contextWindow || '')}</td>
+      <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
+      <td>${switchHtml('dsh', m)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">DSH 运行时未就绪或没有模型</div>'
+  }
+  const renderPlatform = () => {
+    $('#md-platform').innerHTML = platform.length ? `<table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>状态</th><th>操作</th></tr></thead><tbody>${platform.map((m) => `<tr>
+      <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>x${esc(m.multiplier)}</td>
+      <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
+      <td>${switchHtml('platform', m)} <button class="btn" data-rate="${esc(m.id)}">改倍率</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无平台模型</div>'
+  }
+  const bind = () => {
+    document.querySelectorAll('[data-kind]').forEach((b) => b.onclick = async () => {
+      const exposed = b.dataset.exposed !== '1'
+      try {
+        await api('/api/models/exposure', { method: 'POST', body: { kind: b.dataset.kind, provider: b.dataset.provider, id: b.dataset.id, exposed } })
+        toast(exposed ? '已对外声明' : '已取消声明'); loadView()
+      } catch (e) { toast(e.message) }
+    })
+    document.querySelectorAll('[data-rate]').forEach((b) => b.onclick = async () => {
+      const v = prompt('新的倍率（数字）：', '1'); if (v === null) return
+      try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
+    })
+  }
+  renderDsh(); renderPlatform(); bind()
 })
 
 // ---------------- 用户与积分 ----------------

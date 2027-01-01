@@ -83,6 +83,14 @@ export function initSchema(): void {
     ord INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT ''
   )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS dsh_model_exposure (
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    exposed INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, model_id)
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key_id TEXT NOT NULL DEFAULT '',

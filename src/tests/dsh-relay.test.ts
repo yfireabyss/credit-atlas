@@ -174,3 +174,35 @@ test('封堵 user_provider 命中返回 403；余额不足 402；图片 400', as
   assert.equal(r.json().error.code, 'unsupported_content')
   await app.close()
 })
+
+test('模型对外声明选择：DSH 模型默认不声明；声明后才进 /v1/models 且可调用', async () => {
+  __setDshLlmForTest(
+    { stream: () => chunks([{ type: 'text-delta', index: 0, text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }]) },
+    { status: 'ready', providers: [{ id: 'workbuddy', name: 'WorkBuddy' }], models: [{ provider: 'workbuddy', id: 'hy4.1-flash', name: 'Hy4.1 flash' }] },
+  )
+  const app = buildApp()
+  const { token, secret } = await tokenAndKey(app)
+  db().prepare('DELETE FROM dsh_model_exposure').run()
+  db().prepare('DELETE FROM traffic_blocks').run()
+  db().prepare("UPDATE users SET credits = 1000 WHERE username='admin'").run()
+  // 默认不声明：/v1/models 不含，聊天 404
+  let r = await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${secret}` } })
+  assert.ok(!r.json().data.some((m: any) => m.id === 'hy4.1-flash'))
+  r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'hy4.1-flash', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(r.statusCode, 404)
+  // 管理员列表能看到且 exposed=false
+  r = await app.inject({ method: 'GET', url: '/api/models/available', headers: { authorization: `Bearer ${token}` } })
+  assert.equal(r.statusCode, 200)
+  const item = r.json().dsh.find((m: any) => m.id === 'hy4.1-flash' && m.provider === 'workbuddy')
+  assert.ok(item && item.exposed === false)
+  // 声明后 /v1/models 出现且聊天可用
+  r = await app.inject({ method: 'POST', url: '/api/models/exposure', headers: { authorization: `Bearer ${token}` }, payload: { kind: 'dsh', provider: 'workbuddy', id: 'hy4.1-flash', exposed: true } })
+  assert.equal(r.statusCode, 200)
+  r = await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${secret}` } })
+  const m = r.json().data.find((x: any) => x.id === 'hy4.1-flash')
+  assert.ok(m)
+  assert.equal(m.provider, undefined)
+  r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'hy4.1-flash', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(r.statusCode, 200, r.body)
+  await app.close()
+})
