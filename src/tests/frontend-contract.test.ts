@@ -58,7 +58,16 @@ test('Key 删除：单个与批量', () => {
 
 test('0.4.0 IA：5 顶级导航与运营页', () => {
   for (const t of ["id: 'gateway'", "id: 'accounts'", "id: 'commerce'", "id: 'plugins'", "id: 'docs'"]) assert.ok(app.includes(t), t)
-  for (const p of ["addPage('redemptions'", "addPage('notifications'", "addPage('system-tasks'"]) assert.ok(app.includes(p), p)
+  for (const p of ['redemptions.js', 'notifications.js', 'system-tasks.js']) assert.ok(app.includes(p), p)
   assert.ok(fs.existsSync('frontend/js/table.js'))
   assert.ok(app.includes("from './js/table.js'"))
+})
+
+test('0.4.0 补齐：Passkey/OIDC、钻入式设置、前端页面模块化', () => {
+  for (const t of ['passkeyBeginRegister', 'oidcStart', 'SETTINGS_GROUPS', 'setSettingsDrill', "js/pages/redemptions.js"]) {
+    assert.ok(app.includes(t) || fs.readFileSync('src/auth-passkey-oidc.ts','utf8').includes(t), t)
+  }
+  assert.ok(fs.existsSync('frontend/js/pages/redemptions.js'))
+  assert.ok(fs.existsSync('frontend/js/pages/notifications.js'))
+  assert.ok(fs.existsSync('frontend/js/pages/system-tasks.js'))
 })

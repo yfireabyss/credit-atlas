@@ -88,7 +88,7 @@ const NAV_TOPS = [
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'vkeys', 'billing', 'blocks', 'audit'] },
   { id: 'commerce',   title: '运营与商业', icon: 'M2 4h12v10H2zM5 8h6', items: ['redemptions', 'commerce', 'notifications', 'system-tasks'] },
   { id: 'plugins',    title: '插件与工具', icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
-  { id: 'docs',       title: '系统与设置', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security', 'ops-center'] },
+  { id: 'docs',       title: '系统与设置', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security', 'ops-center', 'auth-passkey'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
 const TAB_STORE = 'atlas_tabs'
@@ -143,11 +143,33 @@ function buildShell() {
   renderSidebar()
 }
 
+/** 系统设置钻入式子侧栏（对标 new-api system-settings.config.ts 8 组 + 返回总览） */
+const SETTINGS_GROUPS = [
+  { id: 'route', label: '选路与倍率' }, { id: 'runtime', label: '运行时' }, { id: 'config', label: '配置导入导出' },
+  { id: 'brand', label: '站点与品牌' }, { id: 'auth', label: '认证与安全' }, { id: 'models', label: '模型与定价' },
+  { id: 'policy', label: '请求策略' }, { id: 'ops', label: '运维与备份' },
+]
+let settingsDrill = false, settingsGroup = 'route'
+function setSettingsDrill(on, group) {
+  settingsDrill = !!on
+  if (group) settingsGroup = group
+  renderSidebar()
+  if (currentTabId() === 'settings') showTab('settings', { force: false })
+}
 function renderSidebar() {
   if (!ELS) return
   const cur = currentTabId()
   const curTop = topOfPage(cur)
   let html = `<div class="side-group">固定插件</div><div id="pinned-list"><div class="side-hint">加载中…</div></div>`
+  if (settingsDrill) {
+    html += `<div class="side-group">系统设置</div><button class="side-item top" id="settings-back">← 返回总览</button>`
+    for (const g of SETTINGS_GROUPS) html += `<button class="side-item ${settingsGroup === g.id ? 'on' : ''}" data-setgrp="${g.id}"><span class="lbl">${esc(g.label)}</span></button>`
+    ELS.side.innerHTML = html
+    $('#settings-back').onclick = () => setSettingsDrill(false)
+    ELS.side.querySelectorAll('[data-setgrp]').forEach((b) => b.onclick = () => { settingsGroup = b.dataset.setgrp; openPage('settings'); renderSidebar(); showTab('settings', { force: false }) })
+    loadPinnedPlugins()
+    return
+  }
   for (const t of NAV_TOPS) {
     const items = t.items.map(pageOf).filter((p) => p && roleAllowed(p))
     if (!items.length) continue
@@ -1517,7 +1539,8 @@ addPage('playground', 'Playground', async (main) => {
 
 // ---------------- 系统设置 ----------------
 addPage('settings', '系统设置', async (main) => {
-  main.innerHTML = `<div class="sub">站点与品牌 / 选路策略 / 模型与分组倍率 / DSH 运行时 / 配置导入导出</div>
+  main.innerHTML = `<div class="sub">站点与品牌 / 选路策略 / 模型与分组倍率 / DSH 运行时 / 配置导入导出
+    <button class="btn" id="se-drill" style="float:right;margin-top:-4px">${settingsDrill ? '退出分组视图' : '钻入设置分组 →'}</button></div>
     <div class="modal-tabs" id="se-tabs"><button class="on" data-se="route">选路与倍率</button><button data-se="runtime">运行时</button><button data-se="config">配置导入导出</button></div>
     <div id="se-body" style="margin-top:10px"></div>`
   let cur = 'route'
@@ -1604,7 +1627,9 @@ addPage('settings', '系统设置', async (main) => {
       }
     }
   }
-  document.querySelectorAll('#se-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.se; draw() })
+  document.querySelectorAll('#se-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.se; settingsGroup = cur; draw() })
+  $('#se-drill').onclick = () => setSettingsDrill(!settingsDrill, cur)
+  cur = settingsGroup
   draw()
 })
 // ---------------- 插件管理（统一：已安装[自研+兼容] / DSH 市场 / 自研市场 / 远程自研） ----------------
@@ -1923,79 +1948,11 @@ addPage('vkeys', 'API Key 管理', async (main) => {
   await load()
 })
 // ---------------- 0.4.0 兑换码 ----------------
-addPage('redemptions', '兑换码', async (main) => {
-  main.innerHTML = `<div class="sub">批量生成兑换码、设置额度/有效期/最大使用次数；用户可用兑换码自助充值</div>
-    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-      <div class="field"><label>数量</label><input id="rc-count" type="number" value="1" style="width:80px"></div>
-      <div class="field"><label>额度</label><input id="rc-quota" type="number" value="100" style="width:100px"></div>
-      <div class="field"><label>最大使用次数</label><input id="rc-uses" type="number" value="1" style="width:100px"></div>
-      <div class="field"><label>有效期（天，0=永久）</label><input id="rc-days" type="number" value="30" style="width:120px"></div>
-      <button class="btn primary" id="rc-gen">生成兑换码</button></div>
-      <div id="rc-out" style="margin-top:10px"></div></div>
-    <div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">兑换码列表</h2><button class="btn" id="rc-refresh">刷新</button></div><div id="rc-list" style="margin-top:8px"></div></div>`
-  $('#rc-gen').onclick = async () => {
-    try {
-      const r = await api('/api/redemption-codes', { method: 'POST', body: { count: Number($('#rc-count').value), quota: Number($('#rc-quota').value), maxUses: Number($('#rc-uses').value), expiresInDays: Number($('#rc-days').value) } })
-      $('#rc-out').innerHTML = `<pre style="background:var(--line-soft);padding:10px;border-radius:6px;white-space:pre-wrap">${esc(r.codes.join('\n'))}</pre>`
-      toast(`已生成 ${r.count} 个兑换码`); load()
-    } catch (e) { toast(e.message) }
-  }
-  let pref = loadPref('redemptions', { page: 1, size: 15 })
-  const load = () => renderServerTable($('#rc-list'), pref, '/api/redemption-codes', [
-    { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` },
-    { t: '额度', f: (r) => fmt(r.quota) },
-    { t: '已用额度', f: (r) => fmt(r.used_quota) },
-    { t: '使用次数', f: (r) => `${r.used_count}/${r.max_uses}` },
-    { t: '到期', f: (r) => r.expires_at_ms ? new Date(r.expires_at_ms).toLocaleString() : '永久' },
-    { t: '创建人', f: (r) => esc(r.created_by || '') },
-    { t: '创建时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
-  ], {}, { prefKey: 'redemptions' })
-  $('#rc-refresh').onclick = load
-  await load()
-})
 
 // ---------------- 0.4.0 通知公告 ----------------
-addPage('notifications', '通知公告', async (main) => {
-  main.innerHTML = `<div class="sub">系统公告与维护通知；管理员发布，所有用户可查看并标记已读</div>
-    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-      <input id="nt-title" placeholder="标题" style="width:220px"><input id="nt-body" placeholder="内容" style="width:360px">
-      <select id="nt-level"><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select>
-      <button class="btn primary" id="nt-add">发布通知</button></div></div>
-    <div class="card" style="margin-top:12px"><div id="nt-list"></div></div>`
-  $('#nt-add').onclick = async () => {
-    try { await api('/api/notifications', { method: 'POST', body: { title: $('#nt-title').value.trim(), body: $('#nt-body').value.trim(), level: $('#nt-level').value } }); toast('已发布'); $('#nt-title').value=''; $('#nt-body').value=''; load() } catch (e) { toast(e.message) }
-  }
-  let pref = loadPref('notifications', { page: 1, size: 15 })
-  const load = () => renderServerTable($('#nt-list'), pref, '/api/notifications', [
-    { t: '级别', f: (r) => `<span class="badge ${r.level==='error'?'':'ok'}">${esc(r.level)}</span>` },
-    { t: '标题', f: (r) => esc(r.title) },
-    { t: '内容', f: (r) => esc(String(r.body || '').slice(0, 120)) },
-    { t: '时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
-    { t: '操作', f: (r) => `<button class="btn" data-nt-read="${esc(r.id)}">标记已读</button>` },
-  ], {}, { prefKey: 'notifications', onRendered: (rows, root) => root.querySelectorAll('[data-nt-read]').forEach((b) => b.onclick = async () => { try { await api('/api/notifications/' + encodeURIComponent(b.dataset.ntRead) + '/read', { method: 'POST' }); toast('已标记已读') } catch (e) { toast(e.message) } }) })
-  await load()
-})
 
 // ---------------- 0.4.0 系统任务中心 ----------------
-addPage('system-tasks', '系统任务', async (main) => {
-  main.innerHTML = `<div class="sub">后台任务队列：模型元数据同步、亲和缓存清理、可用性探测与批量操作</div>
-    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-      <select id="tk-kind"><option value="sync_model_metadata">同步模型元数据</option><option value="prune_affinity">清理过期亲和缓存</option></select>
-      <button class="btn primary" id="tk-add">创建任务</button><button class="btn" id="tk-run">执行待办任务</button></div></div>
-    <div class="card" style="margin-top:12px"><div id="tk-list"></div></div>`
-  $('#tk-add').onclick = async () => { try { await api('/api/system-tasks', { method: 'POST', body: { kind: $('#tk-kind').value } }); toast('已创建'); load() } catch (e) { toast(e.message) } }
-  $('#tk-run').onclick = async () => { try { const r = await api('/api/system-tasks/run', { method: 'POST', body: { limit: 10 } }); toast(`执行 ${r.ran} 个任务`); load() } catch (e) { toast(e.message) } }
-  let pref = loadPref('system-tasks', { page: 1, size: 15 })
-  const load = () => renderServerTable($('#tk-list'), pref, '/api/system-tasks', [
-    { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` },
-    { t: '类型', f: (r) => esc(r.kind) },
-    { t: '状态', f: (r) => `<span class="badge ${r.state==='done'?'ok':''}">${esc(r.state)}</span>` },
-    { t: '尝试', f: (r) => r.attempts },
-    { t: '错误', f: (r) => esc(String(r.last_error || '').slice(0, 100)) },
-    { t: '创建时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
-  ], {}, { prefKey: 'system-tasks' })
-  await load()
-})
+
 // ---------------- 0.4.0 订阅/钱包/用户组/排行/策略/性能/备份 ----------------
 addPage('commerce', '订阅与钱包', async (main) => {
   main.innerHTML = `<div class="modal-tabs" id="cm-tabs"><button class="on" data-cm="sub">订阅</button><button data-cm="wallet">钱包流水</button><button data-cm="grp">用户组倍率</button><button data-cm="rank">用量排行</button></div><div id="cm-body" style="margin-top:10px"></div>`
@@ -2087,6 +2044,82 @@ addPage('ops-center', '策略与运维', async (main) => {
   document.querySelectorAll('#op-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.op; draw() })
   draw()
 })
+// ---------------- 0.4.0 认证增强：Passkey + OIDC ----------------
+addPage('auth-passkey', 'Passkey 与 OIDC', async (main) => {
+  main.innerHTML = `<div class="sub">Passkey（WebAuthn）无密码登录与 OIDC 第三方身份绑定</div>
+    <div class="modal-tabs" id="au-tabs"><button class="on" data-au="pk">Passkey</button><button data-au="oidc">OIDC 提供方</button></div>
+    <div id="au-body" style="margin-top:10px"></div>`
+  let cur = 'pk'
+  const draw = () => {
+    document.querySelectorAll('#au-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.au === cur))
+    if (cur === 'pk') {
+      $('#au-body').innerHTML = `<div class="card"><div class="row" style="gap:8px"><button class="btn primary" id="pk-reg">注册 Passkey</button><button class="btn" id="pk-del">删除选中</button><span class="muted">浏览器需支持 WebAuthn（HTTPS 或 localhost）</span></div>
+        <div id="pk-out" style="margin-top:8px"></div><div id="pk-list" style="margin-top:10px"></div></div>`
+      const load = async () => {
+        const r = await api('/api/auth/passkeys')
+        const rows = r.data || []
+        $('#pk-list').innerHTML = rows.length ? `<table><thead><tr><th style="width:30px"><input type="checkbox" class="pk-sel-all"></th><th>ID</th><th>设备</th><th>签名计数</th><th>创建时间</th></tr></thead><tbody>${rows.map((k) => `<tr>
+          <td><input type="checkbox" class="pk-sel" value="${esc(k.id)}"></td><td><code>${esc(k.credential_id.slice(0, 24))}…</code></td>
+          <td>${esc(k.device_name || '')}</td><td>${k.sign_count}</td><td>${esc(String(k.created_at || '').replace('T',' ').slice(0,19))}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未注册 Passkey</div>'
+      }
+      $('#pk-reg').onclick = async () => {
+        try {
+          if (!window.PublicKeyCredential) { toast('当前浏览器不支持 WebAuthn'); return }
+          const b = await api('/api/auth/passkeys/register/begin', { method: 'POST', body: { origin: location.origin } })
+          const opts = { ...b, challenge: Uint8Array.from(atob(b.challenge.replace(/-/g,'+').replace(/_/g,'/')), (c) => c.charCodeAt(0)),
+            user: { ...b.user, id: Uint8Array.from(atob(b.user.id.replace(/-/g,'+').replace(/_/g,'/')), (c) => c.charCodeAt(0)) } }
+          const cred = await navigator.credentials.create({ publicKey: opts })
+          const buf = (v) => btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+          const r = await api('/api/auth/passkeys/register/finish', { method: 'POST', body: { origin: location.origin,
+            id: cred.id, rawId: buf(cred.rawId), type: cred.type,
+            response: { clientDataJSON: buf(cred.response.clientDataJSON), attestationObject: buf(cred.response.attestationObject) } } })
+          if (!r.ok) { toast(r.error || '注册失败'); return }
+          toast('Passkey 注册成功'); load()
+        } catch (e) { toast('注册失败：' + e.message) }
+      }
+      $('#pk-del').onclick = async () => {
+        const ids = [...document.querySelectorAll('.pk-sel:checked')].map((x) => x.value)
+        if (!ids.length) return
+        confirmDialog(`删除选中的 ${ids.length} 个 Passkey？`, async () => {
+          for (const id of ids) await api('/api/auth/passkeys/' + encodeURIComponent(id), { method: 'DELETE' })
+          toast('已删除'); load()
+        })
+      }
+      load().catch((e) => { $('#pk-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    } else {
+      $('#au-body').innerHTML = `<div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+        <input id="oi-id" placeholder="提供方 ID（如 corp-oidc）" style="width:180px">
+        <input id="oi-iss" placeholder="Issuer URL" style="width:280px">
+        <input id="oi-cid" placeholder="Client ID" style="width:160px">
+        <input id="oi-sec" type="password" placeholder="Client Secret" style="width:180px">
+        <input id="oi-red" placeholder="Redirect URI" style="width:240px">
+        <button class="btn primary" id="oi-add">保存提供方</button></div><div id="oi-list" style="margin-top:10px"></div></div>`
+      $('#oi-add').onclick = async () => {
+        try { await api('/api/oidc/providers', { method: 'POST', body: { id: $('#oi-id').value.trim(), issuer: $('#oi-iss').value.trim(), client_id: $('#oi-cid').value.trim(), client_secret: $('#oi-sec').value, redirect_uri: $('#oi-red').value.trim() } }); toast('已保存'); load() } catch (e) { toast(e.message) }
+      }
+      const load = async () => {
+        const r = await api('/api/oidc/providers')
+        const rows = r.data || []
+        $('#oi-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>Issuer</th><th>Client ID</th><th>Redirect URI</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((p) => `<tr>
+          <td><code>${esc(p.id)}</code></td><td>${esc(p.issuer)}</td><td>${esc(p.client_id)}</td><td>${esc(p.redirect_uri)}</td>
+          <td>${p.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td>
+          <td><button class="btn" data-oi-start="${esc(p.id)}">测试发起</button> <button class="btn danger" data-oi-del="${esc(p.id)}">删除</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未配置 OIDC 提供方</div>'
+        $('#oi-list').querySelectorAll('[data-oi-del]').forEach((b) => b.onclick = () => api('/api/oidc/providers/' + encodeURIComponent(b.dataset.oiDel), { method: 'DELETE' }).then(() => { toast('已删除'); load() }))
+        $('#oi-list').querySelectorAll('[data-oi-start]').forEach((b) => b.onclick = async () => {
+          try { const r = await api('/api/oidc/start', { method: 'POST', body: { provider: b.dataset.oiStart } }); window.open(r.authorizationUrl, '_blank') } catch (e) { toast(e.message) }
+        })
+      }
+      load().catch((e) => { $('#oi-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+    }
+  }
+  document.querySelectorAll('#au-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.au; draw() })
+  draw()
+})
+// 模块化页面注册（frontend/js/pages/*，零构建原生模块）
+for (const mod of ['./js/pages/redemptions.js','./js/pages/notifications.js','./js/pages/system-tasks.js']) {
+  try { const m = await import(mod); m.register() } catch (e) { console.error('页面模块加载失败', mod, e) }
+}
+
 // ---------------- 路由 ----------------
 async function boot() {
   try {

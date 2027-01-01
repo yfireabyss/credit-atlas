@@ -11,6 +11,15 @@ cp .env.example .env    # 改 ADMIN_PASS / JWT_SECRET
 bash deploy.sh           # 构建（npm 淘宝源 + GitHub 加速已固化进镜像）并启动
 curl -s http://127.0.0.1:3100/health
 
+## 0.4.0 功能总览
+- **5 顶级导航**：网关运行 / 账号与访问 / 运营与商业 / 插件与工具 / 系统与设置（保留宝塔式标签条语义，设置支持钻入式子侧栏 8 组）
+- **服务端分页**：`page/pageSize(15|30|50)/sort/order/q`，响应带 `total/page/pages`；偏好持久化；列表操作局部刷新不回顶
+- **渠道体系**：多 Key、亲和缓存、批量测速、上游模型抓取（SSRF 防护）、类型预设与字段提示
+- **模型与元数据**：`model_metadata` 真实上下文/倍率/多模态同步（90 条），对外声明单一事实源与上游暴露联动
+- **运营与商业**：兑换码生成与核销、订阅、钱包流水、用户组倍率、用量排行、通知公告、系统任务中心
+- **安全与运维**：IP 黑白名单、Guardrails、SSRF、Webhook、TOTP 2FA、Passkey(WebAuthn)、OIDC、统一请求策略、性能监控、备份恢复
+- **DSH Web 原生兼容**：内嵌 webServer 适配层挂载 30 条 WB/Trae 原生路由（扫码登录/账号导入导出/签到/刷新/能力开关）
+
 # 同一主机多实例（独立端口/数据/目录）
 bash deploy.sh --name test --port 3200
 bash deploy.sh --list

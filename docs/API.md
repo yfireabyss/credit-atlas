@@ -176,3 +176,14 @@
 - **倍率**：`effectiveMultiplier('<id>-free')` 返回 0（除非用户在 `model_rates` 中显式覆盖）。
 - **接口**：`GET /api/models/free`（admin+，当前免费模型清单与上次刷新时间）、`POST /api/public-models/sync-free`（admin+，立即刷新并同步），`GET /api/public-models` 每项返回 `auto_source / manual_override / note`。
 - **前端**：模型管理页「同步免费模型」按钮 + 免费模型计数与刷新时间；对外声明模型列表对自动免费项显示「免费·自动」徽标。
+
+## 0.4.0 新增 API
+- 分页：`GET /api/{users,channels,platform/virtual-keys,public-models,logs,audit}?page=&pageSize=15|30|50&sort=&order=&q=` → `{data,total,page,pageSize,pages}`
+- 渠道多 Key：`GET|POST /api/channels/:id/keys`、`DELETE /api/channels/:id/keys/:keyId`
+- 亲和缓存：`GET /api/channel-affinity/:tokenId/:model`、`POST /api/channel-affinity`
+- 模型元数据：`GET /api/model-metadata`、`POST /api/model-metadata/sync`、`PATCH /api/model-metadata/:provider/:modelId`
+- 运营：`GET|POST /api/redemption-codes`、`POST /api/redemption-codes/redeem`、`GET|POST /api/subscriptions`、`GET /api/wallet/transactions`、`POST /api/wallet/topup`、`GET|POST /api/user-groups`、`GET /api/analytics/rankings`
+- 通知与任务：`GET|POST /api/notifications`、`POST /api/notifications/:id/read`、`GET|POST /api/system-tasks`、`POST /api/system-tasks/run`
+- 安全：`GET /api/auth/2fa/status`、`POST /api/auth/2fa/{enroll,verify,disable}`、`GET|POST /api/auth/passkeys`、`POST /api/auth/passkeys/{register,login}/{begin,finish}`、`GET|POST /api/oidc/providers`、`POST /api/oidc/{start,callback}`、`GET|POST|DELETE /api/request-policies`
+- 运维：`GET /api/performance/metrics`、`GET|POST /api/backup`、`POST /api/backup/restore`
+- DSH 原生卡片：`/plugins/dsh-connect-{workbuddy,trae}/*`（30 条），`/api/dsh-host/plugin-routes`、`/api/dsh-host/trae-oauth/{start,poll}`、`/api/dsh-host/trae-discover`

@@ -340,6 +340,21 @@ export function initSchema(): void {
     id TEXT PRIMARY KEY, path TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT ''
   )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS passkey_credentials (
+    id TEXT PRIMARY KEY, username TEXT NOT NULL DEFAULT '', credential_id TEXT NOT NULL DEFAULT '',
+    public_key TEXT NOT NULL DEFAULT '', sign_count INTEGER NOT NULL DEFAULT 0,
+    device_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS oidc_providers (
+    id TEXT PRIMARY KEY, issuer TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '',
+    client_secret TEXT NOT NULL DEFAULT '', redirect_uri TEXT NOT NULL DEFAULT '',
+    scopes TEXT NOT NULL DEFAULT 'openid profile email', enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS user_oauth_bindings (
+    provider TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (provider, subject)
+  )`)
   const ensureCol = (table: string, col: string, def = "''") => { try { db().exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ${def}`) } catch { /* 已存在 */ } }
   ensureCol('subscriptions', 'created_at')
   ensureCol('request_policies', 'created_at')

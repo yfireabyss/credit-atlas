@@ -97,3 +97,8 @@
 - **可用模型清单**：`model_availability` / `account_availability` 表（`src/availability.ts`）。`/v1/chat/completions` 转发成功把候选标 available、失败标 unavailable（带原因/耗时）；「立即检测」对每个 provider listModels 刷状态。
 - **视觉默认开启**：`/v1/models` 每个模型带 `input_modalities:['text','image']`、`vision:true`；`dsh-relay` 的 `image_url` 不再 400，图片降级为可读文本占位（`[用户发送了一张图片: <url>]`）。
 - **转发不加平台头**：`dsh-relay` 只做字段映射（OpenAI → DSH `llm.stream` options），不设置任何 HTTP 头；上游请求头由 DSH 适配器按其上游协议生成。
+
+## 0.4.0 架构补充
+- 后端模块：`pagination.ts`（分页契约）、`relay-enhance.ts`（多 Key/亲和/元数据/上游抓取）、`ops-Commerce.ts` 与 `commerce-extra.ts`（运营）、`security-extra.ts`、`auth-passkey-oidc.ts`（安全认证）、`webserver-shim.ts`（内嵌 DSH webServer 适配，30 条原生路由）。
+- 前端：`frontend/js/{api,components,table}.js` + `frontend/js/pages/*` 零构建 ES module，app.js 仅装配；启动时按 app.js mtime 重写 index.html 版本号根治缓存。
+- 稳定性：强制摘除 `dsh-model` detached daemon、`DSH_MODEL_NO_AUTO_SETUP=1`、非阻塞限流日志、生效 compose `timeout: 20s`。

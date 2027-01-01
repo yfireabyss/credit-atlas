@@ -20,3 +20,8 @@
   - `bash deploy.sh --name main --fresh`：显式全新部署；**先自动备份旧数据到 `*-fresh`，再清空重建**。
 - **容器非 root**：镜像 `USER node`（uid/gid 1000，与宿主 `fireabyss` 一致），compose 固定 `user: "1000:1000"`；容器写入不会产生 root 属主文件。
 - **实测演练（2027-01-01）**：删除 `.git` 模拟固化目录丢失后执行 `bash deploy.sh --name main --port 3100`，新克隆成功并原子替换；`platform.json` md5、`users=1`、`public_models=7`、`model_availability=7`、`inhouse_plugins=4`、凭据文件（`.trae-auth.cn.json`、`.minimax-code-pool.json`）逐项一致，零数据丢失。
+
+## 0.4.0 运维补充
+- 备份：`POST /api/backup` 在 `DATA_DIR/backups/` 生成 sqlite 副本；`POST /api/backup/restore` 仅允许恢复该目录内副本。
+- 系统任务：`POST /api/system-tasks/run` 执行 `sync_model_metadata` / `prune_affinity`。
+- 上线红线：生效 compose 为 `deploys/main/compose.yml`；`docker inspect` 核验 `Timeout: 20s` 与 `DSH_MODEL_NO_AUTO_SETUP=1`；`docker top` 不得出现 `dsh-model/bin`；`users/public_models/requests/channels` 行数不减。

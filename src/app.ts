@@ -20,6 +20,7 @@ import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, 
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
 import { listChannelKeys, saveChannelKey, deleteChannelKey, syncModelMetadata, getAffinity, setAffinity } from './relay-enhance.js'
+import { passkeyBeginRegister, passkeyFinishRegister, listPasskeys, deletePasskey, passkeyBeginLogin, passkeyFinishLogin, listOidcProviders, saveOidcProvider, deleteOidcProvider, oidcStart, oidcCallback, listOidcBindings } from './auth-passkey-oidc.js'
 import { enroll2fa, verify2faEnroll, disable2fa, is2faEnabled, listRequestPolicies, saveRequestPolicy, deleteRequestPolicy, aggregateMetrics, createBackup, listBackups, restoreBackup } from './security-extra.js'
 import { listSubscriptions, createSubscription, walletTransactions, topupWallet, listUserGroups, saveUserGroup, usageRankings } from './commerce-extra.js'
 import { createRedemptionCodes, listRedemptionCodes, redeemCode, listNotifications, createNotification, markNotificationRead, createSystemTask, listSystemTasks, runSystemTasks } from './ops-Commerce.js'
@@ -1285,6 +1286,73 @@ export function buildApp(): FastifyInstance {
     const b = (req.body || {}) as any
     setAffinity(String(b.token_id || ''), String(b.model || ''), String(b.channel_id || ''), Number(b.ttl_ms || 300000))
     return { ok: true }
+  })
+
+  // ---- 0.4.0：Passkey(WebAuthn) / OIDC ----
+  app.get('/api/auth/passkeys', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return { data: listPasskeys(id.username) }
+  })
+  app.post('/api/auth/passkeys/register/begin', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return passkeyBeginRegister(id.username, String((req.body as any)?.origin || ''))
+  })
+  app.post('/api/auth/passkeys/register/finish', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    const r = passkeyFinishRegister(id.username, req.body || {}, String((req.body as any)?.origin || ''))
+    if (!r.ok) { reply.code(400).send(r); return }
+    return r
+  })
+  app.post('/api/auth/passkeys/login/begin', async (req, reply) => {
+    return passkeyBeginLogin(String((req.body as any)?.username || ''))
+  })
+  app.post('/api/auth/passkeys/login/finish', async (req, reply) => {
+    const r = passkeyFinishLogin(req.body || {})
+    if (!r.ok) { reply.code(400).send(r); return }
+    const u = getUser(r.username!) as any
+    if (!u || Number(u.disabled)) { reply.code(403).send({ error: '账号不可用' }); return }
+    const { createSession } = await import('./security.js')
+    const { refreshCookieHeader } = await import('./security.js')
+    const s = createSession(u.username)
+    reply.header('set-cookie', refreshCookieHeader(s.refreshToken))
+    return { ok: true, token: issueToken(u), user: { username: u.username, role: u.role } }
+  })
+  app.delete('/api/auth/passkeys/:id', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return { ok: deletePasskey(id.username, String((req.params as any).id)) }
+  })
+  app.get('/api/oidc/providers', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { data: listOidcProviders() }
+  })
+  app.post('/api/oidc/providers', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return saveOidcProvider(req.body || {})
+  })
+  app.delete('/api/oidc/providers/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { ok: deleteOidcProvider(String((req.params as any).id)) }
+  })
+  app.get('/api/oidc/bindings', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return { data: listOidcBindings(id.username) }
+  })
+  app.post('/api/oidc/start', async (req, reply) => {
+    try { return await oidcStart(String((req.body as any)?.provider || ''), String((req.body as any)?.redirect || '/')) }
+    catch (e: any) { reply.code(400).send({ error: String(e?.message || e).slice(0, 300) }) }
+  })
+  app.post('/api/oidc/callback', async (req, reply) => {
+    try {
+      const id = identify(req.headers as any)
+      const r = await oidcCallback(req.body || {}, id?.username || '')
+      if (r.bound) return r
+      const u = getUser(r.username!) as any
+      if (!u) { reply.code(403).send({ error: '账号不存在' }); return }
+      const { createSession, refreshCookieHeader } = await import('./security.js')
+      const s = createSession(u.username)
+      reply.header('set-cookie', refreshCookieHeader(s.refreshToken))
+      return { ...r, token: issueToken(u) }
+    } catch (e: any) { reply.code(400).send({ error: String(e?.message || e).slice(0, 300) }) }
   })
 
   // ---- 0.4.0 Sprint-4：2FA / 请求策略 / 性能监控 / 备份 ----
