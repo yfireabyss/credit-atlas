@@ -88,41 +88,46 @@ mkdir -p "$WS"
 
 # 固化目录重建时**保留运行数据**：data/ 绝不因重新克隆而丢失。
 # 只有显式 --fresh 才连数据一起清空（并且先做一份带时间戳的备份）。
-PRESERVE_DIR=""
-if [ -e "$WS" ] && [ ! -d "$WS/.git" ]; then
-  if [ "$FRESH" = "1" ]; then
-    BACKUP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)-fresh"
-    mkdir -p "$BACKUP_DIR"
-    [ -d "$WS/data" ] && cp -a "$WS/data" "$BACKUP_DIR/data" 2>/dev/null || true
-    [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$BACKUP_DIR/.env" 2>/dev/null || true
-    echo "[deploy] --fresh：旧数据已备份到 $BACKUP_DIR"
-    rm -rf "$WS"
-  else
-    PRESERVE_DIR="$(mktemp -d)"
-    if [ -d "$WS/data" ]; then
-      cp -a "$WS/data" "$PRESERVE_DIR/data"
-      echo "[deploy] 保留运行数据：$WS/data（重建后恢复）"
-    fi
-    rm -rf "$WS"
-  fi
+if [ "$FRESH" = "1" ] && [ -d "$WS" ]; then
+  BACKUP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)-fresh"
+  mkdir -p "$BACKUP_DIR"
+  [ -d "$WS/data" ] && cp -a "$WS/data" "$BACKUP_DIR/data" 2>/dev/null || true
+  [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$BACKUP_DIR/.env" 2>/dev/null || true
+  echo "[deploy] --fresh：旧数据已备份到 $BACKUP_DIR"
+  rm -rf "$WS"
 fi
-
+# 数据安全红线：任何重建都**先克隆到临时目录、成功后再原子替换**；
+# 旧目录里的 data/ 在替换完成前一直原样保留 —— 克隆失败绝不会碰数据。
+CLONE_TMP=""
 if [ ! -d "$WS/.git" ]; then
   echo "[deploy] 初始化实例固化目录：$WS（从 $REPO @ $REF 克隆）"
-  mkdir -p "$WS"
+  CLONE_TMP="$(mktemp -d)/workspace"
+  mkdir -p "$CLONE_TMP"
   # 优先走 GitHub 加速镜像（镜像/主机都已验证可用），失败再直连
   MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
-  git clone --depth 1 --branch "$REF" "$MIRROR_URL" "$WS" 2>&1 | tail -2 \
-    || git clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2
-  cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
-  chmod +x "$WS/deploy.sh" 2>/dev/null || true
-  # 恢复运行数据（重建代码不动数据）
-  if [ -n "$PRESERVE_DIR" ] && [ -d "$PRESERVE_DIR/data" ]; then
-    rm -rf "$WS/data"
-    cp -a "$PRESERVE_DIR/data" "$WS/data"
-    echo "[deploy] 运行数据已恢复：$WS/data"
+  if ! git clone --depth 1 --branch "$REF" "$MIRROR_URL" "$CLONE_TMP" 2>&1 | tail -2; then
+    echo "[deploy] 加速源克隆失败，改用直连" >&2
+    rm -rf "$CLONE_TMP"
+    CLONE_TMP="$(mktemp -d)/workspace"
+    mkdir -p "$CLONE_TMP"
+    git clone --depth 1 --branch "$REF" "$REPO" "$CLONE_TMP" 2>&1 | tail -2
   fi
-  rm -rf "$PRESERVE_DIR" 2>/dev/null || true
+  if [ ! -d "$CLONE_TMP/.git" ] || [ ! -f "$CLONE_TMP/package.json" ]; then
+    echo "[deploy] 克隆失败（不完整）：旧目录与运行数据均未改动（$WS 保持原样）" >&2
+    rm -rf "$(dirname "$CLONE_TMP")" 2>/dev/null || true
+    exit 1
+  fi
+  # 克隆成功：把旧目录里的运行数据搬进新目录，再原子替换
+  if [ -d "$WS/data" ]; then
+    rm -rf "$CLONE_TMP/data"
+    cp -a "$WS/data" "$CLONE_TMP/data"
+    echo "[deploy] 运行数据已保留并迁移到新固化目录"
+  fi
+  OLD_WS="$(mktemp -d)/old-workspace"
+  if [ -d "$WS" ]; then mv "$WS" "$OLD_WS"; fi
+  mv "$CLONE_TMP" "$WS"
+  rm -rf "$(dirname "$CLONE_TMP")" "$(dirname "$OLD_WS")" 2>/dev/null || true
+  echo "[deploy] 固化目录已就绪：$WS"
 fi
 
 # ---------- 实例环境变量（先加载，再据此生成 compose，保证容器拿到真实口令） ----------
