@@ -1,5 +1,22 @@
 # 变更记录
 
+## [0.3.0] - 2027-01-01 · 未发布（Node 单栈重构）
+
+### 架构
+- **全面迁移到 Node.js 24 + TypeScript 单栈**：Fastify 5、SQLite（node:sqlite，WAL）、单端口 3100（前端 + API + 网关同源）。不再有 Python 运行时、MySQL 容器、MCP 管理面、Ollama 适配。
+- 存储层 `data/atlas.sqlite`：`users` / `auth_sessions` / `credits_detail` / `traffic_blocks` / `model_rates` / `wiki_pages` / `requests` / `state_entries` / `account_state`。
+- 安装/更新命令化：`credit-atlas install|start|status|doctor|gen-manifest|guard|migrate|dsh-host`（替代 `.sh`）。
+- 旧前端全部退役，新前端为原生 ES module（`frontend/app.js`、`style.css`、`index.html`）。
+
+### 新增能力
+- **三级用户体系**：superadmin / admin / user；admin 只能管理名下 `parent_admin` 用户。
+- **积分管理**：管理员为下属充值/扣减（落 `credits_detail` 流水）；网关按 `tokens × 倍率` 扣减。
+- **流量封堵**：`user` / `user_model` / `user_provider` 三种粒度，命中即 403（`user_suspended` / `model_forbidden_for_user`），到期自动恢复。
+- **模型倍率**：`model_rates` 支持全局与按用户覆盖；`/v1/models` 返回 `credit_multiplier`；用户侧只暴露模型不暴露供应商。
+- **Wiki 分级可见**：public / admin / superadmin；越级 403。
+- **监控大屏**：在线用户、在途并发、24h/累计请求，按用户/模型/供应商分布。
+- 网关服务名与品牌名可配（`BRAND_NAME`，默认 `Atlas Gateway`）；`GET /v1` 返回协议清单。
+
 ## [0.2.6.ROTATE] - 2026-12-31 · 未发布
 
 ### 修复「免费模型额度用尽把整个账号踢出轮换」+ 删除 manualOnly + 免重启热更新
