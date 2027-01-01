@@ -553,6 +553,37 @@ async function refreshSidebar() {
   side.querySelectorAll('[data-sb]').forEach((b) => b.onclick = () => { location.hash = '#/dsh-plugins'; setTimeout(() => openPluginConfig(b.dataset.sb), 150) })
 }
 
+// ---------------- 自研插件配置弹窗（每行「配置」按钮触发，居中大窗口） ----------------
+async function openInhousePluginModal(id, name) {
+  document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
+  const mask = el(`<div class="modal-mask" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:80;display:flex;align-items:center;justify-content:center;padding:20px">
+    <div class="modal-box" style="width:min(980px,96vw);max-height:86vh;display:flex;flex-direction:column;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
+      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid #e5e7eb;background:#f8fafc">
+        <div><h2 style="margin:0;font-size:18px">${esc(name || id)} · 配置</h2><div class="muted" style="font-size:12px">插件 ID：<code>${esc(id)}</code></div></div>
+        <button class="btn" data-modal-close>关闭</button>
+      </div>
+      <div class="modal-body" style="padding:18px 20px;overflow:auto;flex:1"><span class="muted">加载插件配置界面…</span></div>
+    </div></div>`)
+  document.body.appendChild(mask)
+  const close = () => mask.remove()
+  mask.querySelector('[data-modal-close]').onclick = close
+  mask.addEventListener('click', (e) => { if (e.target === mask) close() })
+  const onKey = (e) => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKey) } }
+  document.addEventListener('keydown', onKey)
+  const body = mask.querySelector('.modal-body')
+  try {
+    const src = await api('/api/inhouse-plugins/' + encodeURIComponent(id) + '/ui.js')
+    const url = URL.createObjectURL(new Blob([String(src)], { type: 'text/javascript' }))
+    const mod = await import(/* @vite-ignore */ url)
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    if (typeof mod.mount !== 'function') throw new Error('插件未提供 mount(root, ctx)')
+    await mod.mount(body, { api, esc, toast, fmt })
+  } catch (e) {
+    body.innerHTML = `<div class="card"><div style="color:#b91c1c">插件配置界面加载失败：${esc(e.message)}</div>
+      <div class="muted" style="margin-top:6px">请确认插件目录含 <code>ui.js</code>，并点击「更新」重装插件。</div></div>`
+  }
+}
+
 // ---------------- 自研插件管理器 ----------------
 addPage('inhouse-plugins', '自研插件管理', async (main) => {
   main.innerHTML = `<h1>自研插件管理</h1><div class="sub">上游 = 本仓库 <code>plugins/</code> 自研插件目录 + 远程 GitHub 仓库 <code>plugins/</code>（同源仓库）；与 DSH 兼容插件管理器并行、互不影响</div>
@@ -573,10 +604,12 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
       <td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td>
       <td>${p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>'}</td>
       <td>
+        <button class="btn primary" data-ih-config="${esc(p.id)}" data-ih-name="${esc(p.name)}">配置</button>
         <button class="btn" data-ih-toggle="${esc(p.id)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '停用' : '启用'}</button>
         <button class="btn" data-ih-update="${esc(p.id)}">更新</button>
         <button class="btn danger" data-ih-remove="${esc(p.id)}">卸载</button>
       </td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未安装自研插件</div>'
+    $('#ih-installed').querySelectorAll('[data-ih-config]').forEach((b) => b.onclick = () => openInhousePluginModal(b.dataset.ihConfig, b.dataset.ihName))
     $('#ih-installed').querySelectorAll('[data-ih-toggle]').forEach((b) => b.onclick = async () => {
       try { await api('/api/inhouse-plugins/toggle', { method: 'POST', body: { id: b.dataset.ihToggle, enabled: b.dataset.enabled !== '1' } }); toast('已切换'); loadView() } catch (e) { toast(e.message) }
     })
@@ -634,24 +667,6 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
   }
   $('#ih-remote-refresh').onclick = () => loadRemote(true)
   await loadRemote(false)
-
-  // ---- 已安装自研插件的插件自带 UI 面板（动态 import 其 ui.js，调用 mount） ----
-  const panelsWrap = el('<div id="ih-panels" style="margin-top:14px"></div>')
-  main.appendChild(panelsWrap)
-  const ctx = { api, esc, toast, fmt }
-  for (const p of installed.filter((x) => x.enabled)) {
-    const box = el('<div class="card" style="margin-top:14px" data-ih-panel="' + esc(p.id) + '"><div class="muted" style="margin-bottom:6px">插件面板：' + esc(p.name) + ' <code>' + esc(p.id) + '</code></div><div data-ih-root></div></div>')
-    panelsWrap.appendChild(box)
-    try {
-      const src = await api('/api/inhouse-plugins/' + encodeURIComponent(p.id) + '/ui.js')
-      const url = URL.createObjectURL(new Blob([String(src)], { type: 'text/javascript' }))
-      const mod = await import(/* @vite-ignore */ url)
-      URL.revokeObjectURL(url)
-      if (typeof mod.mount === 'function') await mod.mount(box.querySelector('[data-ih-root]'), ctx)
-    } catch (e) {
-      box.querySelector('[data-ih-root]').innerHTML = '<div class="muted">插件面板加载失败：' + esc(e.message) + '</div>'
-    }
-  }
 })
 
 // ---------------- 路由 ----------------
