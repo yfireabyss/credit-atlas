@@ -257,7 +257,6 @@ async function showTab(id, opts = {}) {
   let pane = paneStore.get(id)
   if (!pane) { pane = document.createElement('div'); pane.className = 'tab-pane'; pane.dataset.pane = id; paneStore.set(id, pane); ELS.content.appendChild(pane) }
   for (const [pid, p] of paneStore) p.style.display = pid === id ? '' : 'none'
-  ELS.title.textContent = page.title
   markSidebarTopActive(id)
   renderTabs()
   if (!renderedPanes.has(id) || opts.force) {
