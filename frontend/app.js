@@ -983,7 +983,7 @@ async function openPluginConfig(name) {
       })
       const posSel = body.querySelector('#cap-pos')
     if (posSel) posSel.onchange = async () => {
-      try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { creditPosition: posSel.value } } }); val.creditPosition = posSel.value; toast('已生效') } catch (e) { toast(e.message) }
+      try { await api('/api/dsh-host/config', { method: 'POST', body: capWrite('creditPosition', posSel.value) }); val.creditPosition = posSel.value; toast('已生效') } catch (e) { toast(e.message) }
     }
     const pollSel = body.querySelector('#cap-poll')
       if (pollSel) pollSel.onchange = async () => {
@@ -1102,8 +1102,12 @@ async function openPluginConfig(name) {
         <input id="pm-cfg-filter" placeholder="搜索配置项…" value="${esc(abilityFilter)}" style="width:220px"></div>
       ${catOnly === null || catOnly === '常用' ? capBlock : ''}
       <div>${list.map((f) => cordisControl(f, readPath(f.key), f.key)).join('') || '<div class="muted">没有匹配的配置项</div>'}</div>`
+    // WB 的能力开关位于 regions.<region> 级；Trae 在顶层
+    const capWrite = (k, v) => isWb
+      ? { ns: name, patch: { regions: { [region]: { [k]: v } } } }
+      : { ns: name, patch: { [k]: v } }
     body.querySelectorAll('[data-cap]').forEach((inp) => inp.onchange = async () => {
-      try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { [inp.dataset.cap]: inp.checked === true } } }); val[inp.dataset.cap] = inp.checked === true; toast('已生效') } catch (e) { toast(e.message); inp.checked = !inp.checked }
+      try { await api('/api/dsh-host/config', { method: 'POST', body: capWrite(inp.dataset.cap, inp.checked === true) }); val[inp.dataset.cap] = inp.checked === true; toast('已生效') } catch (e) { toast(e.message); inp.checked = !inp.checked }
     })
     const pollSel = body.querySelector('#cap-poll')
     if (pollSel) pollSel.onchange = async () => {
