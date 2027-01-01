@@ -26,7 +26,10 @@ let appRef: FastifyInstance | null = null
 let registered = false
 
 export function getShimRoutes(): ShimRoute[] {
-  return [...routes.values()]
+  const g = (globalThis as any).__ATLAS_WEBSERVER_ROUTES__
+  const merged = new Map<string, ShimRoute>(routes)
+  if (g instanceof Map) for (const [k, v] of g) merged.set(k, v)
+  return [...merged.values()]
 }
 
 export function createWebServerShim() {
@@ -50,7 +53,9 @@ export function createWebServerShim() {
 export async function handlePluginRoute(req: FastifyRequest, reply: FastifyReply): Promise<any> {
   const url = String(req.raw.url || req.url || '')
   const pathname = url.split('?')[0]
-  const entry = routes.get(`exact:${pathname}`) || routes.get(`prefix:${pathname}`)
+  const g = (globalThis as any).__ATLAS_WEBSERVER_ROUTES__
+  const table = g instanceof Map ? new Map<string, ShimRoute>([...routes, ...g]) : routes
+  const entry = table.get(`exact:${pathname}`) || table.get(`prefix:${pathname}`)
   if (!entry) return reply.code(404).send({ error: '插件路由未注册', path: pathname })
   // 插件内部做 loopback/host/origin 校验，需给出 loopback 语义的 socket 信息
   const bodyBuf = Buffer.isBuffer(req.body) ? req.body : (req.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(req.body)))
