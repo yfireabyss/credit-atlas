@@ -57,3 +57,10 @@
 - `GET /api/models/available`（admin）：返回 `{platform:[平台模型含 exposed], dsh:[运行时模型含 exposed]}`。
 - `POST /api/models/exposure`（admin）：`{kind:'dsh'|'platform', provider, id, exposed}`；平台模型写 `platform.json` 的 `exposed`，DSH 模型写 `dsh_model_exposure`。
 - `GET /v1/models` 只列出已声明的模型；`POST /v1/chat/completions` 对未声明的 DSH-only 模型返回 404 `model_not_found`。用户侧响应仍不含供应商字段。
+
+## 对外声明模型（自定义名 + 多候选故障转移）
+- 表 `public_models(id, name, exposed, ...)` 与 `public_model_routes(public_id, ord, provider, model_id)`：对外声明模型独立于上游模型，可自定义对外 ID/显示名，并挂 1..N 个内部候选（按 ord 顺序）。
+- 接口：`GET/POST /api/public-models`（保存对外模型与 routes 顺序）、`DELETE /api/public-models/:id`、`POST /api/public-models/auto`（自动挡：把 DSH 运行时全部上游模型声明为对外模型；同 id 多 provider 合并成候选链）。
+- `/v1/models` 先列 public models（`exposed=true` 才列），再列旧式 platform / DSH 单模型声明并去重；对外响应仍不含 provider。
+- `/v1/chat/completions` 命中 public model 时按 `routes` 顺序逐个调用 `llm.stream`：某候选未输出前失败自动换下一个；全部失败返回 `503 {"error":{"message":"模型暂时无法使用","code":"model_unavailable"}}`。流式已开始输出后无法回退，按 SSE 错误收尾。
+- 模型管理页：对外模型列表、自动挡按钮、候选链编辑器（添加/上移/下移/移除、自定义显示名、删除）。

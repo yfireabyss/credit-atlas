@@ -91,6 +91,20 @@ export function initSchema(): void {
     updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (provider, model_id)
   )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS public_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    exposed INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS public_model_routes (
+    public_id TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    PRIMARY KEY (public_id, ord)
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key_id TEXT NOT NULL DEFAULT '',

@@ -19,6 +19,7 @@ import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setMod
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
+import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -374,6 +375,39 @@ export function buildApp(): FastifyInstance {
     return { ok: true }
   })
 
+  // ---- 对外声明模型（可自定义名、映射多候选并按序故障转移） ----
+  app.get('/api/public-models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listPublicModels() }
+  })
+  app.post('/api/public-models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    try {
+      const routes = Array.isArray(b.routes) ? b.routes.map((r: any) => ({ provider: String(r.provider || ''), model_id: String(r.model_id || '') })) : undefined
+      const model = savePublicModel({ id: String(b.id || ''), name: b.name !== undefined ? String(b.name) : undefined, exposed: b.exposed !== undefined ? b.exposed === true : undefined, routes }, id.username)
+      return { ok: true, model }
+    } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+  app.delete('/api/public-models/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const ok = deletePublicModel(String((req.params as any).id))
+    if (!ok) { reply.code(404); return { error: '对外模型不存在' } }
+    return { ok: true }
+  })
+  app.post('/api/public-models/auto', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    if (st.status !== 'ready') { reply.code(503); return { error: 'DSH 运行时未就绪' } }
+    const r = autoDeclareDshModels(st.models || [], id.username)
+    return { ok: true, ...r }
+  })
+
   app.get('/api/dsh-host/bundles', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
@@ -477,9 +511,26 @@ export function buildApp(): FastifyInstance {
     if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
     const owner = String(vkey.owner || '')
     const doc = getPlatform()
-    const data = exposedCatalog(doc)
-      .filter((m) => !blockCheck(owner, m.id, m.provider))
-      .map((m) => ({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 }))
+    const data: any[] = []
+    const seenIds = new Set<string>()
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      const runtimeModels: any[] = st.status === 'ready' && Array.isArray(st.models) ? st.models : []
+      for (const pm of listPublicModels()) {
+        if (!pm.exposed || !pm.routes.length) continue
+        const first = pm.routes[0]
+        if (blockCheck(owner, pm.id, first.provider)) continue
+        const rt = runtimeModels.find((m: any) => String(m.provider || '') === first.provider && String(m.id || '') === first.model_id)
+        seenIds.add(pm.id)
+        data.push({ id: pm.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: pm.name || pm.id, credit_multiplier: effectiveMultiplier(pm.id, owner, doc), context_length: Number(rt?.contextWindow || 128000), max_output_tokens: Number(rt?.maxTokens || 8192) })
+      }
+    } catch { /* ignore */ }
+    for (const m of exposedCatalog(doc)) {
+      if (seenIds.has(m.id)) continue
+      if (blockCheck(owner, m.id, m.provider)) continue
+      data.push({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 })
+    }
     // 合并内嵌 DSH 运行时已注册的模型（只暴露模型名与倍率，不带供应商字段）
     try {
       const { dshRuntimeStatus } = await import('./dsh-runtime.js')
@@ -507,6 +558,33 @@ export function buildApp(): FastifyInstance {
     const body = (req.body || {}) as any
     const model = String(body.model || '')
     const doc = getPlatform()
+    // 1) 对外声明模型（可对应多个内部候选，按顺序故障转移）
+    const pub = getPublicModel(model)
+    if (pub && pub.exposed) {
+      if (!pub.routes.length) { reply.code(503); return { error: { message: '模型暂时无法使用', type: 'server_error', code: 'model_unavailable' } } }
+      const multPub = effectiveMultiplier(model, owner, doc)
+      if (owner) {
+        const u0 = getUser(owner)
+        if (u0 && Number((u0 as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+      }
+      const { dshRuntimeStatus, getDshLlm } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      const llm = getDshLlm()
+      const registered = new Set((st.providers || []).map((p: any) => String(p.id || p.provider || '')))
+      let blockCode: string | null = null
+      for (const cand of pub.routes) {
+        const blockCand = blockCheck(owner, model, cand.provider) || blockCheck(owner, cand.model_id, cand.provider)
+        if (blockCand) { blockCode = blockCand; continue }
+        if (st.status !== 'ready' || !llm || !registered.has(cand.provider)) continue
+        const res = await relayViaDsh({ req, reply, llm, route: { provider: cand.provider, model: cand.model_id, platform: cand.provider }, model, body, mult: multPub, owner, vkey, pathname: '/v1/chat/completions', soft: true })
+        if (res && res.ok === false) continue
+        return res
+      }
+      if (blockCode) { reply.code(403); return { error: { message: `访问被禁止: ${blockCode}`, type: 'permission_error', code: blockCode } } }
+      reply.code(503)
+      return { error: { message: '模型暂时无法使用', type: 'server_error', code: 'model_unavailable' } }
+    }
+    // 2) 旧式：平台绑定 / 单模型 DSH
     let item: any = findCatalogItem(model, doc)
     const { resolveDshRoute, getDshLlm } = await import('./dsh-runtime.js')
     let dshRoute: any = null

@@ -223,11 +223,17 @@ interface RelayArgs {
   owner: string
   vkey: any
   pathname: string
+  /** 故障转移用：在未向客户端写出任何内容前失败时不写 reply，返回 {ok:false,status,error} 供调用方换下一个候选。 */
+  soft?: boolean
 }
 
 /** 直接走 DSH llm.stream 的 /v1/chat/completions 转发（流式 SSE / 非流式 JSON）。 */
 export async function relayViaDsh(args: RelayArgs): Promise<any> {
   const { req, reply, llm, route, model, body, mult, owner, vkey, pathname } = args
+  const soft = args.soft === true
+  const softFail = (status: number, message: string, code = 'upstream_failed') => soft
+    ? { ok: false as const, status, error: { message: String(message || '上游请求失败'), code } }
+    : openaiError(reply, status, message, code)
   const started = Date.now()
   const d = db()
   const logRow = (status: number, inTok: number, outTok: number, err: string, credit: number) => {
@@ -238,6 +244,7 @@ export async function relayViaDsh(args: RelayArgs): Promise<any> {
   }
   const built = buildDshOptions(body, route, undefined)
   if (built.error) {
+    if (soft) return { ok: false as const, status: 400, error: { message: `不支持的请求内容: ${built.error}`, code: built.error } }
     reply.code(400)
     return { error: { message: `不支持的请求内容: ${built.error}`, type: 'invalid_request_error', code: built.error } }
   }
@@ -254,7 +261,7 @@ export async function relayViaDsh(args: RelayArgs): Promise<any> {
   } catch (e: any) {
     const status = errorStatusOf(e)
     logRow(status, 0, 0, String(e?.message || e).slice(0, 300), 0)
-    return openaiError(reply, status, e?.failure?.message || e?.message || 'DSH 上游调用失败')
+    return softFail(status, e?.failure?.message || e?.message || 'DSH 上游调用失败')
   }
   const it = (iterable as any)[Symbol.asyncIterator] ? (iterable as any)[Symbol.asyncIterator]() : iterable
   const streaming = body?.stream === true
@@ -284,7 +291,7 @@ export async function relayViaDsh(args: RelayArgs): Promise<any> {
         const status = errorStatusOf(e)
         if (!wroteHead) {
           logRow(status, 0, 0, String(e?.message || e).slice(0, 300), 0)
-          return openaiError(reply, status, e?.failure?.message || e?.message || 'DSH 上游调用失败')
+          return softFail(status, e?.failure?.message || e?.message || 'DSH 上游调用失败')
         }
         try { reply.raw.write(`data: ${JSON.stringify({ error: { message: String(e?.failure?.message || e?.message || '上游失败'), type: 'server_error', code: 'upstream_failed' } })}\n\n`); reply.raw.write('data: [DONE]\n\n'); reply.raw.end() } catch { /* ignore */ }
         logRow(status, 0, 0, String(e?.message || e).slice(0, 300), 0)
@@ -351,7 +358,9 @@ export async function relayViaDsh(args: RelayArgs): Promise<any> {
         return
       }
       finalizeBilling()
-      reply.code(Number(agg.failure?.status) >= 400 ? Number(agg.failure.status) : 502)
+      const st = Number(agg.failure?.status) >= 400 ? Number(agg.failure.status) : 502
+      if (soft) return { ok: false as const, status: st, error: { message: msg, code: 'upstream_failed' } }
+      reply.code(st)
       return { error: { message: msg, type: 'server_error', code: 'upstream_failed' } }
     }
 

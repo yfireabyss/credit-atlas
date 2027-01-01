@@ -120,27 +120,117 @@ addPage('blocks', '封堵管理', async (main) => {
   await refresh()
 })
 
-// ---------------- 模型管理（对外声明/倍率） ----------------
+// ---------------- 模型管理（对外声明/倍率/候选链） ----------------
 addPage('models', '模型管理', async (main) => {
-  main.innerHTML = `<h1>模型管理</h1><div class="sub">选择哪些上游模型对外声明；用户侧只暴露模型名与倍率，不暴露供应商；未声明的模型外部调用返回 404</div>
-    <div class="card"><h2>上游模型（DSH 插件）</h2><div id="md-dsh"></div></div>
+  main.innerHTML = `<h1>模型管理</h1><div class="sub">对外声明自己的模型名，可映射 1~N 个内部上游候选；调用按顺序从上到下故障转移，全部不可用返回“模型暂时无法使用”</div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">对外声明模型</h2>
+        <div class="row"><button class="btn primary" id="pm-auto">自动挡：声明全部上游模型</button><button class="btn" id="pm-new">新建对外模型</button></div>
+      </div>
+      <div id="pm-list" style="margin-top:10px"></div>
+    </div>
+    <div class="card" id="pm-editor-card" style="margin-top:14px;display:none"><h2 id="pm-editor-title">编辑对外模型</h2><div id="pm-editor"></div></div>
+    <div class="card" style="margin-top:14px"><h2>上游模型（DSH 插件，快捷单模型声明）</h2><div id="md-dsh"></div></div>
     <div class="card" style="margin-top:14px"><h2>平台模型目录</h2><div id="md-platform"></div></div>`
-  const r = await api('/api/models/available')
-  const dsh = r.dsh || [], platform = r.platform || []
+
+  const [pubRes, avail] = await Promise.all([api('/api/public-models'), api('/api/models/available')])
+  const dsh = avail.dsh || [], platform = avail.platform || []
+  // 可选上游候选：DSH 运行时模型（去重 provider+id）
+  const candidates = []
+  const seenCand = new Set()
+  for (const m of dsh) {
+    const key = `${m.provider}\u0000${m.id}`
+    if (seenCand.has(key)) continue
+    seenCand.add(key); candidates.push({ provider: m.provider, id: m.id, label: `${m.name || m.id}（${m.provider}）` })
+  }
+
+  const routeLabel = (r) => `${r.provider}:${r.model_id}`
+  function renderList() {
+    const rows = pubRes.data || []
+    $('#pm-list').innerHTML = rows.length ? `<table><thead><tr><th>对外 ID</th><th>显示名</th><th>候选链（按序）</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((pm) => `<tr>
+      <td><code>${esc(pm.id)}</code></td><td>${esc(pm.name)}</td>
+      <td>${pm.routes.length ? pm.routes.map((r, i) => `<span class="badge">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') : '<span class="muted">未配置</span>'}</td>
+      <td>${pm.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
+      <td>
+        <button class="btn" data-pm-edit="${esc(pm.id)}">编辑</button>
+        <button class="btn" data-pm-toggle="${esc(pm.id)}" data-exposed="${pm.exposed ? '1' : '0'}">${pm.exposed ? '取消声明' : '声明'}</button>
+        <button class="btn danger" data-pm-del="${esc(pm.id)}">删除</button>
+      </td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无对外模型；点「自动挡」一键声明全部上游模型，或「新建对外模型」自定义</div>'
+    document.querySelectorAll('[data-pm-edit]').forEach((b) => b.onclick = () => openEditor((pubRes.data || []).find((x) => x.id === b.dataset.pmEdit)))
+    document.querySelectorAll('[data-pm-del]').forEach((b) => b.onclick = async () => {
+      if (!confirm(`删除对外模型 ${b.dataset.pmDel}？`)) return
+      try { await api('/api/public-models/' + encodeURIComponent(b.dataset.pmDel), { method: 'DELETE' }); toast('已删除'); loadView() } catch (e) { toast(e.message) }
+    })
+    document.querySelectorAll('[data-pm-toggle]').forEach((b) => b.onclick = async () => {
+      const pm = (pubRes.data || []).find((x) => x.id === b.dataset.pmToggle)
+      try { await api('/api/public-models', { method: 'POST', body: { id: pm.id, name: pm.name, exposed: b.dataset.exposed !== '1', routes: pm.routes } }); toast('已更新'); loadView() } catch (e) { toast(e.message) }
+    })
+  }
+
+  function openEditor(existing) {
+    const state = { id: existing ? existing.id : '', name: existing ? existing.name : '', routes: existing ? existing.routes.map((r) => ({ ...r })) : [] }
+    const isNew = !existing
+    const card = $('#pm-editor-card'); card.style.display = 'block'
+    $('#pm-editor-title').textContent = isNew ? '新建对外模型' : `编辑对外模型 ${existing.id}`
+    const draw = () => {
+      $('#pm-editor').innerHTML = `
+        <div class="row" style="align-items:flex-end;margin-bottom:10px">
+          <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>对外模型 ID（调用时用）</label><input id="pe-id" value="${esc(state.id)}" ${isNew ? '' : 'disabled'} placeholder="如 my-deepseek"></div>
+          <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>显示名称</label><input id="pe-name" value="${esc(state.name)}" placeholder="如 DeepSeek"></div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">候选链（按顺序从上往下尝试；失败的自动换下一个，全部失败返回“模型暂时无法使用”）</div>
+        <div id="pe-routes">${state.routes.map((r, i) => `<div class="row" style="margin-bottom:6px">
+          <span class="badge">${i + 1}</span>
+          <span><code>${esc(routeLabel(r))}</code></span>
+          <button class="btn" data-route-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn" data-route-down="${i}" ${i === state.routes.length - 1 ? 'disabled' : ''}>↓</button>
+          <button class="btn danger" data-route-del="${i}">移除</button>
+        </div>`).join('') || '<div class="muted">还没有候选，请从下方添加</div>'}</div>
+        <div class="row" style="margin-top:8px">
+          <select id="pe-pick">${candidates.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join('') || '<option value="">（DSH 运行时无可用模型）</option>'}</select>
+          <button class="btn" id="pe-add-route" ${candidates.length ? '' : 'disabled'}>添加候选</button>
+          <span class="muted">添加后可上移/下移调整顺序</span>
+        </div>
+        <div class="row" style="margin-top:14px"><button class="btn primary" id="pe-save">保存</button><button class="btn" id="pe-cancel">取消</button></div>`
+      $('#pe-id').oninput = (e) => { state.id = e.target.value.trim() }
+      $('#pe-name').oninput = (e) => { state.name = e.target.value }
+      document.querySelectorAll('[data-route-up]').forEach((b) => b.onclick = () => { const i = +b.dataset.routeUp; if (i > 0) { [state.routes[i - 1], state.routes[i]] = [state.routes[i], state.routes[i - 1]]; draw() } })
+      document.querySelectorAll('[data-route-down]').forEach((b) => b.onclick = () => { const i = +b.dataset.routeDown; if (i < state.routes.length - 1) { [state.routes[i + 1], state.routes[i]] = [state.routes[i], state.routes[i + 1]]; draw() } })
+      document.querySelectorAll('[data-route-del]').forEach((b) => b.onclick = () => { state.routes.splice(+b.dataset.routeDel, 1); draw() })
+      $('#pe-add-route').onclick = () => {
+        const c = candidates[Number($('#pe-pick').value)]
+        if (!c) return
+        if (state.routes.some((r) => r.provider === c.provider && r.model_id === c.id)) { toast('该候选已在列表中'); return }
+        state.routes.push({ provider: c.provider, model_id: c.id }); draw()
+      }
+      $('#pe-save').onclick = async () => {
+        if (!state.id) { toast('请填写对外模型 ID'); return }
+        if (!state.routes.length) { toast('至少添加一个内部候选模型'); return }
+        try {
+          await api('/api/public-models', { method: 'POST', body: { id: state.id, name: state.name || state.id, routes: state.routes } })
+          toast('已保存'); loadView()
+        } catch (e) { toast(e.message) }
+      }
+      $('#pe-cancel').onclick = () => { card.style.display = 'none' }
+    }
+    draw()
+  }
+
   const switchHtml = (kind, m) => `<button class="btn ${m.exposed ? 'danger' : 'primary'}" data-kind="${esc(kind)}" data-provider="${esc(m.provider || '')}" data-id="${esc(m.id)}" data-exposed="${m.exposed ? '1' : '0'}">${m.exposed ? '取消声明' : '对外声明'}</button>`
-  const renderDsh = () => {
-    $('#md-dsh').innerHTML = dsh.length ? `<table><thead><tr><th>对外模型 ID</th><th>名称</th><th>上游类型</th><th>上下文</th><th>状态</th><th>操作</th></tr></thead><tbody>${dsh.map((m) => `<tr>
+  function renderDsh() {
+    $('#md-dsh').innerHTML = dsh.length ? `<table><thead><tr><th>模型 ID</th><th>名称</th><th>上游类型</th><th>上下文</th><th>状态</th><th>操作</th></tr></thead><tbody>${dsh.map((m) => `<tr>
       <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${esc(m.provider)}</td><td>${esc(m.contextWindow || '')}</td>
       <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
       <td>${switchHtml('dsh', m)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">DSH 运行时未就绪或没有模型</div>'
   }
-  const renderPlatform = () => {
+  function renderPlatform() {
     $('#md-platform').innerHTML = platform.length ? `<table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>状态</th><th>操作</th></tr></thead><tbody>${platform.map((m) => `<tr>
       <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>x${esc(m.multiplier)}</td>
       <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
       <td>${switchHtml('platform', m)} <button class="btn" data-rate="${esc(m.id)}">改倍率</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无平台模型</div>'
   }
-  const bind = () => {
+  const bindLegacy = () => {
     document.querySelectorAll('[data-kind]').forEach((b) => b.onclick = async () => {
       const exposed = b.dataset.exposed !== '1'
       try {
@@ -153,7 +243,14 @@ addPage('models', '模型管理', async (main) => {
       try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
     })
   }
-  renderDsh(); renderPlatform(); bind()
+  $('#pm-auto').onclick = async () => {
+    try {
+      const r = await api('/api/public-models/auto', { method: 'POST' })
+      toast(`自动挡完成：新声明 ${r.created}/${r.total} 个模型`); loadView()
+    } catch (e) { toast(e.message) }
+  }
+  $('#pm-new').onclick = () => openEditor(null)
+  renderList(); renderDsh(); renderPlatform(); bindLegacy()
 })
 
 // ---------------- 用户与积分 ----------------
