@@ -64,7 +64,10 @@ test('markModelFailure：同一模型在不同平台独立标记；恢复时间�
   // 额度用完 → 次日恢复
   const m2 = av.markModelFailure('platform-c', 'deepseek-v4', { message: 'insufficient_quota 积分不足', status: 402 }, 10)
   assert.equal(m2.kind, 'quota_exhausted')
-  assert.ok(m2.recoverAt > Date.now() + 3600_000)
+  const rec = new Date(m2.recoverAt)
+  assert.equal(rec.getHours(), 0)
+  assert.equal(rec.getMinutes(), 10)
+  assert.ok(m2.recoverAt > Date.now())
 })
 
 test('到期自动放回：直接把 next_retry_at 调到过去再读', async () => {

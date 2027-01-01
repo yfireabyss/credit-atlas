@@ -280,6 +280,53 @@ export function initSchema(): void {
     last_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT ''
   )`)
+  // ---- 0.4.0 Sprint-2/3/4 数据模型（幂等，绝不重建旧表） ----
+  d.exec(`CREATE TABLE IF NOT EXISTS channel_keys (
+    id TEXT PRIMARY KEY, channel_id TEXT NOT NULL DEFAULT '', key_ref TEXT NOT NULL DEFAULT '',
+    weight REAL NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active', last_error TEXT NOT NULL DEFAULT '',
+    cooldown_until_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS model_metadata (
+    provider TEXT NOT NULL DEFAULT '', model_id TEXT NOT NULL DEFAULT '',
+    context_window INTEGER, max_context_window INTEGER, max_tokens INTEGER,
+    multimodal INTEGER NOT NULL DEFAULT 0, supports_images INTEGER NOT NULL DEFAULT 0,
+    input_price REAL NOT NULL DEFAULT 0, output_price REAL NOT NULL DEFAULT 0,
+    pricing_source TEXT NOT NULL DEFAULT 'upstream', updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, model_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS channel_affinity (
+    token_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', channel_id TEXT NOT NULL DEFAULT '',
+    expires_at_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (token_id, model)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS redemption_codes (
+    id TEXT PRIMARY KEY, code_hash TEXT NOT NULL DEFAULT '', quota REAL NOT NULL DEFAULT 0,
+    used_quota REAL NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 1, used_count INTEGER NOT NULL DEFAULT 0,
+    expires_at_ms INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY, username TEXT NOT NULL DEFAULT '', plan_id TEXT NOT NULL DEFAULT '',
+    quota REAL NOT NULL DEFAULT 0, used_quota REAL NOT NULL DEFAULT 0,
+    starts_at TEXT NOT NULL DEFAULT '', ends_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+    reset_cycle TEXT NOT NULL DEFAULT 'monthly'
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS system_tasks (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL DEFAULT '{}',
+    state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '', run_at_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT 'info', target_role TEXT NOT NULL DEFAULT 'all',
+    read_by_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS performance_metrics (
+    bucket_ts TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+    requests INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, latency_sum_ms INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, credit REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket_ts, provider, model)
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
     section TEXT NOT NULL,
     entry_key TEXT NOT NULL,

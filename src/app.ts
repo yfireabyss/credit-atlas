@@ -19,6 +19,8 @@ import { listChannels, getChannel, saveChannel, deleteChannel, testChannel, sync
 import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, resetCircuit, recordFailure, recordSuccess, ROUTE_STRATEGIES } from './selector.js'
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
+import { listChannelKeys, saveChannelKey, deleteChannelKey, syncModelMetadata, getAffinity, setAffinity } from './relay-enhance.js'
+import { createRedemptionCodes, listRedemptionCodes, redeemCode, listNotifications, createNotification, markNotificationRead, createSystemTask, listSystemTasks, runSystemTasks } from './ops-Commerce.js'
 import { parsePageQuery, paginate } from './pagination.js'
 import { handlePluginRoute, getShimRoutes } from './webserver-shim.js'
 import { startTraeOAuth, pollTraeOAuth } from './trae-oauth.js'
@@ -1233,6 +1235,95 @@ export function buildApp(): FastifyInstance {
       const pageRows = q.page ? filtered.slice((pq.page - 1) * pq.pageSize, Math.min(pq.page * pq.pageSize, limit)) : filtered.slice(0, limit)
       return { data: pageRows, total, page: q.page ? pq.page : 1, pageSize: q.page ? pq.pageSize : limit, pages: Math.max(1, Math.ceil(total / (q.page ? pq.pageSize : limit))) }
     } catch (e: any) { return { data: [], error: e.message } }
+  })
+
+  // ---- 0.4.0 Sprint-2：渠道多 Key / 亲和缓存 / 模型元数据 ----
+  app.get('/api/channels/:id/keys', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { data: listChannelKeys(String((req.params as any).id)) }
+  })
+  app.post('/api/channels/:id/keys', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    if (!b.key_ref) { reply.code(400).send({ error: '缺少 key_ref' }); return }
+    return { ok: true, key: saveChannelKey({ channel_id: String((req.params as any).id), key_ref: String(b.key_ref), weight: b.weight, enabled: b.enabled }) }
+  })
+  app.delete('/api/channels/:id/keys/:keyId', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { ok: deleteChannelKey(String((req.params as any).keyId)) }
+  })
+  app.get('/api/model-metadata', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const rows = db().prepare('SELECT * FROM model_metadata ORDER BY provider, model_id').all() as any[]
+    return paginate(rows, parsePageQuery(req.query as any), (r) => [r.provider, r.model_id])
+  })
+  app.post('/api/model-metadata/sync', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return { ok: true, ...(await syncModelMetadata()) }
+  })
+  app.patch('/api/model-metadata/:provider/:modelId', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    const { provider, modelId } = req.params as any
+    db().prepare(`INSERT INTO model_metadata (provider, model_id, context_window, max_context_window, max_tokens, multimodal, supports_images, input_price, output_price, pricing_source, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider, model_id) DO UPDATE SET
+      context_window=COALESCE(excluded.context_window, context_window), max_context_window=COALESCE(excluded.max_context_window, max_context_window),
+      max_tokens=COALESCE(excluded.max_tokens, max_tokens), input_price=excluded.input_price, output_price=excluded.output_price, pricing_source='manual', updated_at=excluded.updated_at`)
+      .run(provider, modelId, b.context_window ?? null, b.max_context_window ?? null, b.max_tokens ?? null,
+        b.multimodal ? 1 : 0, b.supports_images ? 1 : 0, Number(b.input_price || 0), Number(b.output_price || 0), nowIso())
+    return { ok: true }
+  })
+  app.get('/api/channel-affinity/:tokenId/:model', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const { tokenId, model } = req.params as any
+    return { channel_id: getAffinity(String(tokenId), String(model)) }
+  })
+  app.post('/api/channel-affinity', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    setAffinity(String(b.token_id || ''), String(b.model || ''), String(b.channel_id || ''), Number(b.ttl_ms || 300000))
+    return { ok: true }
+  })
+
+  // ---- 0.4.0 Sprint-3/4：兑换码 / 通知 / 系统任务 ----
+  app.get('/api/redemption-codes', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return paginate(listRedemptionCodes(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/redemption-codes', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return createRedemptionCodes(req.body || {}, id.username)
+  })
+  app.post('/api/redemption-codes/redeem', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    const r = redeemCode(String((req.body as any)?.code || ''), id.username)
+    if (!r.ok) { reply.code(400).send(r); return }
+    return r
+  })
+  app.get('/api/notifications', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return paginate(listNotifications(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/notifications', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return createNotification(req.body || {})
+  })
+  app.post('/api/notifications/:id/read', async (req, reply) => {
+    const id = requireAuth(req, reply) as any; if (!id) return
+    return markNotificationRead(String((req.params as any).id), id.username)
+  })
+  app.get('/api/system-tasks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return paginate(listSystemTasks(), parsePageQuery(req.query as any))
+  })
+  app.post('/api/system-tasks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    const b = (req.body || {}) as any
+    return createSystemTask(String(b.kind || ''), b.payload || {}, Number(b.run_at_ms || 0))
+  })
+  app.post('/api/system-tasks/run', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any; if (!id) return
+    return runSystemTasks(Number((req.body as any)?.limit || 10))
   })
 
   // ---- 配置导入导出（渠道 + 选路策略 + 分组倍率，不含凭据明文） ----
