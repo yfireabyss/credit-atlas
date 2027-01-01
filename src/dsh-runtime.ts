@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import { settings } from './config.js'
 import { dshProfileDir, ensureDshProfile, listBundles } from './dsh-host.js'
 import { nowIso } from './db.js'
+import { isDomesticProvider } from './public-models.js'
 
 export interface DshModelInfo {
   provider: string
@@ -171,8 +172,9 @@ export function freeModelsFromSettings(): Array<{ provider: string; id: string; 
           if (!m || m.creditMultiplier === undefined || m.creditMultiplier === null) continue
           if (Number(m.creditMultiplier) !== 0) continue
           const id = String(m.id || '')
-          if (!id) continue
-          out.push({ provider: providerOf(rk), id, name: String(m.name || id), creditMultiplier: 0 })
+          const provider = providerOf(rk)
+          if (!id || !isDomesticProvider(provider)) continue
+          out.push({ provider, id, name: String(m.name || id), creditMultiplier: 0 })
         }
       }
     }
@@ -194,6 +196,7 @@ export function freeModelInputs(): any[] {
     if (!m) continue
     const cm = (m as any).creditMultiplier !== undefined ? (m as any).creditMultiplier : (m as any).credit_multiplier
     if (cm === undefined || cm === null || Number(cm) !== 0) continue
+    if (!isDomesticProvider(String((m as any).provider || ''))) continue
     const k = String((m as any).provider || '') + '\u0000' + String((m as any).id || '')
     if (seen.has(k)) continue
     seen.add(k)

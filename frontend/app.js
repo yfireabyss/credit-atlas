@@ -16,6 +16,49 @@ function api(path, opts = {}) {
     return data
   })
 }
+// ---------------- 全局分页组件（15 / 30 / 50 可切，首页 / 尾页 / 任意页跳转） ----------------
+function pagerHtml(st, total, extra = '') {
+  const size = [15, 30, 50].includes(Number(st.size)) ? Number(st.size) : 15
+  const pages = Math.max(1, Math.ceil(total / size))
+  st.page = Math.max(1, Math.min(pages, Number(st.page) || 1))
+  const from = total ? (st.page - 1) * size + 1 : 0
+  const to = Math.min(total, st.page * size)
+  const win = []
+  const start = Math.max(1, Math.min(st.page - 2, pages - 4))
+  for (let i = start; i <= Math.min(pages, start + 4); i++) win.push(i)
+  return `<div class="pager" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;font-size:12px">
+    <span class="muted">共 ${total} 条，当前 ${from}-${to} 条</span>
+    ${extra}
+    <span style="flex:1"></span>
+    <label class="muted">每页 <select class="pg-size" style="padding:3px 6px">${[15,30,50].map((n) => `<option value="${n}" ${n === size ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <button class="btn pg-first" ${st.page <= 1 ? 'disabled' : ''} title="首页">首页</button>
+    <button class="btn pg-prev" ${st.page <= 1 ? 'disabled' : ''}>上一页</button>
+    ${win.map((n) => `<button class="btn pg-go ${n === st.page ? 'primary' : ''}" data-p="${n}">${n}</button>`).join('')}
+    <button class="btn pg-next" ${st.page >= pages ? 'disabled' : ''}>下一页</button>
+    <button class="btn pg-last" ${st.page >= pages ? 'disabled' : ''} title="尾页">尾页</button>
+    <span class="muted">第 <input class="pg-jump" type="number" min="1" max="${pages}" value="${st.page}" style="width:52px;padding:3px 5px"> / ${pages} 页</span>
+    <button class="btn pg-jump-btn">跳转</button>
+  </div>`
+}
+function bindPager(root, st, redraw) {
+  const q = (sel) => root.querySelector(sel)
+  const sz = q('.pg-size'); if (sz) sz.onchange = () => { st.size = Number(sz.value); st.page = 1; redraw() }
+  const jump = () => { const v = Number(q('.pg-jump')?.value); if (!Number.isFinite(v)) return; st.page = Math.max(1, v); redraw() }
+  const b = (sel, fn) => { const e = q(sel); if (e) e.onclick = () => { fn(); redraw() } }
+  b('.pg-first', () => { st.page = 1 })
+  b('.pg-prev', () => { st.page = Math.max(1, st.page - 1) })
+  b('.pg-next', () => { st.page = st.page + 1 })
+  b('.pg-last', () => { st.page = 999999 })
+  b('.pg-jump-btn', jump)
+  const ji = q('.pg-jump'); if (ji) ji.onkeydown = (e) => { if (e.key === 'Enter') jump() }
+  root.querySelectorAll('.pg-go').forEach((e) => e.onclick = () => { st.page = Number(e.dataset.p); redraw() })
+}
+function slicePage(rows, st) {
+  const size = [15, 30, 50].includes(Number(st.size)) ? Number(st.size) : 15
+  const pages = Math.max(1, Math.ceil(rows.length / size))
+  st.page = Math.max(1, Math.min(pages, Number(st.page) || 1))
+  return rows.slice((st.page - 1) * size, st.page * size)
+}
 function toast(msg) { const t = el(`<div class="toast">${esc(msg)}</div>`); document.body.appendChild(t); setTimeout(() => t.remove(), 2400) }
 
 // ---------------- 登录 ----------------
@@ -75,7 +118,7 @@ function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { P
 const NAV_TOPS = [
   { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'health', 'logs'] },
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'billing', 'blocks', 'audit'] },
-  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['dsh-plugins', 'inhouse-plugins', 'playground'] },
+  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
   { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
@@ -120,7 +163,6 @@ function buildShell() {
     <div class="workspace">
       <div class="tabbar" id="tabbar">
         <div class="tabs" id="tab-list"></div>
-        <div class="tab-actions"><button class="btn ghost" id="tab-close-others" title="关闭其他标签">关闭其他</button><button class="btn ghost" id="tab-close-all" title="关闭全部标签">关闭全部</button></div>
       </div>
       <main class="content" id="content"></main>
     </div>
@@ -128,8 +170,6 @@ function buildShell() {
   ELS = { side: $('#side-scroll'), content: $('#content'), tabList: $('#tab-list') }
   ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
   $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
-  $('#tab-close-others').onclick = () => closeOtherTabs()
-  $('#tab-close-all').onclick = () => closeAllTabs()
   $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
   renderSidebar()
 }
@@ -280,9 +320,18 @@ addPage('dashboard', '监控大屏', async (main) => {
       <div class="card"><h2>按模型</h2><div id="dash-models"></div></div>
     </div>
     <div class="card" style="margin-top:14px"><h2>按上游供应商</h2><div id="dash-providers"></div></div>`
-  const table = (rows, cols) => rows.length
-    ? `<table><thead><tr>${cols.map((c) => `<th>${esc(c.t)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${esc(c.f(r))}</td>`).join('')}</tr>`).join('')}</tbody></table>`
-    : '<div class="muted">暂无数据</div>'
+  const dashPages = { users: { page: 1, size: 15 }, models: { page: 1, size: 15 }, providers: { page: 1, size: 15 } }
+  const table = (rows, cols, key) => {
+    if (!rows.length) return '<div class="muted">暂无数据</div>'
+    const st = dashPages[key], page = slicePage(rows, st)
+    return `<table><thead><tr>${cols.map((c) => `<th>${esc(c.t)}</th>`).join('')}</tr></thead><tbody>${page.map((r) => `<tr>${cols.map((c) => `<td>${esc(c.f(r))}</td>`).join('')}</tr>`).join('')}</tbody></table>${pagerHtml(st, rows.length)}`
+  }
+  const bindDash = () => {
+    for (const key of ['users', 'models', 'providers']) {
+      const root = $('#dash-' + key)
+      if (root) bindPager(root, dashPages[key], refresh)
+    }
+  }
   async function refresh() {
     let s
     try { s = await api('/api/monitor/summary') } catch { return }
@@ -292,11 +341,11 @@ addPage('dashboard', '监控大屏', async (main) => {
       <div class="card kpi"><div class="lab">实时并发在途</div><div class="val">${fmt(s.inFlight)}</div></div>
       <div class="card kpi"><div class="lab">24h 请求</div><div class="val">${fmt(s.requests24h)}</div></div>
       <div class="card kpi"><div class="lab">累计请求</div><div class="val">${fmt(s.totalRequests)}</div></div>`)
-    $('#dash-users') && ($('#dash-users').innerHTML = table(s.perUser || [], [{ t: '用户', f: (r) => r.user || '匿名' }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }]))
-    $('#dash-models') && ($('#dash-models').innerHTML = table(s.perModel || [], [{ t: '模型', f: (r) => r.model }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }, { t: '积分', f: (r) => fmt(r.credit) }]))
-    $('#dash-providers') && ($('#dash-providers').innerHTML = table(s.perProvider || [], [{ t: '供应商', f: (r) => r.provider }, { t: '请求', f: (r) => fmt(r.n) }]))
+    $('#dash-users') && ($('#dash-users').innerHTML = table(s.perUser || [], [{ t: '用户', f: (r) => r.user || '匿名' }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }], 'users'))
+    $('#dash-models') && ($('#dash-models').innerHTML = table(s.perModel || [], [{ t: '模型', f: (r) => r.model }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }, { t: '积分', f: (r) => fmt(r.credit) }], 'models'))
+    $('#dash-providers') && ($('#dash-providers').innerHTML = table(s.perProvider || [], [{ t: '供应商', f: (r) => r.provider }, { t: '请求', f: (r) => fmt(r.n) }], 'providers'))
   }
-  await refresh(); window.__dashTimer && clearInterval(window.__dashTimer)
+  await refresh(); bindDash(); window.__dashTimer && clearInterval(window.__dashTimer)
   window.__dashTimer = setInterval(() => { if (location.hash === '#/dashboard') refresh() }, 5000)
 })
 
@@ -331,148 +380,145 @@ addPage('blocks', '封堵管理', async (main) => {
   await refresh()
 })
 
-// ---------------- 模型管理（对外声明/倍率/候选链） ----------------
+// ---------------- 模型管理（对外声明/候选链/免费模型，局部刷新+分页+子标签） ----------------
+const isDomestic = (provider) => !/-global$|-ai$|-sg$/i.test(String(provider || ''))
 addPage('models', '模型管理', async (main) => {
-  main.innerHTML = `<div class="sub">对外声明自己的模型名，可映射 1~N 个内部上游候选；调用按顺序从上到下故障转移，全部不可用返回“模型暂时无法使用”</div>
-    <div class="card">
-      <div class="row" style="justify-content:space-between">
-        <h2 style="margin:0">对外声明模型</h2>
-        <div class="row"><button class="btn primary" id="pm-auto">自动挡：声明全部上游模型</button><button class="btn" id="pm-sync-free">同步免费模型（creditMultiplier=0）</button><button class="btn" id="pm-new">新建对外模型</button><span class="muted" id="pm-free-meta"></span></div>
-      </div>
-      <div id="pm-list" style="margin-top:10px"></div>
+  main.innerHTML = `<div class="sub">对外声明自己的模型名，可映射 1~N 个国内候选；调用按顺序故障转移，全部不可用返回“模型暂时无法使用”</div>
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="modal-tabs" id="md-tabs"><button class="on" data-md="pub">对外声明</button><button data-md="up">上游模型</button><button data-md="free">免费模型</button></div>
+      <div class="row"><button class="btn primary" id="pm-auto">自动挡（国内）</button><button class="btn" id="pm-sync-free">同步免费模型</button><button class="btn" id="pm-new">新建对外模型</button><span class="muted" id="pm-free-meta"></span></div>
     </div>
-    <div class="card" id="pm-editor-card" style="margin-top:14px;display:none"><h2 id="pm-editor-title">编辑对外模型</h2><div id="pm-editor"></div></div>
-    <div class="card" style="margin-top:14px"><h2>上游模型（DSH 插件，快捷单模型声明）</h2><div id="md-dsh"></div></div>
-    <div class="card" style="margin-top:14px"><h2>平台模型目录</h2><div id="md-platform"></div></div>`
+    <div id="md-sub"></div>`
 
-  const [pubRes, avail] = await Promise.all([api('/api/public-models'), api('/api/models/available')])
-  const dsh = avail.dsh || [], platform = avail.platform || []
-  // 可选上游候选：DSH 运行时模型（去重 provider+id）
-  const candidates = []
-  const seenCand = new Set()
-  for (const m of dsh) {
-    const key = `${m.provider}\u0000${m.id}`
-    if (seenCand.has(key)) continue
-    seenCand.add(key); candidates.push({ provider: m.provider, id: m.id, label: `${m.name || m.id}（${m.provider}）` })
-  }
-
-  const routeLabel = (r) => `${r.provider}:${r.model_id}`
-  function renderList() {
-    const rows = pubRes.data || []
-    $('#pm-list').innerHTML = rows.length ? `<table><thead><tr><th>对外 ID</th><th>显示名</th><th>候选链（按序）</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((pm) => `<tr>
-      <td><code>${esc(pm.id)}</code>${pm.auto_source === 'free' ? ' <span class="badge ok">免费·自动</span>' : ''}${pm.manual_override ? ' <span class="badge">已手改</span>' : ''}</td><td>${esc(pm.name)}</td>
-      <td>${pm.routes.length ? pm.routes.map((r, i) => `<span class="badge">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') : '<span class="muted">未配置</span>'}</td>
-      <td>${pm.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
-      <td>
-        <button class="btn" data-pm-edit="${esc(pm.id)}">编辑</button>
-        <button class="btn" data-pm-toggle="${esc(pm.id)}" data-exposed="${pm.exposed ? '1' : '0'}">${pm.exposed ? '取消声明' : '声明'}</button>
-        <button class="btn danger" data-pm-del="${esc(pm.id)}">删除</button>
-      </td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无对外模型；点「自动挡」一键声明全部上游模型，或「新建对外模型」自定义</div>'
-    document.querySelectorAll('[data-pm-edit]').forEach((b) => b.onclick = () => openEditor((pubRes.data || []).find((x) => x.id === b.dataset.pmEdit)))
-    document.querySelectorAll('[data-pm-del]').forEach((b) => b.onclick = async () => {
-      confirmDialog(`删除对外模型 ${b.dataset.pmDel}？`, async () => {
-        try { await api('/api/public-models/' + encodeURIComponent(b.dataset.pmDel), { method: 'DELETE' }); toast('已删除'); loadView() } catch (e) { toast(e.message) }
-      })
-    })
-    document.querySelectorAll('[data-pm-toggle]').forEach((b) => b.onclick = async () => {
-      const pm = (pubRes.data || []).find((x) => x.id === b.dataset.pmToggle)
-      try { await api('/api/public-models', { method: 'POST', body: { id: pm.id, name: pm.name, exposed: b.dataset.exposed !== '1', routes: pm.routes } }); toast('已更新'); loadView() } catch (e) { toast(e.message) }
-    })
-  }
-
-  function openEditor(existing) {
-    const state = { id: existing ? existing.id : '', name: existing ? existing.name : '', routes: existing ? existing.routes.map((r) => ({ ...r })) : [] }
-    const isNew = !existing
-    const card = $('#pm-editor-card'); card.style.display = 'block'
-    $('#pm-editor-title').textContent = isNew ? '新建对外模型' : `编辑对外模型 ${existing.id}`
-    const draw = () => {
-      $('#pm-editor').innerHTML = `
-        <div class="row" style="align-items:flex-end;margin-bottom:10px">
-          <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>对外模型 ID（调用时用）</label><input id="pe-id" value="${esc(state.id)}" ${isNew ? '' : 'disabled'} placeholder="如 my-deepseek"></div>
-          <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>显示名称</label><input id="pe-name" value="${esc(state.name)}" placeholder="如 DeepSeek"></div>
-        </div>
-        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">候选链（按顺序从上往下尝试；失败的自动换下一个，全部失败返回“模型暂时无法使用”）</div>
-        <div id="pe-routes">${state.routes.map((r, i) => `<div class="row" style="margin-bottom:6px">
-          <span class="badge">${i + 1}</span>
-          <span><code>${esc(routeLabel(r))}</code></span>
-          <button class="btn" data-route-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button class="btn" data-route-down="${i}" ${i === state.routes.length - 1 ? 'disabled' : ''}>↓</button>
-          <button class="btn danger" data-route-del="${i}">移除</button>
-        </div>`).join('') || '<div class="muted">还没有候选，请从下方添加</div>'}</div>
-        <div class="row" style="margin-top:8px">
-          <select id="pe-pick">${candidates.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join('') || '<option value="">（DSH 运行时无可用模型）</option>'}</select>
-          <button class="btn" id="pe-add-route" ${candidates.length ? '' : 'disabled'}>添加候选</button>
-          <span class="muted">添加后可上移/下移调整顺序</span>
-        </div>
-        <div class="row" style="margin-top:14px"><button class="btn primary" id="pe-save">保存</button><button class="btn" id="pe-cancel">取消</button></div>`
-      $('#pe-id').oninput = (e) => { state.id = e.target.value.trim() }
-      $('#pe-name').oninput = (e) => { state.name = e.target.value }
-      document.querySelectorAll('[data-route-up]').forEach((b) => b.onclick = () => { const i = +b.dataset.routeUp; if (i > 0) { [state.routes[i - 1], state.routes[i]] = [state.routes[i], state.routes[i - 1]]; draw() } })
-      document.querySelectorAll('[data-route-down]').forEach((b) => b.onclick = () => { const i = +b.dataset.routeDown; if (i < state.routes.length - 1) { [state.routes[i + 1], state.routes[i]] = [state.routes[i], state.routes[i + 1]]; draw() } })
-      document.querySelectorAll('[data-route-del]').forEach((b) => b.onclick = () => { state.routes.splice(+b.dataset.routeDel, 1); draw() })
-      $('#pe-add-route').onclick = () => {
-        const c = candidates[Number($('#pe-pick').value)]
-        if (!c) return
-        if (state.routes.some((r) => r.provider === c.provider && r.model_id === c.id)) { toast('该候选已在列表中'); return }
-        state.routes.push({ provider: c.provider, model_id: c.id }); draw()
-      }
-      $('#pe-save').onclick = async () => {
-        if (!state.id) { toast('请填写对外模型 ID'); return }
-        if (!state.routes.length) { toast('至少添加一个内部候选模型'); return }
-        try {
-          await api('/api/public-models', { method: 'POST', body: { id: state.id, name: state.name || state.id, routes: state.routes } })
-          toast('已保存'); loadView()
-        } catch (e) { toast(e.message) }
-      }
-      $('#pe-cancel').onclick = () => { card.style.display = 'none' }
-    }
+  const view = { tab: 'pub', q: '', status: '', page: 1, size: 15, pub: [], dsh: [], platform: [], free: [] }
+  const sub = $('#md-sub')
+  async function reloadAll() {
+    try {
+      const [p, a, f] = await Promise.all([api('/api/public-models'), api('/api/models/available'), api('/api/models/free').catch(() => ({ free: [] }))])
+      view.pub = (p.data || []).filter((x) => (x.routes || []).some((r) => isDomestic(r.provider)))
+      view.dsh = (a.dsh || []).filter((m) => isDomestic(m.provider))
+      view.platform = (a.platform || []).filter((m) => isDomestic(m.provider))
+      view.free = (f.free || []).filter((x) => isDomestic(x.provider))
+      const meta = $('#pm-free-meta')
+      if (meta) meta.textContent = `当前国内免费模型 ${view.free.length} 个` + (f.refreshedAt ? ` · 刷新 ${String(f.refreshedAt).replace('T',' ').slice(0,19)}` : '')
+    } catch { /* ignore */ }
     draw()
   }
-
-  const switchHtml = (kind, m) => `<button class="btn ${m.exposed ? 'danger' : 'primary'}" data-kind="${esc(kind)}" data-provider="${esc(m.provider || '')}" data-id="${esc(m.id)}" data-exposed="${m.exposed ? '1' : '0'}">${m.exposed ? '取消声明' : '对外声明'}</button>`
-  function renderDsh() {
-    $('#md-dsh').innerHTML = dsh.length ? `<table><thead><tr><th>模型 ID</th><th>名称</th><th>上游类型</th><th>上下文</th><th>状态</th><th>操作</th></tr></thead><tbody>${dsh.map((m) => `<tr>
-      <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>${esc(m.provider)}</td><td>${esc(m.contextWindow || '')}</td>
-      <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
-      <td>${switchHtml('dsh', m)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">DSH 运行时未就绪或没有模型</div>'
+  const routeLabel = (r) => `${r.provider}:${r.model_id}`
+  const filteredPub = () => {
+    const q = view.q.toLowerCase()
+    return view.pub.filter((r) => (!q || r.id.toLowerCase().includes(q) || String(r.name || '').toLowerCase().includes(q)) &&
+      (!view.status || (view.status === 'exposed' ? r.exposed : view.status === 'hidden' ? !r.exposed : r.auto_source === 'free')))
   }
-  function renderPlatform() {
-    $('#md-platform').innerHTML = platform.length ? `<table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>状态</th><th>操作</th></tr></thead><tbody>${platform.map((m) => `<tr>
-      <td><code>${esc(m.id)}</code></td><td>${esc(m.name)}</td><td>x${esc(m.multiplier)}</td>
-      <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
-      <td>${switchHtml('platform', m)} <button class="btn" data-rate="${esc(m.id)}">改倍率</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无平台模型</div>'
+  function draw() {
+    document.querySelectorAll('#md-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.md === view.tab))
+    if (view.tab === 'pub') drawPub()
+    else if (view.tab === 'up') drawUpstream()
+    else drawFree()
   }
-  const bindLegacy = () => {
-    document.querySelectorAll('[data-kind]').forEach((b) => b.onclick = async () => {
-      const exposed = b.dataset.exposed !== '1'
+  function drawPub() {
+    const all = filteredPub(), rows = slicePage(all, view)
+    sub.innerHTML = `<div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <input id="md-q" placeholder="搜索对外 ID / 显示名" value="${esc(view.q)}" style="width:240px">
+        <select id="md-status"><option value="">全部状态</option><option value="exposed" ${view.status === 'exposed' ? 'selected' : ''}>已声明</option><option value="hidden" ${view.status === 'hidden' ? 'selected' : ''}>未声明</option><option value="free" ${view.status === 'free' ? 'selected' : ''}>免费·自动</option></select>
+        <span class="muted">共 ${all.length} 个国内模型</span>
+      </div>
+      <table><thead><tr><th>对外 ID</th><th>显示名</th><th>国内候选链（按序）</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((pm) => `<tr data-pub-row="${esc(pm.id)}">
+        <td><code>${esc(pm.id)}</code>${pm.auto_source === 'free' ? ' <span class="badge ok">免费·自动</span>' : ''}${pm.manual_override ? ' <span class="badge">已手改</span>' : ''}</td>
+        <td>${esc(pm.name)}</td>
+        <td>${pm.routes.filter((r) => isDomestic(r.provider)).map((r, i) => `<span class="badge">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') || '<span class="muted">无国内候选</span>'}</td>
+        <td class="pub-state">${pm.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
+        <td><button class="btn" data-pm-edit="${esc(pm.id)}">编辑</button>
+          <button class="btn pub-toggle ${pm.exposed ? '' : 'primary'}" data-pm-toggle="${esc(pm.id)}" data-exposed="${pm.exposed ? '1' : '0'}">${pm.exposed ? '取消声明' : '声明'}</button>
+          <button class="btn danger" data-pm-del="${esc(pm.id)}">删除</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">无匹配模型</td></tr>'}</tbody></table>
+      ${pagerHtml(view, all.length)}</div>`
+    sub.querySelector('#md-q').oninput = (e) => { view.q = e.target.value; view.page = 1; drawPub() }
+    sub.querySelector('#md-status').onchange = (e) => { view.status = e.target.value; view.page = 1; drawPub() }
+    const byId = (id) => view.pub.find((r) => r.id === id)
+    sub.querySelectorAll('[data-pm-edit]').forEach((b) => b.onclick = () => openEditor(byId(b.dataset.pmEdit)))
+    sub.querySelectorAll('[data-pm-del]').forEach((b) => b.onclick = () => confirmDialog(`删除对外模型 ${b.dataset.pmDel}？`, async () => {
+      try { await api('/api/public-models/' + encodeURIComponent(b.dataset.pmDel), { method: 'DELETE' }); toast('已删除'); reloadAll() } catch (e) { toast(e.message) }
+    }))
+    // 行级乐观更新：只改该行状态与按钮，不重建表格、不重置滚动
+    sub.querySelectorAll('[data-pm-toggle]').forEach((b) => b.onclick = async () => {
+      const pm = byId(b.dataset.pmToggle); if (!pm) return
+      const want = b.dataset.exposed !== '1'
+      b.disabled = true; b.textContent = '处理中…'
       try {
-        await api('/api/models/exposure', { method: 'POST', body: { kind: b.dataset.kind, provider: b.dataset.provider, id: b.dataset.id, exposed } })
-        toast(exposed ? '已对外声明' : '已取消声明'); loadView()
-      } catch (e) { toast(e.message) }
+        await api('/api/public-models', { method: 'POST', body: { id: pm.id, name: pm.name, exposed: want, routes: pm.routes } })
+        pm.exposed = want
+        const row = sub.querySelector(`[data-pub-row="${CSS.escape(pm.id)}"]`)
+        if (row) {
+          row.querySelector('.pub-state').innerHTML = want ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'
+          b.dataset.exposed = want ? '1' : '0'
+          b.textContent = want ? '取消声明' : '声明'
+          b.classList.toggle('primary', !want)
+        }
+        toast(want ? '已声明' : '已取消声明')
+      } catch (e) { toast(e.message); b.textContent = want ? '声明' : '取消声明' }
+      finally { b.disabled = false }
     })
-    document.querySelectorAll('[data-rate]').forEach((b) => b.onclick = async () => {
-      promptDialog('新的倍率（数字）', '1', async (v) => {
-        try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
-      })
+    bindPager(sub, view, drawPub)
+  }
+  function drawUpstream() {
+    const dsh = view.dsh
+    const page = slicePage(dsh, view)
+    sub.innerHTML = `<div class="card"><h2 style="margin:0 0 6px">国内上游模型（DSH 运行时 · ${dsh.length}）</h2>
+      <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>快捷声明</th></tr></thead><tbody>${page.map((m) => `<tr>
+        <td><code>${esc(m.id)}</code></td><td>${esc(m.name || '')}</td><td>${esc(m.provider)}</td><td>${esc(m.contextWindow || '')}</td>
+        <td><button class="btn primary" data-md-decl="${esc(m.provider)}|${esc(m.id)}">声明为 ${esc(m.id)}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">无国内上游模型</td></tr>'}</tbody></table>
+      ${pagerHtml(view, dsh.length)}</div>`
+    sub.querySelectorAll('[data-md-decl]').forEach((b) => b.onclick = async () => {
+      const [provider, id] = b.dataset.mdDecl.split('|')
+      b.disabled = true; b.textContent = '声明中…'
+      try { await api('/api/public-models', { method: 'POST', body: { id, name: id, exposed: true, routes: [{ provider, model_id: id }] } }); toast('已声明 ' + id); reloadAll() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '声明' }
     })
+    bindPager(sub, view, drawUpstream)
   }
-  $('#pm-auto').onclick = async () => {
-    try {
-      const r = await api('/api/public-models/auto', { method: 'POST' })
-      toast(`自动挡完成：新声明 ${r.created}/${r.total} 个模型`); loadView()
-    } catch (e) { toast(e.message) }
+  function drawFree() {
+    const page = slicePage(view.free, view)
+    sub.innerHTML = `<div class="card"><h2 style="margin:0 0 6px">国内免费模型（creditMultiplier=0 · ${view.free.length}）</h2>
+      <table><thead><tr><th>provider</th><th>原模型 ID</th><th>显示名</th><th>对外声明</th></tr></thead><tbody>${page.map((f) => `<tr>
+        <td><code>${esc(f.provider)}</code></td><td><code>${esc(f.modelId)}</code></td><td>${esc(f.name || '')}</td>
+        <td>${view.pub.some((p) => p.id === f.modelId + '-free' && p.exposed) ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">当前无免费模型</td></tr>'}</tbody></table>
+      ${pagerHtml(view, view.free.length)}</div>`
+    bindPager(sub, view, drawFree)
   }
+  function openEditor(existing) {
+    const ed = { id: existing ? existing.id : '', name: existing ? existing.name : '', routes: existing ? existing.routes.filter((r) => isDomestic(r.provider)).map((r) => ({ ...r })) : [] }
+    const isNew = !existing
+    const m = openModal(isNew ? '新建对外模型' : '编辑对外模型 ' + existing.id, `<div id="md-editor"></div>`, { width: '760px' })
+    const drawEd = () => {
+      const box = m.body.querySelector('#md-editor')
+      box.innerHTML = `<div class="row" style="align-items:flex-end;margin-bottom:10px">
+        <div class="field"><label>对外模型 ID</label><input id="pe-id" value="${esc(ed.id)}" ${isNew ? '' : 'disabled'}></div>
+        <div class="field"><label>显示名称</label><input id="pe-name" value="${esc(ed.name)}"></div></div>
+        <div class="muted" style="margin-bottom:6px">国内候选链（按序故障转移）</div>
+        <div id="pe-routes">${ed.routes.map((r, i) => `<div class="row" style="margin-bottom:6px"><span class="badge">${i + 1}</span><code>${esc(routeLabel(r))}</code>
+          <button class="btn" data-ru="${i}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="btn" data-rd="${i}" ${i === ed.routes.length - 1 ? 'disabled' : ''}>↓</button><button class="btn danger" data-rx="${i}">移除</button></div>`).join('') || '<div class="muted">暂无候选</div>'}</div>
+        <div class="row" style="margin-top:8px"><select id="pe-pick">${view.dsh.map((c, i) => `<option value="${i}">${esc(c.name || c.id)}（${esc(c.provider)}）</option>`).join('') || '<option value="">无国内模型</option>'}</select>
+          <button class="btn" id="pe-add" ${view.dsh.length ? '' : 'disabled'}>添加候选</button></div>
+        <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="pe-cancel">取消</button><button class="btn primary" id="pe-save">保存</button></div>`
+      box.querySelector('#pe-id').oninput = (e) => { ed.id = e.target.value.trim() }
+      box.querySelector('#pe-name').oninput = (e) => { ed.name = e.target.value }
+      box.querySelectorAll('[data-ru]').forEach((b) => b.onclick = () => { const i = +b.dataset.ru; [ed.routes[i - 1], ed.routes[i]] = [ed.routes[i], ed.routes[i - 1]]; drawEd() })
+      box.querySelectorAll('[data-rd]').forEach((b) => b.onclick = () => { const i = +b.dataset.rd; [ed.routes[i + 1], ed.routes[i]] = [ed.routes[i], ed.routes[i + 1]]; drawEd() })
+      box.querySelectorAll('[data-rx]').forEach((b) => b.onclick = () => { ed.routes.splice(+b.dataset.rx, 1); drawEd() })
+      box.querySelector('#pe-add').onclick = () => { const c = view.dsh[Number(box.querySelector('#pe-pick').value)]; if (!c) return; if (ed.routes.some((r) => r.provider === c.provider && r.model_id === c.id)) { toast('已在列表'); return } ed.routes.push({ provider: c.provider, model_id: c.id }); drawEd() }
+      box.querySelector('#pe-cancel').onclick = m.close
+      box.querySelector('#pe-save').onclick = async () => {
+        if (!ed.id || !ed.routes.length) { toast('请填写 ID 并至少添加一个候选'); return }
+        try { await api('/api/public-models', { method: 'POST', body: { id: ed.id, name: ed.name || ed.id, exposed: true, routes: ed.routes } }); m.close(); toast('已保存'); reloadAll() } catch (e) { toast(e.message) }
+      }
+    }
+    drawEd()
+  }
+  document.querySelectorAll('#md-tabs button').forEach((b) => b.onclick = () => { view.tab = b.dataset.md; view.page = 1; draw() })
+  $('#pm-auto').onclick = async () => { try { const r = await api('/api/public-models/auto', { method: 'POST' }); toast(`自动挡完成：新声明 ${r.created}/${r.total} 个国内模型`); reloadAll() } catch (e) { toast(e.message) } }
+  $('#pm-sync-free').onclick = async () => { try { const r = await api('/api/public-models/sync-free', { method: 'POST' }); toast(`免费模型 ${r.freeCount} 个：新增 ${r.created} 撤销 ${r.revoked}`); reloadAll() } catch (e) { toast(e.message) } }
   $('#pm-new').onclick = () => openEditor(null)
-  renderList(); renderDsh(); renderPlatform(); bindLegacy()
-  const sfBtn = document.getElementById('pm-sync-free')
-  if (sfBtn) sfBtn.onclick = async () => {
-    try { const r = await api('/api/public-models/sync-free', { method: 'POST' }); toast(`免费模型 ${r.freeCount} 个：新增 ${r.created} 更新 ${r.updated} 撤销 ${r.revoked}`); loadView() } catch (e) { toast(e.message) }
-  }
-  try {
-    const f = await api('/api/models/free')
-    const el2 = document.getElementById('pm-free-meta')
-    if (el2) el2.textContent = `当前免费模型 ${f.count} 个` + (f.refreshedAt ? ` · 上次刷新 ${String(f.refreshedAt).replace('T',' ').slice(0,19)}` : '')
-  } catch {}
+  await reloadAll()
 })
 
 // ---------------- 用户与积分 ----------------
@@ -500,12 +546,14 @@ addPage('users', '用户与积分', async (main) => {
         <span class="muted" id="my-pass-msg"></span>
       </div>
     </div>`
+  const usPage = { page: 1, size: 15 }
   async function refresh() {
     const r = await api('/api/users'); const rows = r.data || []
-    $('#us-list').innerHTML = `<table><thead><tr><th>用户名</th><th>邮箱</th><th>角色</th><th>归属管理员</th><th>余额</th><th>已用</th><th>操作</th></tr></thead><tbody>${rows.map((u) => `<tr>
+    $('#us-list').innerHTML = `<table><thead><tr><th>用户名</th><th>邮箱</th><th>角色</th><th>归属管理员</th><th>余额</th><th>已用</th><th>操作</th></tr></thead><tbody>${slicePage(rows, usPage).map((u) => `<tr>
       <td>${esc(u.username)}</td><td>${esc(u.email || '—')}</td><td><span class="badge">${esc(u.role)}</span>${u.unlimitedCredits ? ' <span class="badge ok">无限额度</span>' : ''}</td><td>${esc(u.parent_admin || '')}</td>
       <td>${u.unlimitedCredits ? '<span class="badge ok">∞</span>' : fmt(u.credits)}</td><td>${fmt(u.used_credits)}</td>
-      <td>${u.unlimitedCredits ? '<span class="muted">余额无限，无需充值</span> ' : ''}<button class="btn" data-credit="${esc(u.username)}">充值/扣减</button> <button class="btn" data-ledger="${esc(u.username)}">流水</button> <button class="btn" data-edit-email="${esc(u.username)}" data-email="${esc(u.email || '')}">改邮箱</button></td></tr>`).join('')}</tbody></table>`
+      <td>${u.unlimitedCredits ? '<span class="muted">余额无限，无需充值</span> ' : ''}<button class="btn" data-credit="${esc(u.username)}">充值/扣减</button> <button class="btn" data-ledger="${esc(u.username)}">流水</button> <button class="btn" data-edit-email="${esc(u.username)}" data-email="${esc(u.email || '')}">改邮箱</button></td></tr>`).join('')}</tbody></table>${pagerHtml(usPage, rows.length)}`
+    bindPager($('#us-list'), usPage, refresh)
     $('#us-list').querySelectorAll('[data-credit]').forEach((b) => b.onclick = () => {
       const m = openModal('调整积分 · ' + b.dataset.credit, `<div class="field" style="margin-bottom:8px"><label>积分变动（正数充值，负数扣减）</label><input id="uc-delta" type="number" value="100" style="width:100%"></div>
         <div class="field"><label>原因</label><input id="uc-reason" value="管理员调整" style="width:100%"></div>
@@ -964,11 +1012,13 @@ addPage('channels', '渠道管理', async (main) => {
       <h2 style="margin:0">渠道列表</h2>
       <div class="row"><button class="btn primary" id="ch-new">新建渠道</button><button class="btn" id="ch-import">批量导入</button><button class="btn" id="ch-sync">从 DSH 同步</button><button class="btn" id="ch-refresh">刷新</button></div>
     </div><div id="ch-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const chPage = { page: 1, size: 15 }
   const load = async () => {
     try {
       const r = await api('/api/channels')
       const rows = r.data || []
-      $('#ch-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>类型</th><th>上游</th><th>模型数</th><th>分组</th><th>优先级</th><th>权重</th><th>健康</th><th>操作</th></tr></thead><tbody>${rows.map((c) => `<tr>
+      const viewCh = slicePage(rows, chPage)
+      $('#ch-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>类型</th><th>上游</th><th>模型数</th><th>分组</th><th>优先级</th><th>权重</th><th>健康</th><th>操作</th></tr></thead><tbody>${viewCh.map((c) => `<tr>
         <td><code>${esc(c.id)}</code></td><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td><code>${esc(c.provider_id || c.base_url || '—')}</code></td>
         <td>${c.models.length}</td><td>${esc(c.groups.join(', '))}</td><td>${c.priority}</td><td>${c.weight}</td>
         <td>${c.health.status === 'healthy' ? '<span class="badge ok">healthy</span>' : (c.health.status === 'degraded' ? '<span class="badge">degraded</span>' : `<span class="badge">${esc(c.health.status)}</span>`) }${c.health.last_error ? `<div class="muted" style="font-size:11px">${esc(c.health.last_error.slice(0, 80))}</div>` : ''}</td>
@@ -1048,11 +1098,13 @@ addPage('logs', '使用日志', async (main) => {
       <button class="btn primary" id="lg-search">筛选</button><button class="btn" id="lg-export">导出 CSV</button>
     </div><div id="lg-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
   let rows = []
+  const lgPage = { page: 1, size: 15 }
   const draw = () => {
-    $('#lg-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>请求 ID</th><th>用户</th><th>模型</th><th>渠道</th><th>状态</th><th>耗时 ms</th><th>Token(入/出)</th><th>积分</th><th>错误</th></tr></thead><tbody>${rows.slice(0, 300).map((r) => `<tr>
+    $('#lg-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>请求 ID</th><th>用户</th><th>模型</th><th>渠道</th><th>状态</th><th>耗时 ms</th><th>Token(入/出)</th><th>积分</th><th>错误</th></tr></thead><tbody>${slicePage(rows, lgPage).map((r) => `<tr>
       <td>${esc(String(r.created_at || '').slice(0, 19))}</td><td><code>${esc(r.request_id || '—')}</code></td><td>${esc(r.owner || '')}</td><td>${esc(r.model || '')}</td><td>${esc(r.provider || '')}</td>
       <td>${Number(r.status) >= 200 && Number(r.status) < 400 ? '<span class="badge ok">' + esc(r.status) + '</span>' : '<span class="badge">' + esc(r.status) + '</span>'}</td>
-      <td>${esc(r.latency_ms || 0)}</td><td>${esc(r.input_tokens || 0)}/${esc(r.output_tokens || 0)}</td><td>${esc(r.credit || 0)}</td><td>${esc(String(r.error || '').slice(0, 60))}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无日志</div>'
+      <td>${esc(r.latency_ms || 0)}</td><td>${esc(r.input_tokens || 0)}/${esc(r.output_tokens || 0)}</td><td>${esc(r.credit || 0)}</td><td>${esc(String(r.error || '').slice(0, 60))}</td></tr>`).join('')}</tbody></table>${pagerHtml(lgPage, rows.length)}` : '<div class="muted">暂无日志</div>'
+    bindPager($('#lg-list'), lgPage, draw)
   }
   const load = async () => {
     try {
@@ -1081,6 +1133,7 @@ addPage('audit', '审计日志', async (main) => {
   main.innerHTML = `<div class="sub">管理操作留痕：渠道 / 虚拟 Key / 路由策略 / 熔断重置等</div>
     <div class="card"><div class="row" style="gap:8px"><input id="au-actor" placeholder="操作人" style="width:140px"><input id="au-action" placeholder="动作，如 channel." style="width:180px"><button class="btn primary" id="au-search">筛选</button></div>
     <div id="au-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const auPage = { page: 1, size: 15 }
   const load = async () => {
     try {
       const q = new URLSearchParams()
@@ -1088,7 +1141,8 @@ addPage('audit', '审计日志', async (main) => {
       if ($('#au-action').value.trim()) q.set('action', $('#au-action').value.trim())
       const r = await api('/api/audit?' + q.toString())
       const rows = r.data || []
-      $('#au-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.created_at)}</td><td>${esc(x.actor)}</td><td><code>${esc(x.action)}</code></td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无审计日志</div>'
+      $('#au-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody>${slicePage(rows, auPage).map((x) => `<tr><td>${esc(x.created_at)}</td><td>${esc(x.actor)}</td><td><code>${esc(x.action)}</code></td><td>${esc(x.target)}</td><td>${esc(x.detail)}</td></tr>`).join('')}</tbody></table>${pagerHtml(auPage, rows.length)}` : '<div class="muted">暂无审计日志</div>'
+      bindPager($('#au-list'), auPage, load)
     } catch (e) { $('#au-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
   }
   $('#au-search').onclick = load
@@ -1100,14 +1154,16 @@ addPage('health', '健康检查', async (main) => {
   main.innerHTML = `<div class="sub">各上游 provider / 模型的熔断状态、冷却倒计时与手动重置</div>
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">熔断状态</h2><div class="row"><button class="btn" id="hl-refresh">刷新</button><button class="btn" id="hl-reset">全部重置</button></div></div>
     <div id="hl-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
+  const hlPage = { page: 1, size: 15 }
   const load = async () => {
     try {
       const r = await api('/api/circuits')
       const rows = r.data || []
-      $('#hl-list').innerHTML = rows.length ? `<table><thead><tr><th>上游</th><th>模型</th><th>状态</th><th>失败次数</th><th>剩余冷却</th><th>最后错误</th><th>操作</th></tr></thead><tbody>${rows.map((c) => `<tr>
+      $('#hl-list').innerHTML = rows.length ? `<table><thead><tr><th>上游</th><th>模型</th><th>状态</th><th>失败次数</th><th>剩余冷却</th><th>最后错误</th><th>操作</th></tr></thead><tbody>${slicePage(rows, hlPage).map((c) => `<tr>
         <td><code>${esc(c.provider)}</code></td><td><code>${esc(c.model_id)}</code></td>
         <td>${c.open ? '<span class="badge">熔断中</span>' : '<span class="badge ok">正常</span>'}</td><td>${esc(c.fail_count)}</td><td>${c.open ? Math.ceil(c.remaining_ms / 1000) + 's' : '—'}</td><td>${esc(String(c.last_error || '').slice(0, 80))}</td>
-        <td><button class="btn" data-ct-reset="${esc(c.provider)}|${esc(c.model_id)}">重置</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无熔断记录</div>'
+        <td><button class="btn" data-ct-reset="${esc(c.provider)}|${esc(c.model_id)}">重置</button></td></tr>`).join('')}</tbody></table>${pagerHtml(hlPage, rows.length)}` : '<div class="muted">暂无熔断记录</div>'
+      bindPager($('#hl-list'), hlPage, load)
       $('#hl-list').querySelectorAll('[data-ct-reset]').forEach((b) => b.onclick = async () => {
         const [p, mdel] = b.dataset.ctReset.split('|')
         try { await api('/api/circuits/reset', { method: 'POST', body: { provider: p, model_id: mdel } }); toast('已重置'); load() } catch (e) { toast(e.message) }
@@ -1124,10 +1180,12 @@ addPage('billing', '账单与额度', async (main) => {
   main.innerHTML = `<div class="sub">近 7 天用量按天聚合；套餐与分组倍率（admin 可管理）</div>
     <div class="card"><h2 style="margin-top:0">每日用量</h2><div id="bl-usage"><span class="muted">加载中…</span></div></div>
     <div class="card" style="margin-top:14px"><h2 style="margin-top:0">套餐</h2><div id="bl-plans"></div></div>`
+  const blPage = { page: 1, size: 15 }
   try {
     const r = await api('/api/billing/usage?days=7')
     const rows = r.data || []
-    $('#bl-usage').innerHTML = rows.length ? `<table><thead><tr><th>日期</th><th>用户</th><th>模型</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>积分</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.day)}</td><td>${esc(x.username)}</td><td>${esc(x.model)}</td><td>${esc(x.requests)}</td><td>${esc(x.input_tokens)}</td><td>${esc(x.output_tokens)}</td><td>${esc(x.credits)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">近 7 天暂无用量</div>'
+    $('#bl-usage').innerHTML = rows.length ? `<table><thead><tr><th>日期</th><th>用户</th><th>模型</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>积分</th></tr></thead><tbody>${slicePage(rows, blPage).map((x) => `<tr><td>${esc(x.day)}</td><td>${esc(x.username)}</td><td>${esc(x.model)}</td><td>${esc(x.requests)}</td><td>${esc(x.input_tokens)}</td><td>${esc(x.output_tokens)}</td><td>${esc(x.credits)}</td></tr>`).join('')}</tbody></table>${pagerHtml(blPage, rows.length)}` : '<div class="muted">近 7 天暂无用量</div>'
+    bindPager($('#bl-usage'), blPage, () => loadView('billing'))
   } catch (e) { $('#bl-usage').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
   try {
     const r = await api('/api/billing/plans')
@@ -1184,6 +1242,132 @@ addPage('settings', '系统设置', async (main) => {
     const rows = r.data || []
     $('#st-groups').innerHTML = (rows.length ? `<table><thead><tr><th>分组</th><th>模型</th><th>倍率</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.grp)}</td><td>${esc(x.model_id)}</td><td>${esc(x.multiplier)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无分组倍率（默认 1）</div>')
   } catch {}
+})
+
+// ---------------- 插件管理（统一：已安装[自研+兼容] / DSH 市场 / 自研市场 / 远程自研） ----------------
+addPage('plugin-center', '插件管理', async (main) => {
+  main.innerHTML = `<div class="sub">已安装插件统一在此管理；自研在前、核心不可卸载的插件在前；市场分 DSH 官方与自研仓库</div>
+    <div class="modal-tabs" id="pc-tabs">
+      <button class="on" data-pc="installed">已安装插件</button>
+      <button data-pc="dsh-market">DSH 插件市场</button>
+      <button data-pc="inhouse-market">自研插件市场</button>
+      <button data-pc="remote-market">远程自研仓库</button>
+    </div>
+    <div id="pc-body"></div>`
+  const body = $('#pc-body')
+  const stInstalled = { page: 1, size: 15 }, stDsh = { page: 1, size: 15 }, stIh = { page: 1, size: 15 }, stRemote = { page: 1, size: 15 }
+  let cur = 'installed'
+  let coreBundles = ['@deepseek-ai/dsh-base']
+  let installed = [], dshBundles = [], ihPlugins = []
+  let dshQuery = '', dshCat = '', dshTotal = 0, dshRows = []
+  let ihMarket = [], remoteRows = []
+  const reload = async () => {
+    try { const b = await api('/api/dsh-host/bundles'); dshBundles = b.plugins || (b.bundles || []).map((x) => ({ name: x, enabled: true, core: (b.coreBundles || []).includes(x) })); coreBundles = b.coreBundles || coreBundles } catch { dshBundles = [] }
+    try { installed = (await api('/api/inhouse-plugins')).data || [] } catch { installed = [] }
+    try { ihMarket = (await api('/api/inhouse-market')).data || [] } catch { ihMarket = [] }
+    draw()
+  }
+  const draw = () => {
+    body.querySelectorAll('#pc-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.pc === cur))
+    if (cur === 'installed') drawInstalled()
+    else if (cur === 'dsh-market') { drawDshMarket(); loadDshMarket() }
+    else if (cur === 'inhouse-market') drawIhMarket()
+    else drawRemoteMarket()
+  }
+  const drawInstalled = () => {
+    const rows = []
+    // 自研插件在前（均 enabled 顺序）；兼容插件在后，核心不可卸载的排最前
+    for (const p of installed) rows.push({ kind: '自研', name: p.id, title: p.name || p.id, version: p.version, core: false, enabled: !!p.enabled, remove: () => confirmDialog(`卸载自研插件 ${p.id}？`, async () => { try { await api('/api/inhouse-plugins/remove', { method: 'POST', body: { id: p.id } }); toast('已卸载'); reload() } catch (e) { toast(e.message) } }), config: () => openInhousePluginModal(p.id, p.name), toggle: () => api('/api/inhouse-plugins/toggle', { method: 'POST', body: { id: p.id, enabled: !p.enabled } }).then(() => { toast('已切换'); reload() }).catch((e) => toast(e.message)), update: () => api('/api/inhouse-plugins/update', { method: 'POST', body: { id: p.id } }).then(() => { toast('已更新'); reload() }).catch((e) => toast(e.message)) })
+    const sortedDsh = [...dshBundles].sort((a, b) => {
+      const ca = a.core || coreBundles.includes(a.name), cb = b.core || coreBundles.includes(b.name)
+      if (ca !== cb) return ca ? -1 : 1
+      return String(a.name).localeCompare(String(b.name))
+    })
+    for (const p of sortedDsh) {
+      const core = p.core || coreBundles.includes(p.name)
+      rows.push({ kind: '兼容', name: p.name, title: p.name, version: p.version || '', core, enabled: p.enabled !== false, remove: core ? null : () => confirmDialog(`卸载 ${p.name}？`, async () => { try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: p.name } }); toast('已卸载'); reload() } catch (e) { toast(e.message) } }), config: () => openPluginConfig(p.name), toggle: core ? null : () => api('/api/dsh-host/plugins/toggle', { method: 'POST', body: { name: p.name, enabled: p.enabled === false } }).then(() => { toast('已切换'); reload() }).catch((e) => toast(e.message)) })
+    }
+    const page = slicePage(rows, stInstalled)
+    body.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">已安装插件（共 ${rows.length}）</h2><span class="muted">排序：自研 → 兼容；核心 → 普通</span></div>
+      <table><thead><tr><th>类型</th><th>插件包 / ID</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>${page.map((r) => `<tr>
+        <td><span class="badge ${r.kind === '自研' ? 'ok' : ''}">${r.kind}</span></td>
+        <td><code>${esc(r.name)}</code>${r.title !== r.name ? ` <span class="muted">${esc(r.title)}</span>` : ''}${r.core ? ' <span class="badge ok">系统核心·不可卸载</span>' : ''}</td>
+        <td>${esc(r.version || '')}</td>
+        <td>${r.core ? '<span class="badge ok">运行中</span>' : (r.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>')}</td>
+        <td><button class="btn" data-pc-cfg="${esc(r.name)}|${esc(r.kind)}">配置</button> ${r.toggle ? `<button class="btn" data-pc-tog="${esc(r.name)}|${esc(r.kind)}">${r.core ? '' : (r.enabled ? '停用' : '启用')}</button>` : ''} ${r.update ? `<button class="btn" data-pc-upd="${esc(r.name)}">更新</button>` : ''} ${r.remove ? `<button class="btn danger" data-pc-del="${esc(r.name)}|${esc(r.kind)}">卸载</button>` : ''}</td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">暂无已安装插件</td></tr>'}</tbody></table>
+      ${pagerHtml(stInstalled, rows.length)}</div>`
+    const stOf = (key) => rows.find((r) => `${r.name}|${r.kind}` === key)
+    body.querySelectorAll('[data-pc-cfg]').forEach((b) => b.onclick = () => stOf(b.dataset.pcCfg)?.config())
+    body.querySelectorAll('[data-pc-tog]').forEach((b) => b.onclick = () => stOf(b.dataset.pcTog)?.toggle())
+    body.querySelectorAll('[data-pc-upd]').forEach((b) => b.onclick = () => rows.find((r) => r.name === b.dataset.pcUpd)?.update())
+    body.querySelectorAll('[data-pc-del]').forEach((b) => b.onclick = () => stOf(b.dataset.pcDel)?.remove())
+    bindPager(body, stInstalled, drawInstalled)
+  }
+  const loadDshMarket = async (refresh) => {
+    try {
+      const r = await api(`/api/dsh-market?q=${encodeURIComponent(dshQuery)}&category=${encodeURIComponent(dshCat)}&page=${stDsh.page}&pageSize=${stDsh.size}${refresh ? '&refresh=1' : ''}`)
+      dshRows = r.data || []; dshTotal = r.total || 0
+      renderDshMarket()
+    } catch (e) { body.querySelector('#pc-dsh-box').innerHTML = `<div class="muted">市场索引不可达：${esc(e.message)}</div>` }
+  }
+  const renderDshMarket = () => {
+    const box = body.querySelector('#pc-dsh-box'); if (!box) return
+    const installedNames = new Set(dshBundles.map((b) => b.name))
+    box.innerHTML = `<table><thead><tr><th>名称</th><th>说明</th><th>类别</th><th>版本</th><th>操作</th></tr></thead><tbody>${dshRows.map((p) => `<tr>
+      <td><code>${esc(p.name)}</code><div class="muted">${esc(p.title || '')}</div></td>
+      <td>${esc((p.description && (p.description.zh || p.description.en)) || '')}</td>
+      <td>${esc(p.categoryLabel || p.category || '')}</td><td>${esc(p.version || '')}</td>
+      <td>${installedNames.has(p.name) ? '<span class="badge ok">已安装</span>' : `<button class="btn primary" data-pc-inst="${esc(p.name)}">安装</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">无匹配插件</td></tr>'}</tbody></table>
+      ${pagerHtml(stDsh, dshTotal)}`
+    box.querySelectorAll('[data-pc-inst]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = '安装中…'; try { await api('/api/dsh-host/plugins/install', { method: 'POST', body: { name: b.dataset.pcInst } }); toast('安装成功'); reload() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '安装' } })
+    bindPager(box, stDsh, () => loadDshMarket(false))
+  }
+  const drawDshMarket = () => {
+    body.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <h2 style="margin:0">DSH 官方插件市场</h2><div class="row"><input id="pc-dsh-q" placeholder="搜索插件名/描述" value="${esc(dshQuery)}" style="width:220px"><button class="btn primary" id="pc-dsh-search">搜索</button><button class="btn" id="pc-dsh-refresh">刷新索引</button></div></div>
+      <div id="pc-dsh-box"><span class="muted">加载中…</span></div></div>`
+    const doSearch = () => { dshQuery = body.querySelector('#pc-dsh-q').value.trim(); stDsh.page = 1; loadDshMarket(false) }
+    body.querySelector('#pc-dsh-search').onclick = doSearch
+    body.querySelector('#pc-dsh-q').onkeydown = (e) => { if (e.key === 'Enter') doSearch() }
+    body.querySelector('#pc-dsh-refresh').onclick = () => loadDshMarket(true)
+  }
+  const drawIhMarket = () => {
+    const instMap = new Map(installed.map((p) => [p.id, p]))
+    const page = slicePage(ihMarket, stIh)
+    body.innerHTML = `<div class="card"><h2 style="margin:0 0 6px">自研插件市场（本机仓库 plugins/）</h2>
+      <table><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${page.map((p) => {
+        const inst = instMap.get(p.id)
+        return `<tr><td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td><td>${esc(p.description || '')}</td>
+          <td>${inst ? (p.updatable ? '<span class="badge ok">可更新</span>' : '<span class="badge ok">已安装</span>') : '<span class="badge">未安装</span>'}</td>
+          <td>${inst ? `<button class="btn primary" data-ih-up="${esc(p.id)}">${p.updatable ? '更新' : '重装'}</button>` : `<button class="btn primary" data-ih-in="${esc(p.id)}">安装</button>`}</td></tr>`
+      }).join('') || '<tr><td colspan="6" class="muted">暂无自研插件</td></tr>'}</tbody></table>${pagerHtml(stIh, ihMarket.length)}</div>`
+    body.querySelectorAll('[data-ih-in]').forEach((b) => b.onclick = async () => { try { await api('/api/inhouse-plugins/install', { method: 'POST', body: { id: b.dataset.ihIn } }); toast('已安装'); reload() } catch (e) { toast(e.message) } })
+    body.querySelectorAll('[data-ih-up]').forEach((b) => b.onclick = async () => { try { await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.ihUp } }); toast('已更新'); reload() } catch (e) { toast(e.message) } })
+    bindPager(body, stIh, drawIhMarket)
+  }
+  const drawRemoteMarket = () => {
+    const instMap = new Map(installed.map((p) => [p.id, p]))
+    const page = slicePage(remoteRows, stRemote)
+    body.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">远程自研仓库</h2><button class="btn" id="pc-remote-refresh">刷新远程仓库</button></div>
+      <table><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${page.map((p) => {
+        const inst = instMap.get(p.id)
+        return `<tr><td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td><td>${esc(p.description || '')}</td>
+          <td>${inst ? (p.updatable ? '<span class="badge ok">可更新</span>' : '<span class="badge ok">已安装</span>') : '<span class="badge">未安装</span>'}</td>
+          <td>${inst ? `<button class="btn primary" data-rr-up="${esc(p.id)}">${p.updatable ? '更新' : '重装'}</button>` : `<button class="btn primary" data-rr-in="${esc(p.id)}">安装</button>`}</td></tr>`
+      }).join('') || '<tr><td colspan="6" class="muted">远程仓库无插件</td></tr>'}</tbody></table>${pagerHtml(stRemote, remoteRows.length)}</div>`
+    body.querySelector('#pc-remote-refresh').onclick = () => loadRemote(true)
+    body.querySelectorAll('[data-rr-in]').forEach((b) => b.onclick = async () => { try { await api('/api/inhouse-plugins/install', { method: 'POST', body: { id: b.dataset.rrIn, fromRemote: true } }); toast('已安装'); reload() } catch (e) { toast(e.message) } })
+    body.querySelectorAll('[data-rr-up]').forEach((b) => b.onclick = async () => { try { await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.rrUp, fromRemote: true } }); toast('已更新'); reload() } catch (e) { toast(e.message) } })
+    bindPager(body, stRemote, drawRemoteMarket)
+  }
+  const loadRemote = async (refresh) => {
+    try { const r = await api('/api/inhouse-market/remote' + (refresh ? '?refresh=1' : '')); remoteRows = r.data || [] } catch { remoteRows = [] }
+    if (cur === 'remote-market') drawRemoteMarket()
+  }
+  const tabsEl = document.getElementById('pc-tabs')
+  tabsEl.querySelectorAll('button').forEach((b) => b.onclick = () => { cur = b.dataset.pc; draw() })
+  await reload(); await loadRemote(false)
 })
 
 // ---------------- 路由 ----------------

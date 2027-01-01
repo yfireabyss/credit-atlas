@@ -145,10 +145,10 @@ test('freeModelInputs：从插件 settings 的 lastCatalog 读取 creditMultipli
   dr.__setDshLlmForTest(null, { models: [] })
   const inputs = dr.freeModelInputs()
   const ids = inputs.map((x: any) => `${x.provider}/${x.id}`).sort()
-  assert.deepEqual(ids, ['workbuddy-global/hy4flash-free', 'workbuddy/hy4.1-flash'])
+  // 国际 provider（-global/-ai/-sg）不再纳入声明（部署账号是国内版，国际模型不可用）
+  assert.deepEqual(ids.filter((x: string) => x.includes('workbuddy')), ['workbuddy/hy4.1-flash'])
   const r = pm.syncFreeModels(inputs, 'test')
-  assert.equal(r.freeCount, 2)
+  assert.equal(r.freeCount, 1)
   assert.ok(pm.getPublicModel('hy4.1-flash-free'))
-  assert.ok(pm.getPublicModel('hy4flash-free'), '已带 -free 后缀的模型不应重复叠加')
   dr.__resetDshForTest()
 })

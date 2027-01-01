@@ -55,7 +55,8 @@ test('自动挡：一键声明全部上游模型，同 id 多 provider 合并为
   const models = r.json().data
   const glm = models.find((m: any) => m.id === 'glm-5.4')
   assert.ok(glm)
-  assert.deepEqual(glm.routes, [{ provider: 'workbuddy', model_id: 'glm-5.4' }, { provider: 'workbuddy-global', model_id: 'glm-5.4' }])
+  // 国际 provider（-global）不再进候选链（国内账号方针）
+  assert.deepEqual(glm.routes, [{ provider: 'workbuddy', model_id: 'glm-5.4' }])
   // 删除其中一个对外声明
   r = await app.inject({ method: 'DELETE', url: '/api/public-models/deepseek-v4-pro', headers: { authorization: `Bearer ${token}` } })
   assert.equal(r.statusCode, 200)

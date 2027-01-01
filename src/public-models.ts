@@ -66,7 +66,7 @@ export function autoDeclareDshModels(models: any[], by = ''): { created: number;
   for (const m of models || []) {
     const id = String(m?.id || m?.model || '')
     const provider = String(m?.provider || '')
-    if (!id || !provider) continue
+    if (!id || !provider || !isDomesticProvider(provider)) continue
     let g = groups.get(id)
     if (!g) { g = { name: String(m?.name || m?.title || id), routes: [] }; groups.set(id, g) }
     if (!g.routes.some((r) => r.provider === provider && r.model_id === id)) g.routes.push({ provider, model_id: id })
@@ -86,10 +86,16 @@ export function autoDeclareDshModels(models: any[], by = ''): { created: number;
 export interface FreeModel { provider: string; modelId: string; name: string; creditMultiplier: number }
 
 /** 从运行时模型清单提取免费模型：creditMultiplier 严格等于 0 才算免费（WB 插件口径）。 */
+/** 国内 provider 才可对外声明（部署账号是国内版；国际版模型不可用，误声明只会浪费一次失败请求）。 */
+export function isDomesticProvider(provider: string): boolean {
+  return !/-global$|-ai$|-sg$/i.test(String(provider || ''))
+}
+
 export function freeModelsOf(models: any[]): FreeModel[] {
   const out: FreeModel[] = []
   const seen = new Set<string>()
   for (const m of models || []) {
+    if (!isDomesticProvider(String(m?.provider || ''))) continue
     const cm = m && (m.creditMultiplier !== undefined ? m.creditMultiplier : m.credit_multiplier)
     if (cm === undefined || cm === null) continue
     if (Number(cm) !== 0) continue
