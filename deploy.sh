@@ -115,6 +115,17 @@ BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
 BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
 
 # 运行时用 compose 模板生成实例专属 compose（端口、数据目录、镜像各自独立）
+# 属主归一：固化目录必须归当前用户（容器以 uid=1000 的 node 运行，不是 root）
+if [ -d "$WS" ]; then
+  ROOT_OWNED="$(find "$WS" -maxdepth 4 -not -path "*/node_modules/*" -user root 2>/dev/null | head -5 || true)"
+  if [ -n "$ROOT_OWNED" ]; then
+    echo "[deploy] 发现 root 属主文件，尝试修正属主（需当前用户对目录有写权限）…"
+  fi
+  chown -R "$(id -u):$(id -g)" "$WS" 2>/dev/null || {
+    echo "[deploy] 无法自动修正属主（可能含 root 属主文件）。请执行一次：sudo chown -R $(id -un):$(id -gn) $WS"
+  }
+fi
+
 mkdir -p "$DEPLOY_DIR"
 cat > "$COMPOSE_FILE" <<EOF
 name: ${PROJECT}
@@ -141,6 +152,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
       BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}
+    user: "${CONTAINER_UID:-1000}:${CONTAINER_GID:-1000}"
     volumes:
       - ${WS}:/workspace
     healthcheck:
