@@ -739,10 +739,11 @@ const CFG_CATEGORY = (key) => {
 }
 
 // ---------------- 插件配置弹窗（对齐 DSH Web 卡片，支持 Cordis {uid,refs} 协议） ----------------
+// ---------------- 插件配置弹窗（DSH Web 原生协议：/plugins/<ns>/usage + 全部原生动作） ----------------
 async function openPluginConfig(name) {
   document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
   const mask = el(`<div class="modal-mask" data-plugin-modal>
-    <div class="modal-box">
+    <div class="modal-box" style="width:1160px;max-width:96vw">
       <div class="modal-head">
         <div><h2 id="pm-title">${esc(name)}</h2><div class="muted" id="pm-sub"></div></div>
         <button class="btn" data-close>关闭</button>
@@ -760,50 +761,53 @@ async function openPluginConfig(name) {
   mask.addEventListener('click', (e) => { if (e.target === mask) close() })
   mask.querySelector('[data-close]').onclick = close
   document.addEventListener('keydown', onKey)
-
   const body = mask.querySelector('#pm-body'), tabsEl = mask.querySelector('#pm-tabs'), msgEl = mask.querySelector('#pm-msg')
-  let detail = null, cfg = null, val = {}, rootSpec = null, status = null
-  let tab = '', patch = {}, dirty = false
+  const isWb = name === 'dsh-connect-workbuddy', isTrae = name === 'dsh-connect-trae'
+  const pluginPath = (p, q = '') => `/plugins/${name}/${p}${q}`
+  let detail = null, cfg = null, val = {}, rootSpec = null, usage = null, region = 'cn'
+  let tab = 'account', patch = {}, dirty = false
   const markDirty = () => { dirty = true; msgEl.textContent = '有未保存的修改' }
+  const req = async (path, method = 'GET', bodyData = undefined) => {
+    const r = await api(path, { method, body: bodyData })
+    return r
+  }
+  const setField = (path, v) => {
+    const parts = path.split('.'); let cur = patch
+    for (let i = 0; i < parts.length - 1; i++) cur = cur[parts[i]] = cur[parts[i]] || {}
+    cur[parts[parts.length - 1]] = v; dirty = true
+  }
+  const readPath = (path) => {
+    const parts = path.split('.')
+    let cur = patch
+    for (const k of parts) { if (cur === undefined || cur === null || !(k in cur)) { cur = undefined; break } cur = cur[k] }
+    if (cur !== undefined) return cur
+    cur = val
+    for (const k of parts) { if (cur === undefined || cur === null) return undefined; cur = cur[k] }
+    return cur
+  }
+  const loadUsage = async () => {
+    try { usage = await req(pluginPath('usage', `?region=${region}`)) } catch { usage = null }
+  }
   try {
-    const [d, s] = await Promise.all([
-      api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)),
-      api('/api/dsh-host/plugin-status?ns=' + encodeURIComponent(name)).catch(() => null),
-    ])
-    detail = d; status = s
+    const [d] = await Promise.all([api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)), loadUsage()])
+    detail = d; cfg = detail.config || null; val = cfg?.value || {}
+    rootSpec = cfg?.schema?.uid ? resolveCordisNode(cfg.schema, cfg.schema.uid) : null
   } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
   mask.querySelector('#pm-title').textContent = name
   mask.querySelector('#pm-sub').textContent = [detail.version ? 'v' + detail.version : '', detail.description || ''].filter(Boolean).join(' · ')
-  cfg = detail.config || null
-  val = (cfg && cfg.value) || {}
-  rootSpec = cfg && cfg.schema && cfg.schema.uid ? resolveCordisNode(cfg.schema, cfg.schema.uid) : null
-  const rootFields = (rootSpec && rootSpec.fields) || []
   const pin = mask.querySelector('#pm-pin')
-  if (Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')) pin.checked = val.sidebarPanel === true
+  if ('sidebarPanel' in val) pin.checked = val.sidebarPanel === true
   else { pin.disabled = true; pin.parentElement.querySelector('span').textContent = '固定到左侧导航（该插件不支持）' }
-
-  const hasRegions = !!val.regions
-  const TABS = hasRegions
+  const TABS = (isWb || isTrae)
     ? [{ id: 'account', label: '账号' }, { id: 'model', label: '模型' }, { id: 'ability', label: '能力' }, { id: 'diag', label: '诊断' }, { id: 'sdk', label: 'SDK' }]
     : [{ id: 'ability', label: '配置' }, { id: 'diag', label: '诊断' }]
-  tab = TABS[0].id
-  const setField = (path, value) => {
-    const parts = path.split('.')
-    let cur = patch
-    for (let i = 0; i < parts.length - 1; i++) cur = cur[parts[i]] = cur[parts[i]] || {}
-    cur[parts[parts.length - 1]] = value
-    dirty = true
-  }
-  const getVal = (path) => {
-    const parts = path.split('.'); let cur = patch
-    for (const p of parts) { if (cur == null || !(p in cur)) return undefined; cur = cur[p] }
-    return cur
-  }
-  const readPath = (path) => {
-    const p = getVal(path); if (p !== undefined) return p
-    let cur = val
-    for (const k of path.split('.')) { if (cur == null) return undefined; cur = cur[k] }
-    return cur
+  const action = async (path, payload = {}, label = '') => {
+    try {
+      const r = await req(pluginPath(path), 'POST', payload)
+      toast(label + '完成'); msgEl.textContent = label + '完成'
+      await loadUsage(); draw()
+      return r
+    } catch (e) { toast(label + '失败：' + e.message); msgEl.textContent = label + '失败：' + e.message; return null }
   }
 
   function draw() {
@@ -816,123 +820,158 @@ async function openPluginConfig(name) {
   }
 
   function drawAccount() {
-    const regions = val.regions || {}
-    const cn = regions.cn || {}, gl = regions.global || {}
-    const cnPool = cn.pool || {}, glPool = gl.pool || {}
-    const accounts = (status && status.accounts) || []
-    const probes = (status && status.pool && status.pool.probes) || {}
-    const rows = accounts.length ? accounts.map((a) => {
-      const pr = probes[a.id] || {}
-      const exp = a.tokenExpiresAt || a.expiresAtMs || 0
-      return `<tr><td><code>${esc(a.id)}</code></td><td>${esc(a.name || '')}</td><td>${esc(a.uid || a.edition || '')}</td>
-        <td>${exp ? new Date(exp).toLocaleString() : '—'}</td><td>${esc(pr.outcome || '—')}</td></tr>`
-    }).join('') : '<tr><td colspan="5" class="muted">无账号信息</td></tr>'
-    body.innerHTML = `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">区域开关</h3>
-      <div class="row" style="gap:16px">
-        <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.enabled" ${cn.enabled !== false ? 'checked' : ''}> 国内版（workbuddy）</label>
-        <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.global.enabled" ${gl.enabled !== false ? 'checked' : ''}> 国际版（workbuddy-global）</label>
-      </div></div>
-      <div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">账号池（国内版）</h3>
-        <div class="row" style="gap:16px">
-          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.enabled" ${cnPool.enabled ? 'checked' : ''}> 启用账号池 · 自动挑号</label>
-          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.autoCheckin" ${cnPool.autoCheckin ? 'checked' : ''}> 每天自动签到</label>
-          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.refreshCredentials" ${cnPool.refreshCredentials !== false ? 'checked' : ''}> 自动刷新即将过期的登录</label>
-          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.growthRedeem" ${cnPool.growthRedeem ? 'checked' : ''}> 自动兑换成长奖励</label>
-        </div></div>
-      <div class="card"><h3 style="margin:0 0 8px">账号列表（脱敏 · ${accounts.length}）</h3>
-        <table><thead><tr><th>ID</th><th>昵称</th><th>UID / Edition</th><th>令牌到期</th><th>探测状态</th></tr></thead><tbody>${rows}</tbody></table></div>`
-    body.querySelectorAll('[data-acct]').forEach((inp) => inp.onchange = () => { setField(inp.dataset.acct, inp.checked === true); markDirty() })
+    if (!usage) { body.innerHTML = `<div class="muted">usage 不可用，请点「重新加载」</div>`; return }
+    const accounts = usage.accounts || [], pool = usage.pool || {}
+    const isWbCn = isWb && region === 'cn'
+    const rows = accounts.map((a, i) => `<tr>
+      <td><code>${esc(a.id || '')}</code></td>
+      <td>${esc(a.accountName || a.name || '')}</td>
+      <td>${esc(a.edition || a.domain || '')}</td>
+      <td>${a.tokenExpiresAtMs ? new Date(a.tokenExpiresAtMs).toLocaleString() : '—'}</td>
+      <td>${a.selected || a.current ? '<span class="badge ok">当前</span>' : '<span class="badge">_member_</span>'}</td>
+      <td><button class="btn" data-acct-use="${i}">设为当前</button> ${isWbCn ? `<button class="btn" data-acct-alias="${i}">别名</button>` : ''} <button class="btn danger" data-acct-del="${i}">删除</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">无账号</td></tr>'
+    const poolToggles = isWb
+      ? [['enabled','启用账号池'],['autoWaitForReset','自动等待限流重置'],['cascadeGuard','级联保护'],['autoCheckin','每日自动签到'],['refreshCredentials','自动刷新即将过期凭据'],['growthRedeem','自动兑换成长奖励']]
+      : [['enabled','启用账号池'],['autoSelect','自动挑号'],['autoCheckin','每日自动签到'],['deleteSupported','允许删除']]
+    body.innerHTML = `<div class="row" style="margin-bottom:8px;gap:10px">
+        <label>区域 <select id="pm-region"><option value="cn" ${region === 'cn' ? 'selected' : ''}>国内版（cn）</option><option value="global" ${region === 'global' ? 'selected' : ''}>国际版（global）</option></select></label>
+        <button class="btn primary" id="pm-login">扫码 / 手机号登录</button>
+        <button class="btn" id="pm-refresh-accounts">刷新账号</button>
+        <button class="btn" id="pm-checkin">签到领积分</button>
+        <button class="btn" id="pm-export">导出账号</button>
+        <button class="btn" id="pm-import">导入账号</button>
+        <button class="btn" id="pm-test-pool">测试账号池</button>
+      </div>
+      <div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">账号池开关</h3>
+        <div class="row" style="gap:14px;flex-wrap:wrap">${poolToggles.map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-pool="${k}" ${pool[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div></div>
+      <div class="card"><h3 style="margin:0 0 8px">账号列表（${accounts.length}）</h3>
+        <table><thead><tr><th>ID</th><th>昵称</th><th>版本/域名</th><th>令牌到期</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    body.querySelector('#pm-region').onchange = async (e) => { region = e.target.value; await loadUsage(); draw() }
+    body.querySelector('#pm-login').onclick = async () => {
+      const r = await action('oauth?action=start&region=' + region, {}, '发起登录')
+      if (r && r.verificationUri) {
+        const m = openModal('扫码 / 手机号登录', `<div class="muted" style="margin-bottom:8px">请在浏览器打开下方链接完成登录（或扫码）。登录成功后点「已完成登录」。</div>
+          <div style="word-break:break-all;padding:8px;background:var(--line-soft);border-radius:6px"><a href="${esc(r.verificationUri)}" target="_blank">${esc(r.verificationUri)}</a></div>
+          <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>已完成登录</button></div>`, { width: '640px' })
+        m.body.querySelector('[data-c]').onclick = m.close
+        m.body.querySelector('[data-ok]').onclick = async () => {
+          const p = await action('oauth?action=poll&region=' + region, { loginId: r.loginId }, '登录确认')
+          if (p && (p.state === 'done' || p.ok)) m.close()
+          else toast('尚未完成登录，请稍后重试')
+        }
+      }
+    }
+    body.querySelector('#pm-refresh-accounts').onclick = () => action('accounts/refresh?region=' + region, {}, '刷新账号')
+    body.querySelector('#pm-checkin').onclick = () => action('checkin?region=' + region, {}, '签到')
+    body.querySelector('#pm-test-pool').onclick = () => action('pool?action=test&region=' + region, {}, '测试账号池')
+    body.querySelector('#pm-export').onclick = async () => {
+      const r = await action('transfer?action=export&region=' + region, { accountIds: accounts.map((a) => a.id) }, '导出账号')
+      if (r) { const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${name}-${region}-accounts.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000) }
+    }
+    body.querySelector('#pm-import').onclick = () => {
+      const m = openModal('导入账号', `<div class="muted" style="margin-bottom:8px">粘贴插件导出的 JSON（账号凭据），导入前会先预览。</div>
+        <textarea id="pm-imp-text" rows="8" style="width:100%"></textarea>
+        <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>预览并导入</button></div>`, { width: '640px' })
+      m.body.querySelector('[data-c]').onclick = m.close
+      m.body.querySelector('[data-ok]').onclick = async () => {
+        try { const parsed = JSON.parse(m.body.querySelector('#pm-imp-text').value); const r = await action('transfer?action=import&region=' + region, parsed, '导入账号'); if (r) m.close() } catch (e) { toast('JSON 格式错误：' + e.message) }
+      }
+    }
+    body.querySelectorAll('[data-pool]').forEach((inp) => inp.onchange = () => setField(`regions.${region}.pool.${inp.dataset.pool}`, inp.checked === true))
+    body.querySelectorAll('[data-acct-del]').forEach((b) => b.onclick = () => {
+      const a = accounts[Number(b.dataset.acctDel)]
+      confirmDialog(`删除账号 ${a.accountName || a.id}？`, () => action(`pool?action=${isWb ? 'remove' : 'delete'}&accountId=${encodeURIComponent(a.id)}&region=${region}`, {}, '删除账号'))
+    })
+    body.querySelectorAll('[data-acct-use]').forEach((b) => b.onclick = () => {
+      const a = accounts[Number(b.dataset.acctUse)]
+      action(pluginPath('session-account', `?region=${region}`), { accountId: a.id }, '切换当前账号')
+    })
+    body.querySelectorAll('[data-acct-alias]').forEach((b) => b.onclick = () => {
+      const a = accounts[Number(b.dataset.acctAlias)]
+      promptDialog('账号别名', a.accountName || '', async (v) => action('account-alias?region=' + region, { accountId: a.id, alias: v }, '设置别名'))
+    })
   }
 
   function drawModel() {
-    const regions = val.regions || {}
-    const rk = regions.cn ? 'cn' : Object.keys(regions)[0]
-    const reg = regions[rk] || {}
-    const cat = Array.isArray(reg.lastCatalog) ? reg.lastCatalog : []
-    const st = { page: 1, size: 15, q: '' }
+    if (!usage) { body.innerHTML = `<div class="muted">usage 不可用</div>`; return }
+    const cat = usage.models || [], st = { page: 1, size: 15, q: '' }
     const render = () => {
       const q = st.q.toLowerCase()
       const filtered = cat.filter((m) => !q || String(m.id).toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q))
       const page = slicePage(filtered, st)
-      const box = body.querySelector('#pm-model-box')
-      if (!box) return
-      box.innerHTML = `<div class="row" style="margin-bottom:8px">
+      const box = body.querySelector('#pm-model-box'); if (!box) return
+      box.innerHTML = `<div class="row" style="margin-bottom:8px;gap:10px;flex-wrap:wrap">
           <input id="pm-model-q" placeholder="搜索模型 ID / 名称" value="${esc(st.q)}" style="width:220px">
-          <label class="row" style="gap:6px"><input type="checkbox" data-mreg="autoRefreshMultipliers" ${reg.autoRefreshMultipliers !== false ? 'checked' : ''}> 自动刷新倍率</label>
-          <select data-mreg="multiplierRefreshHours">${[1,3,6,12,24].map((h) => `<option value="${h}" ${Number(reg.multiplierRefreshHours ?? 6) === h ? 'selected' : ''}>每 ${h} 小时</option>`).join('')}</select>
-          <span class="muted">共 ${cat.length} 个模型 · 免费 ${cat.filter((m) => Number(m.creditMultiplier) === 0).length} 个</span></div>
-        <table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>上下文</th><th>启用</th><th>图片</th></tr></thead><tbody>${page.map((m, i) => {
+          <button class="btn primary" id="pm-refresh-models">刷新模型目录</button>
+          <button class="btn" id="pm-refresh-mult">刷新倍率</button>
+          <label class="row" style="gap:6px"><input type="checkbox" id="pm-auto-mult" ${usage.autoRefreshMultipliers ? 'checked' : ''}> 自动刷新倍率</label>
+          <select id="pm-mult-hours">${[1,3,6,12,24].map((h) => `<option value="${h}" ${Number(usage.multiplierRefreshHours || 6) === h ? 'selected' : ''}>每 ${h} 小时</option>`).join('')}</select>
+          <span class="muted">共 ${cat.length} 个模型 · 免费 ${cat.filter((m) => Number(m.creditMultiplier) === 0).length} 个 · 图片 ${(usage.imageModelIds || []).length} 个</span>
+        </div>
+        <table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>上下文</th><th>启用</th><th>图片/视觉</th></tr></thead><tbody>${page.map((m, i) => {
           const idx = (st.page - 1) * st.size + i
-          const mult = m.creditMultiplier === undefined ? '—' : Number(m.creditMultiplier) === 0 ? '<span class="badge ok">免费 0</span>' : 'x' + m.creditMultiplier
-          const enabled = (reg.enabledModelIds || []).length === 0 || reg.enabledModelIds.includes(m.id)
-          return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 70))}</td><td>${mult}</td><td>${esc(m.contextWindow || '')}</td>
+          const mult = m.creditMultiplier === undefined ? (m.pricing ? JSON.stringify(m.pricing).slice(0, 40) : '—') : Number(m.creditMultiplier) === 0 ? '<span class="badge ok">免费 0</span>' : 'x' + m.creditMultiplier
+          const enabled = (usage.enabledModelIds || []).length === 0 || usage.enabledModelIds.includes(m.id)
+          const image = (usage.imageModelIds || []).includes(m.id)
+          return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 60))}</td><td>${mult}</td><td>${esc(m.contextWindow || '')}</td>
             <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="enabled" ${enabled ? 'checked' : ''}></td>
-            <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${(reg.imageModelIds || []).includes(m.id) ? 'checked' : ''}></td></tr>`
-        }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>
-        ${pagerHtml(st, filtered.length)}`
+            <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${image ? 'checked' : ''}></td></tr>`
+        }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>${pagerHtml(st, filtered.length)}`
       bindPager(box, st, render)
       const qEl = box.querySelector('#pm-model-q'); qEl.oninput = (e) => { st.q = e.target.value; st.page = 1; render(); const n = box.querySelector('#pm-model-q'); n.focus(); try { n.setSelectionRange(st.q.length, st.q.length) } catch {} }
-      box.querySelectorAll('[data-mreg]').forEach((inp) => inp.onchange = () => { let v = inp.type === 'checkbox' ? inp.checked === true : Number(inp.value); setField(`regions.${rk}.${inp.dataset.mreg}`, v); markDirty() })
+      box.querySelector('#pm-refresh-models').onclick = () => action('models/refresh?region=' + region, {}, '刷新模型目录')
+      box.querySelector('#pm-refresh-mult').onclick = () => action('models/multipliers?region=' + region, {}, '刷新倍率')
+      box.querySelector('#pm-auto-mult').onchange = (e) => { setField(`regions.${region}.autoRefreshMultipliers`, e.target.checked); markDirty() }
+      box.querySelector('#pm-mult-hours').onchange = (e) => { setField(`regions.${region}.multiplierRefreshHours`, Number(e.target.value)); markDirty() }
       box.querySelectorAll('[data-model-idx]').forEach((inp) => inp.onchange = () => {
-        const m = filtered[(st.page - 1) * st.size + Number(inp.dataset.modelIdx)]
-        if (!m) return
+        const m = filtered[(st.page - 1) * st.size + Number(inp.dataset.modelIdx)]; if (!m) return
         const key = inp.dataset.modelFlag === 'enabled' ? 'enabledModelIds' : 'imageModelIds'
-        const list = (readPath(`regions.${rk}.${key}`) || []).slice()
+        const list = (readPath(`regions.${region}.${key}`) || []).slice()
         const pos = list.indexOf(m.id)
-        if (inp.checked && pos < 0) list.push(m.id)
-        else if (!inp.checked && pos >= 0) list.splice(pos, 1)
-        setField(`regions.${rk}.${key}`, list); markDirty()
+        if (inp.checked && pos < 0) list.push(m.id); else if (!inp.checked && pos >= 0) list.splice(pos, 1)
+        setField(`regions.${region}.${key}`, list); markDirty()
       })
     }
-    body.innerHTML = `<div id="pm-model-box"></div>`
-    render()
+    body.innerHTML = `<div id="pm-model-box"></div>`; render()
   }
 
-  let cfgFilter = ''
   function drawAbility(catOnly) {
     if (!cfg) {
       body.innerHTML = `<div class="card"><h3 style="margin:0 0 6px">${esc(name)} · 配置说明</h3>
-        <div class="muted">该插件未注册 Cordis settings 命名空间（<code>settings.describe()</code> 无对应条目），因此内嵌运行时没有可编辑的配置节。</div>
-        <div class="muted" style="margin-top:8px">清单信息：${esc(detail.version ? 'v' + detail.version + ' · ' : '')}${esc(detail.description || '无描述')}</div>
-        <div class="muted" style="margin-top:8px">如需查看该插件的 Web 卡片，请使用完整 DSH Web 界面；内嵌运行时不挂载 webServer。</div></div>`
+        <div class="muted">该插件未注册 Cordis settings 命名空间（<code>settings.describe()</code> 无对应条目），内嵌运行时没有可编辑的配置节。如需查看该插件的 Web 卡片，请使用完整 DSH Web 界面。</div></div>`
       return
     }
-    const fields = rootFields.filter((f) => f.key !== 'sidebarPanel')
-    const q = cfgFilter.trim().toLowerCase()
-    const allowed = (key) => !hasRegions || CFG_CATEGORY(key) !== '账号'
-    const list = fields.filter((f) => (!catOnly || CFG_CATEGORY(f.key) === catOnly) && allowed(f.key) &&
+    const fields = (rootSpec?.fields || []).filter((f) => f.key !== 'sidebarPanel' && !/^(accounts|regions)$/.test(f.key))
+    const q = abilityFilter.trim().toLowerCase()
+    const list = fields.filter((f) => (!catOnly || CFG_CATEGORY(f.key) === catOnly) &&
       (!q || f.key.toLowerCase().includes(q) || String(f.meta?.title || '').toLowerCase().includes(q) || String(f.meta?.description || '').toLowerCase().includes(q)))
-    const cats = hasRegions ? ['常用', '高级', 'SDK'] : ['账号', '常用', '高级', 'SDK']
+    const cats = hasNative ? ['常用', '高级', 'SDK'] : ['账号', '常用', '高级', 'SDK']
     body.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px">
         <div class="row" style="gap:6px">${cats.map((c) => `<button class="btn ${catOnly === c ? 'primary' : ''}" data-pmcat="${c}">${c}</button>`).join('')}
-        <span class="muted">共 ${list.length} 项 · Cordis ${cfg?.schema?.uid ? 'uid=' + cfg.schema.uid + ', refs=' + Object.keys(cfg.schema.refs || {}).length : '未注册'}</span></div>
-        <input id="pm-cfg-filter" placeholder="搜索配置项…" value="${esc(cfgFilter)}" style="width:220px"></div>
-      <div id="pm-ability-rows">${list.map((f) => cordisControl(f, readPath(f.key), f.key)).join('') || '<div class="muted">没有匹配的配置项</div>'}</div>`
+        <span class="muted">共 ${list.length} 项 · Cordis uid=${cfg.schema?.uid || '—'} refs=${Object.keys(cfg.schema?.refs || {}).length}</span></div>
+        <input id="pm-cfg-filter" placeholder="搜索配置项…" value="${esc(abilityFilter)}" style="width:220px"></div>
+      <div>${list.map((f) => cordisControl(f, readPath(f.key), f.key)).join('') || '<div class="muted">没有匹配的配置项</div>'}</div>`
     body.querySelectorAll('[data-pmcat]').forEach((b) => b.onclick = () => { catOnly = b.dataset.pmcat; drawAbility(catOnly) })
     const apply = () => {
       body.querySelectorAll('[data-cfgpath]').forEach((inp) => {
         const path = inp.dataset.cfgpath, t = inp.dataset.cfgtype
-        let v
-        if (t === 'boolean') v = inp.checked === true
-        else if (t === 'number') v = Number(inp.value)
-        else if (t === 'json') { try { v = JSON.parse(inp.value || '{}') } catch { toast(`配置项 ${path} JSON 格式错误`); return } }
-        else v = inp.value
-        setField(path, v)
+        let v = t === 'boolean' ? inp.checked === true : t === 'number' ? Number(inp.value) : t === 'json' ? (() => { try { return JSON.parse(inp.value || '{}') } catch { toast(`配置项 ${path} JSON 错误`); return undefined } })() : inp.value
+        if (v !== undefined) setField(path, v)
       })
       markDirty()
     }
     body.querySelectorAll('[data-cfgpath]').forEach((inp) => inp.oninput = inp.onchange = apply)
     const flt = body.querySelector('#pm-cfg-filter')
-    flt.oninput = () => { apply(); cfgFilter = flt.value; drawAbility(catOnly); const n = body.querySelector('#pm-cfg-filter'); n.focus(); try { n.setSelectionRange(n.value.length, n.value.length) } catch {} }
+    flt.oninput = () => { apply(); abilityFilter = flt.value; drawAbility(catOnly); const n = body.querySelector('#pm-cfg-filter'); n.focus(); try { n.setSelectionRange(n.value.length, n.value.length) } catch {} }
   }
+  let abilityFilter = '', hasNative = isWb || isTrae
 
   function drawDiag() {
-    const stR = (cfg && cfg.schema) ? `Cordis schema uid=${cfg.schema.uid || '—'}，refs=${Object.keys(cfg.schema.refs || {}).length}` : '无 settings 命名空间'
-    const regInfo = Object.entries((status && status.regions) || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td><td>${(v.models || []).length}</td><td>${v.freeCount || 0}</td><td>${v.autoRefreshMultipliers ? v.multiplierRefreshHours + 'h' : '关'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">无区域数据</td></tr>'
+    const acc = usage?.accounts || []
     body.innerHTML = `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 6px">运行时诊断</h3>
-      <div class="row" style="gap:10px"><span class="badge">${esc(stR)}</span><span class="badge">revision ${esc(cfg?.revision ?? '—')}</span>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}</div>
-      <div class="muted" style="margin-top:6px">内嵌 DSH 运行时不挂载独立 webServer，插件卡片数据由 <code>/api/dsh-host/plugin-status</code> 提供；shim 异常见 <code>data/dsh-host/dsh-runtime.log</code>。</div></div>
-      <div class="card"><h3 style="margin:0 0 6px">区域模型概览</h3><table><thead><tr><th>区域</th><th>状态</th><th>模型数</th><th>免费</th><th>倍率刷新</th></tr></thead><tbody>${regInfo}</tbody></table></div>`
+      <div class="row" style="gap:8px"><span class="badge">${esc(name)}</span><span class="badge">${esc(detail.version || '')}</span><span class="badge">账号 ${acc.length}</span><span class="badge">模型 ${(usage?.models || []).length}</span><span class="badge">Cordis ${cfg?.schema?.uid || '无'}</span></div>
+      <div class="muted" style="margin-top:8px">插件原生 Web 路由已通过内嵌 webServer 适配层挂载到 <code>/plugins/${esc(name)}/*</code>；shim 异常见 <code>data/dsh-host/dsh-runtime.log</code>。</div></div>
+      <div class="card"><h3 style="margin:0 0 6px">账号池状态</h3><pre style="white-space:pre-wrap;font-size:11.5px;margin:0">${esc(JSON.stringify(usage?.pool || {}, null, 2).slice(0, 2000))}</pre></div>`
   }
 
   const save = async () => {
@@ -941,10 +980,7 @@ async function openPluginConfig(name) {
     try {
       const r = await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch, expectedRevision: cfg.revision } })
       toast('配置已保存'); patch = {}; dirty = false; msgEl.textContent = '已保存'
-      if (r && r.value) val = r.value
-      if (r && r.revision !== undefined) cfg.revision = r.revision
-      loadPinnedPlugins()
-      return openPluginConfig(name)
+      loadPinnedPlugins(); return openPluginConfig(name)
     } catch (e) { toast('保存失败：' + e.message); msgEl.textContent = '保存失败：' + e.message }
   }
   mask.querySelector('#pm-save').onclick = save
@@ -952,8 +988,7 @@ async function openPluginConfig(name) {
   pin.onchange = async () => {
     try {
       await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch: { sidebarPanel: pin.checked === true } } })
-      val.sidebarPanel = pin.checked === true
-      toast(pin.checked ? '已固定到左侧导航' : '已从左侧导航取消固定'); loadPinnedPlugins()
+      val.sidebarPanel = pin.checked === true; toast(pin.checked ? '已固定到左侧导航' : '已取消固定'); loadPinnedPlugins()
     } catch (e) { pin.checked = !pin.checked; toast(e.message) }
   }
   draw()
