@@ -72,7 +72,7 @@
 ## DSH 兼容插件管理（upstream = DSH 官方插件市场）
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/dsh-market?q=&page=&pageSize=&refresh=1` | admin+ | 模型接入类插件市场：搜索 + 分页；索引多源（npmmirror → jsdelivr → dshopen.org）+ 落盘缓存 6h |
+| GET | `/api/dsh-market?q=&category=&page=&pageSize=&refresh=1` | admin+ | **全量**官方插件市场：返回 `{total,totalAll,categories:[{id,label,count}],data:[{name,title,description,category,categoryLabel,version,modelProvider,installable}],source,fetchedAt}`；`category` 过滤分类、`q` 模糊搜索、`modelOnly=1` 仅模型接入类；索引多源（npmmirror → jsdelivr → dshopen.org）+ 落盘缓存 6h |
 | GET | `/api/dsh-market/status` | admin+ | 索引源/缓存时间/条数/上次错误 |
 | GET | `/api/dsh-host/bundles` / `plugins` | admin+ | 已装列表（`plugins:[{name,version,core,enabled,description}]`，`coreBundles:['@deepseek-ai/dsh-base']`） |
 | POST | `/api/dsh-host/plugins/toggle` | admin+ | `{name, enabled}` 停用/启用普通插件；核心组件返回 400 `core_plugin_protected` |

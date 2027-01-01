@@ -497,11 +497,9 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const b = (req.body || {}) as any
     const name = String(b.name || '')
-    const { isModelProviderPlugin } = await import('./dsh-market.js')
-    if (!isModelProviderPlugin({ name, metadata: b.metadata, description: b.description })) {
-      reply.code(400); return { error: 'not_a_model_provider_plugin' }
-    }
-    const { installBundle } = await import('./dsh-host.js')
+    // 市场已展示全量插件（按分类），故全量允许安装；核心组件与非法包名仍由 installBundle 拒绝
+    const { installBundle, isCoreBundle } = await import('./dsh-host.js')
+    if (isCoreBundle(name)) { reply.code(400); return { error: '核心组件随系统镜像发布，不可通过市场安装', code: 'core_plugin_protected' } }
     const r = installBundle(name, b.spec ? String(b.spec) : undefined)
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
@@ -558,7 +556,7 @@ export function buildApp(): FastifyInstance {
     const q = req.query as any
     try {
       const { searchMarket } = await import('./dsh-market-index.js')
-      return await searchMarket({ q: q.q ? String(q.q) : '', page: Number(q.page || 1), pageSize: Number(q.pageSize || 50), refresh: String(q.refresh || '') === '1' })
+      return await searchMarket({ q: q.q ? String(q.q) : '', page: Number(q.page || 1), pageSize: Number(q.pageSize || 50), refresh: String(q.refresh || '') === '1', category: q.category ? String(q.category) : '', modelOnly: String(q.modelOnly || '') === '1' })
     } catch (e: any) {
       reply.code(502); return { error: '插件市场索引不可达: ' + e.message }
     }

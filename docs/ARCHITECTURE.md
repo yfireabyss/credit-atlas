@@ -86,7 +86,7 @@
 
 ## DSH 插件市场与核心保护（0.3.0）
 - 市场索引 `src/dsh-market-index.ts`：`npmmirror`（tarball 取 index.json，国内最快，9581 条）→ `jsdelivr` → `dshopen.org` 多源兜底；结果落盘 `DATA_DIR/cache/dsh-market-index.json`（TTL 6h）；`?refresh=1` 强制刷新。
-- 模型接入类筛选（`src/dsh-market.ts`）：`dsh-connect-*`、`dsh-*-connect`、`category ∈ {model,connector}` 或（无分类时）品牌+关键词；其余类别（ui/usage/theme/...）一律排除（实测 9581 → ~520）。
+- 市场**全量展示并按市场分类归类**（`MARKET_CATEGORY_LABELS`：界面/工具/会话/工作流/开发/模型接入/用量与账单/记忆/主题/技能/…），`searchMarket` 返回 `categories` 统计并支持 `category` 过滤；`modelProvider` 仅作标记（模型接入类用 `dsh-market.ts` 规则实时判定，可用 `?modelOnly=1` 只看模型类）。实测全量 9581 条，其中模型接入类 ~520 条、主题 295、工具 1526。
 - 核心保护：`DSH_CORE_BUNDLES = ['@deepseek-ai/dsh-base']` 为内嵌运行时核心，`removeBundle`/`toggleBundle`/`installBundle` 一律拒绝（`core_plugin_protected`）；已装列表返回 `core/enabled/version`。
 - 普通插件支持停用/启用：`POST /api/dsh-host/plugins/toggle` 写入 `profile.dsh.profile.disabledBundles` 并从 `bundles` 移出/恢复，重启运行时生效。
 - 自研插件：新增远程源（`INHOUSE_PLUGINS_REPO`，默认本仓库）——`GET /api/inhouse-market/remote` 用 `git clone --depth 1 --filter=blob:none --sparse` + `sparse-checkout plugins` 拉取 `plugins/`，缓存 `DATA_DIR/cache/inhouse-remote`（TTL 10min，`?refresh=1`）；安装/更新传 `fromRemote: true` 从远程缓存取源。

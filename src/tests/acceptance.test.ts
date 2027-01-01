@@ -175,13 +175,10 @@ test('单端口：源码仅一处 listen，默认 3100；无第二个监听', ()
   assert.ok(/PORT['"],\s*['"]3100['"]/.test(cfg), '默认端口必须是 3100')
 })
 
-test('DSH 市场安装二次校验：非模型接入类拒绝（400 not_a_model_provider_plugin）', async () => {
-  let r = await app.inject({ method: 'POST', url: '/api/dsh-host/plugins/install', headers: { authorization: `Bearer ${rootToken}` }, payload: { name: 'dsh-cheso-ppt' } })
+test('DSH 核心组件不可通过市场安装（400 core_plugin_protected）', async () => {
+  const r = await app.inject({ method: 'POST', url: '/api/dsh-host/plugins/install', headers: { authorization: `Bearer ${rootToken}` }, payload: { name: '@deepseek-ai/dsh-base' } })
   assert.equal(r.statusCode, 400)
-  assert.equal(r.json().error, 'not_a_model_provider_plugin')
-  // 模型接入类名通过校验（不实际安装外部包时以 dry 判断：仅断言不返回 400 not_a_model_provider_plugin）
-  r = await app.inject({ method: 'POST', url: '/api/dsh-host/plugins/install', headers: { authorization: `Bearer ${rootToken}` }, payload: { name: 'dsh-opencode-go' } })
-  assert.notEqual(r.json().error, 'not_a_model_provider_plugin')
+  assert.equal(r.json().code, 'core_plugin_protected')
 })
 
 test('监控 summary 字段完整（含 qps/tokensPerSec/inFlight）', async () => {

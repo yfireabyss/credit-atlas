@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { settings } from './config.js'
-import { filterMarketPlugins } from './dsh-market.js'
+import { filterMarketPlugins, isModelProviderPlugin } from './dsh-market.js'
 
 const CACHE_TTL_MS = 6 * 3600 * 1000
 // 源顺序：npmmirror 镜像（国内最快、全量 9500+ 条）优先，其次 jsdelivr，最后 dshopen.org
@@ -145,15 +145,40 @@ export async function loadMarketIndex(refresh = false): Promise<CacheDoc> {
   }
 }
 
-export interface MarketQueryOpts { q?: string; page?: number; pageSize?: number; refresh?: boolean }
+export interface MarketQueryOpts { q?: string; page?: number; pageSize?: number; refresh?: boolean; category?: string; modelOnly?: boolean }
 
-/** 搜索模型接入类插件（过滤后集合内模糊搜索 + 分页）。 */
+/** 市场分类中文名（未知分类原样显示）。 */
+export const MARKET_CATEGORY_LABELS: Record<string, string> = {
+  model: '模型接入', tools: '工具', ui: '界面', usage: '用量与账单', session: '会话', workflow: '工作流',
+  dev: '开发', memory: '记忆', theme: '主题', skill: '技能', remote: '远程', fun: '娱乐', notify: '通知',
+  security: '安全', docs: '文档', browser: '浏览器', vision: '视觉', voice: '语音', git: 'Git',
+  identity: '身份', market: '插件市场', agi: '智能体', wsl: 'WSL', connector: '连接器',
+}
+
+/**
+ * 搜索 DSH 官方插件市场（全量插件，按市场分类归类 + 分页）。
+ * opts.category 传分类 id 过滤；opts.modelOnly=true 只保留模型接入类；opts.q 关键字模糊搜索。
+ */
 export async function searchMarket(opts: MarketQueryOpts = {}): Promise<{
   total: number; totalAll: number; query: string; page: number; pageSize: number
+  category: string; categories: Array<{ id: string; label: string; count: number }>
   source: string; fetchedAt: number; data: any[]
 }> {
   const doc = await loadMarketIndex(opts.refresh === true)
-  const all = doc.plugins.filter((p) => p.modelProvider)
+  const categoriesMap = new Map<string, number>()
+  for (const p of doc.plugins) {
+    const c = String(p.category || p.metadata?.category || 'other')
+    categoriesMap.set(c, (categoriesMap.get(c) || 0) + 1)
+  }
+  const categories = [...categoriesMap.entries()]
+    .map(([id, count]) => ({ id, label: MARKET_CATEGORY_LABELS[id] || id, count }))
+    .sort((a, b) => b.count - a.count)
+  const cat = String(opts.category || '').trim()
+  // 模型接入类标记按当前规则实时计算（不依赖缓存里旧标记）
+  const withModelFlag = doc.plugins.map((p) => ({ ...p, modelProvider: isModelProviderPlugin({ name: p.name, description: p.description, metadata: p.metadata }) }))
+  let all = withModelFlag
+  if (opts.modelOnly === true) all = all.filter((p) => p.modelProvider)
+  if (cat) all = all.filter((p) => String(p.category || p.metadata?.category || 'other') === cat)
   const q = String(opts.q || '').trim().toLowerCase()
   const matched = q
     ? all.filter((p) => {
@@ -164,16 +189,22 @@ export async function searchMarket(opts: MarketQueryOpts = {}): Promise<{
   const pageSize = Math.min(Math.max(Number(opts.pageSize || 50), 1), 200)
   const page = Math.max(Number(opts.page || 1), 1)
   const start = (page - 1) * pageSize
-  const data = matched.slice(start, start + pageSize).map((p) => ({
-    name: p.name, title: p.title, description: p.description, category: p.category,
-    metadata: { category: p.metadata?.category, keywords: p.metadata?.keywords || [] },
-    version: p.versions?.[0]?.version || '', modelProvider: true, installable: true,
-  }))
-  return { total: matched.length, totalAll: all.length, query: q, page, pageSize, source: doc.source, fetchedAt: doc.fetchedAt, data }
+  const data = matched.slice(start, start + pageSize).map((p) => {
+    const category = String(p.category || p.metadata?.category || 'other')
+    return {
+      name: p.name, title: p.title, description: p.description, category,
+      categoryLabel: MARKET_CATEGORY_LABELS[category] || category,
+      metadata: { category, keywords: p.metadata?.keywords || [] },
+      version: p.versions?.[0]?.version || '',
+      modelProvider: p.modelProvider === true,
+      installable: true,
+    }
+  })
+  return { total: matched.length, totalAll: doc.plugins.length, query: q, page, pageSize, category: cat, categories, source: doc.source, fetchedAt: doc.fetchedAt, data }
 }
 
 export function marketIndexStatus(): any {
   const c = readCache()
   if (!c) return { cached: false, sources: SOURCES.map((s) => s.url), ttlMs: CACHE_TTL_MS }
-  return { cached: true, source: c.source, count: c.count, modelProviders: c.plugins.filter((p) => p.modelProvider).length, fetchedAt: c.fetchedAt, ageMs: Date.now() - c.fetchedAt, ttlMs: CACHE_TTL_MS, sources: SOURCES.map((s) => s.url) }
+  return { cached: true, source: c.source, count: c.count, total: c.plugins.length, modelProviders: c.plugins.filter((p) => p.modelProvider).length, categories: (() => { const m: Record<string, number> = {}; for (const p of c.plugins) { const k = String(p.category || p.metadata?.category || 'other'); m[k] = (m[k] || 0) + 1 } return m })(), fetchedAt: c.fetchedAt, ageMs: Date.now() - c.fetchedAt, ttlMs: CACHE_TTL_MS, sources: SOURCES.map((s) => s.url) }
 }

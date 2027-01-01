@@ -99,38 +99,52 @@ test('普通插件可停用/启用：写入 disabledBundles 且从 bundles 移�
   assert.equal(listBundleInfos().some((b) => b.name === 'dsh-demo-plugin'), false)
 })
 
-test('DSH 市场：模型接入类筛选 + 搜索 + 分页 + 落盘缓存（用本地缓存文件驱动）', async () => {
+test('DSH 市场：全量展示 + 分类统计 + 搜索 + 分页 + 落盘缓存（本地缓存驱动）', async () => {
   const { searchMarket, marketIndexStatus, loadMarketIndex } = await import('../dsh-market-index.js')
-  // 写入一个测试缓存（模拟已抓取的索引），TTL 内直接命中
   const cachePath = path.join(tmp, 'cache', 'dsh-market-index.json')
   fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+  const mk = (name: string, cat: string, zh: string) => ({
+    name, title: name, description: { zh, en: name }, metadata: { category: cat, keywords: [] },
+    versions: [{ version: '1.0.0' }], category: cat,
+    modelProvider: cat === 'model',
+  })
   const plugins = [
-    { name: 'dsh-connect-workbuddy', title: 'WorkBuddy', description: { zh: '接入 WorkBuddy 模型', en: 'WorkBuddy provider' }, metadata: { category: 'model', keywords: ['workbuddy'] }, versions: [{ version: '1.0.0' }], category: 'model', modelProvider: true },
-    { name: 'dsh-connect-minimax', title: 'MiniMax', description: { zh: '接入 MiniMax 模型', en: 'MiniMax provider' }, metadata: { category: 'model', keywords: ['minimax'] }, versions: [{ version: '2.0.0' }], category: 'model', modelProvider: true },
-    { name: 'dsh-cheso-ppt', title: 'PPT', description: { zh: '做 PPT', en: 'ppt' }, metadata: { category: 'ui', keywords: [] }, versions: [], category: 'ui', modelProvider: false },
+    mk('dsh-connect-workbuddy', 'model', '接入 WorkBuddy 模型'),
+    mk('dsh-connect-minimax', 'model', '接入 MiniMax 模型'),
+    mk('dsh-cheso-ppt', 'tools', '做 PPT 的工具'),
+    mk('dsh-theme-holo', 'theme', '界面主题'),
   ]
   fs.writeFileSync(cachePath, JSON.stringify({ fetchedAt: Date.now(), source: 'test-cache', count: plugins.length, plugins }))
-  // 不刷新直接走缓存
+  // 全量：4 个插件全部可见（不再限制仅模型接入类）
   const all = await searchMarket({ pageSize: 50 })
-  assert.equal(all.totalAll, 2, '只统计模型接入类')
-  assert.equal(all.total, 2)
-  assert.equal(all.data.every((p: any) => p.modelProvider === true), true)
-  assert.equal(all.data.some((p: any) => p.name === 'dsh-cheso-ppt'), false, '非模型类不可见')
+  assert.equal(all.total, 4)
+  assert.equal(all.totalAll, 4)
+  // 分类统计（按市场分类）
+  const cats = Object.fromEntries(all.categories.map((c: any) => [c.id, c.count]))
+  assert.equal(cats.model, 2)
+  assert.equal(cats.tools, 1)
+  assert.equal(cats.theme, 1)
+  // 按分类过滤
+  const tools = await searchMarket({ category: 'tools' })
+  assert.equal(tools.total, 1)
+  assert.equal(tools.data[0].name, 'dsh-cheso-ppt')
+  assert.equal(tools.data[0].categoryLabel, '工具')
   // 搜索
   const q = await searchMarket({ q: 'minimax' })
   assert.equal(q.total, 1)
   assert.equal(q.data[0].name, 'dsh-connect-minimax')
   // 分页
-  const p1 = await searchMarket({ page: 1, pageSize: 1 })
-  assert.equal(p1.data.length, 1)
-  assert.equal(p1.total, 2)
-  // 状态
+  const p1 = await searchMarket({ page: 1, pageSize: 2 })
+  assert.equal(p1.data.length, 2)
+  assert.equal(p1.total, 4)
+  // 模型接入类标记（按当前规则实时算）
+  const modelOnly = await searchMarket({ modelOnly: true })
+  assert.equal(modelOnly.total, 2)
+  assert.ok(modelOnly.data.every((p: any) => p.modelProvider === true))
+  // 状态 + 缓存 TTL 内不再抓网
   const st = marketIndexStatus()
   assert.equal(st.cached, true)
   assert.equal(st.modelProviders, 2)
-  // 缓存 TTL 内不再抓网
   const [s1, s2] = await Promise.all([loadMarketIndex(false), loadMarketIndex(false)])
   assert.equal(s1.fetchedAt, s2.fetchedAt)
-  // 强制刷新路径函数存在（不在单测里访问外网）
-  assert.equal(typeof loadMarketIndex, 'function')
 })

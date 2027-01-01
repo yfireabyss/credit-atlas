@@ -344,14 +344,15 @@ addPage('access', '接入点', async (main) => {
 
 // ---------------- DSH 兼容插件管理器 ----------------
 addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
-  main.innerHTML = `<h1>DSH 兼容插件管理</h1><div class="sub">上游 = DSH 官方插件市场（只显示模型接入类插件，可搜索）；已装列表来自内嵌 DSH profile；<code>@deepseek-ai/dsh-base</code> 是系统核心，不可停用/卸载</div>
+  main.innerHTML = `<h1>DSH 插件管理</h1><div class="sub">上游 = DSH 官方插件市场（全量插件，按市场分类展示，可搜索）；已装列表来自内嵌 DSH profile；<code>@deepseek-ai/dsh-base</code> 是系统核心，不可停用/卸载</div>
     <div class="card"><h2>已安装</h2><div id="ds-installed"></div></div>
     <div class="card" style="margin-top:14px">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <h2 style="margin:0">插件市场（模型接入类）</h2>
+        <h2 style="margin:0">插件市场（全部分类）</h2>
         <div class="row"><input id="ds-q" placeholder="搜索插件名/描述..." style="width:240px"><button class="btn primary" id="ds-search">搜索</button><button class="btn" id="ds-refresh">刷新索引</button></div>
       </div>
       <div class="muted" id="ds-market-meta" style="margin:6px 0"></div>
+      <div id="ds-cats" class="tab" style="margin-bottom:10px"></div>
       <div id="ds-market"></div>
       <div class="row" id="ds-pager" style="margin-top:8px"></div>
     </div>`
@@ -380,19 +381,28 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
 
   let page = 1
   const pageSize = 50
-  let total = 0, q = ''
+  let total = 0, q = '', category = ''
+  const renderCats = (cats) => {
+    const el = $('#ds-cats')
+    if (!el) return
+    const all = cats.reduce((n, c) => n + c.count, 0)
+    el.innerHTML = `<button class="btn ${category === '' ? 'primary' : ''}" data-cat="">全部（${all}）</button>` + cats.map((c) => `<button class="btn ${category === c.id ? 'primary' : ''}" data-cat="${esc(c.id)}">${esc(c.label)}（${c.count}）</button>`).join('')
+    el.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { category = b.dataset.cat; page = 1; loadMarket(false) })
+  }
   const renderMarket = (r) => {
     total = r.total || 0
     const rows = r.data || []
     const srcLabel = r.source === 'npmmirror-tarball' ? 'npmmirror 镜像' : (r.source === 'jsdelivr' ? 'jsdelivr' : (r.source === 'dshopen' ? 'dshopen.org' : (r.source || '')))
     const cachedAt = r.fetchedAt ? new Date(r.fetchedAt).toLocaleString() : ''
-    $('#ds-market-meta').textContent = `命中 ${total} 个模型接入类插件（总索引 ${r.totalAll ?? '-'} 条） · 源：${srcLabel} · 缓存于 ${cachedAt}`
+    const catLabel = category ? ` · 分类：${category}` : ''
+    $('#ds-market-meta').textContent = `共 ${r.totalAll ?? total} 个插件，当前命中 ${total} 个${catLabel} · 源：${srcLabel} · 缓存于 ${cachedAt}`
+    renderCats(r.categories || [])
     $('#ds-market').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>说明</th><th>类别</th><th>版本</th><th>已装</th><th>操作</th></tr></thead><tbody>${rows.map((p) => `<tr>
       <td><code>${esc(p.name)}</code><div class="muted">${esc(p.title || '')}</div></td>
       <td>${esc((p.description && (p.description.zh || p.description.en)) || '')}</td>
-      <td>${esc(p.category || '')}</td><td>${esc(p.version || '')}</td>
+      <td>${esc(p.categoryLabel || p.category || '')}</td><td>${esc(p.version || '')}</td>
       <td>${bundleNames.includes(p.name) ? '<span class="badge ok">已安装</span>' : '<span class="badge">未安装</span>'}</td>
-      <td>${bundleNames.includes(p.name) ? '' : `<button class="btn primary" data-ds-install="${esc(p.name)}">安装</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">没有匹配的模型接入类插件</div>'
+      <td>${bundleNames.includes(p.name) ? '' : `<button class="btn primary" data-ds-install="${esc(p.name)}">安装</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">没有匹配的插件</div>'
     $('#ds-market').querySelectorAll('[data-ds-install]').forEach((b) => b.onclick = async () => {
       b.disabled = true; b.textContent = '安装中…'
       try { await api('/api/dsh-host/plugins/install', { method: 'POST', body: { name: b.dataset.dsInstall } }); toast('安装成功'); loadView() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '安装' }
@@ -406,10 +416,10 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
   const loadMarket = async (refresh) => {
     $('#ds-market-meta').textContent = '加载插件市场索引…'
     try {
-      const r = await api(`/api/dsh-market?q=${encodeURIComponent(q)}&page=${page}&pageSize=${pageSize}${refresh ? '&refresh=1' : ''}`)
+      const r = await api(`/api/dsh-market?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}&page=${page}&pageSize=${pageSize}${refresh ? '&refresh=1' : ''}`)
       renderMarket(r)
     } catch (e) {
-      $('#ds-market').innerHTML = `<div class="muted">插件市场索引不可达：${esc(e.message)}（可点「刷新索引」重试；索引走 jsdelivr / dshopen.org / npmmirror 三源兜底）</div>`
+      $('#ds-market').innerHTML = `<div class="muted">插件市场索引不可达：${esc(e.message)}（可点「刷新索引」重试；索引走 npmmirror / jsdelivr / dshopen.org 三源兜底）</div>`
       $('#ds-pager').innerHTML = ''
     }
   }
