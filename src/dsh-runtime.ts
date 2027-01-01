@@ -358,6 +358,7 @@ export async function startDshRuntime(): Promise<DshState> {
       // ctx 是 Proxy：直接属性访问 logger（cordis ctx.logger 是 getter）
       let logger: any = null
       try { logger = (ctx as any).logger ?? null } catch { /* ignore */ }
+      if (!logger) { /* 无 logger 服务时跳过 exporter */ }
       if (logger && typeof logger.exporter === 'function') {
         const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
@@ -377,7 +378,6 @@ export async function startDshRuntime(): Promise<DshState> {
             } catch { /* ignore */ }
           },
         })
-        fs.appendFileSync(logFile, '[diag] exporter registered\n')
       }
     } catch (e: any) { console.error('[dsh-diag] exporter 注册失败:', String(e?.message || e)) }
     state = { status: 'ready', bundles, profileDir, errors: log }
