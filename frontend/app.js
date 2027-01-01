@@ -40,7 +40,7 @@ function renderLogin() {
         localStorage.removeItem('ca_remember_until'); localStorage.removeItem('ca_remember_user')
       }
       if (r.mustChangePassword) return renderChangePassword()
-      await startApp()
+      await boot()
     } catch (e) { msg.textContent = e.message || '登录失败' }
   }
   $('#lg-btn').onclick = doLogin
@@ -58,7 +58,7 @@ async function startApp() {
       return renderLogin()
     }
   } catch { return renderLogin() }
-  await startApp()
+  await boot()
 }
 
 // ---------------- 首次登录强制改密 ----------------
@@ -81,7 +81,7 @@ function renderChangePassword() {
       const r = await api('/api/login', { method: 'POST', body: { username: state.user?.username || 'admin', password: a } })
       state.token = r.token; localStorage.setItem('ca_token', r.token)
       toast('初始口令已修改，进入控制台')
-      await startApp()
+      await boot()
     } catch (e) { $('#cp-msg').textContent = e.message || '修改失败' }
   }
 }
