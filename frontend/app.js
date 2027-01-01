@@ -22,7 +22,7 @@ function toast(msg) { const t = el(`<div class="toast">${esc(msg)}</div>`); docu
 function renderLogin() {
   $('#app').innerHTML = ''
   const box = el(`<div class="card login">
-    <h1>Credit Atlas</h1>
+    
     <p class="sub">Atlas Gateway · 统一账号与模型控制台（0.3.0）</p>
     <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username" value="admin"></div>
     <div class="field"><label>密码</label><input id="lg-p" type="password" autocomplete="current-password"></div>
@@ -46,7 +46,7 @@ function renderLogin() {
 function renderChangePassword() {
   $('#app').innerHTML = ''
   const box = el(`<div class="card login">
-    <h1>修改初始口令</h1>
+    
     <p class="sub">首次登录必须先修改初始口令；修改成功后默认口令 admin@123 立即失效，不得再次使用。</p>
     <div class="field"><label>新口令（至少 8 位）</label><input id="cp-1" type="password" autocomplete="new-password"></div>
     <div class="field"><label>确认新口令</label><input id="cp-2" type="password" autocomplete="new-password"></div>
@@ -67,36 +67,179 @@ function renderChangePassword() {
   }
 }
 
-// ---------------- 外壳 ----------------
+// ---------------- 外壳：左侧导航（可滚动）+ 顶部标题栏 + 固定标签条 + 可滚动内容区 ----------------
 const PAGES = []
 function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { PAGES.push({ id, title, render, roles }) }
 
-function shell(active) {
+const NAV_GROUPS = [
+  { title: '网关', ids: ['dashboard', 'channels', 'models', 'health', 'logs'] },
+  { title: '账号与访问', ids: ['users', 'access', 'billing', 'blocks', 'audit'] },
+  { title: '插件与工具', ids: ['dsh-plugins', 'inhouse-plugins', 'playground'] },
+  { title: '文档与系统', ids: ['wiki', 'settings'] },
+]
+const TAB_STORE = 'atlas_tabs'
+const tabState = { tabs: [], active: '' }
+const paneStore = new Map()
+const scrollMem = new Map()
+const renderedPanes = new Set()
+let ELS = null
+let suppressHash = false
+
+function pageOf(id) { return PAGES.find((p) => p.id === id) }
+function roleAllowed(p) { const r = (state.user && state.user.role) || 'user'; return p.roles.includes(r) }
+function currentTabId() {
+  const h = (location.hash || '').replace(/^#\//, '')
+  const id = h || tabState.active || 'dashboard'
+  const p = pageOf(id)
+  return p && roleAllowed(p) ? id : 'dashboard'
+}
+function saveTabs() { try { localStorage.setItem(TAB_STORE, JSON.stringify({ tabs: tabState.tabs, active: tabState.active })) } catch { /* ignore */ } }
+function loadTabs() {
+  try {
+    const j = JSON.parse(localStorage.getItem(TAB_STORE) || '{}')
+    tabState.tabs = Array.isArray(j.tabs) ? j.tabs.filter((x) => typeof x === 'string' && pageOf(x) && roleAllowed(pageOf(x))) : []
+    tabState.active = typeof j.active === 'string' ? j.active : ''
+  } catch { tabState.tabs = []; tabState.active = '' }
+}
+
+function buildShell() {
   const root = $('#app'); root.innerHTML = ''
   const u = state.user || {}
-  root.appendChild(el(`<div class="top"><div class="brand">Atlas Gateway <span class="muted">· Credit Atlas 0.3.0</span></div>
-    <div class="who">${esc(u.username || '')} · ${esc(u.role || '')} <button class="btn link" id="btn-logout" style="margin-left:8px">退出</button></div></div>`))
-  $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); renderLogin() }
-  const layout = el('<div class="layout"></div>')
-  const side = el('<nav class="side"></nav>')
-  const main = el('<main class="main"></main>')
-  layout.appendChild(side); layout.appendChild(main); root.appendChild(layout)
-  if ((u.role || 'user') === 'admin' || (u.role || 'user') === 'superadmin') {
-    const psb = el('<div id="plugin-sidebar"></div>'); side.appendChild(psb)
-    refreshSidebar()
-  }
-  for (const p of PAGES) {
-    if (!p.roles.includes(u.role || 'user')) continue
-    const b = el(`<button class="${p.id === active ? 'on' : ''}">${esc(p.title)}</button>`)
-    b.onclick = () => { location.hash = '#/' + p.id }
-    side.appendChild(b)
-  }
-  return main
+  root.appendChild(el(`<div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand"><span class="logo">A</span><b>Atlas Gateway</b></div>
+      <div class="side-scroll" id="side-scroll"></div>
+      <div class="side-foot"><button class="btn ghost" id="side-collapse" title="折叠/展开侧栏">⇤</button></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <button class="btn ghost only-mobile" id="nav-toggle">☰</button>
+        <div class="tb-title" id="tb-title"></div>
+        <div class="tb-right"><span class="tb-user">${esc(u.username || '')} · ${esc(u.role || '')}</span><button class="btn ghost" id="btn-logout">退出</button></div>
+      </header>
+      <div class="tabbar" id="tabbar">
+        <div class="tabs" id="tab-list"></div>
+        <div class="tab-actions"><button class="btn ghost" id="tab-close-others" title="关闭其他标签">关闭其他</button><button class="btn ghost" id="tab-close-all" title="关闭全部标签">关闭全部</button></div>
+      </div>
+      <main class="content" id="content"></main>
+    </div>
+  </div>`))
+  ELS = { side: $('#side-scroll'), content: $('#content'), tabList: $('#tab-list'), title: $('#tb-title') }
+  ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
+  $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
+  $('#tab-close-others').onclick = () => closeOtherTabs()
+  $('#tab-close-all').onclick = () => closeOtherTabs()
+  $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
+  $('#nav-toggle').onclick = () => document.body.classList.toggle('side-open')
+  renderSidebar()
 }
+
+function renderSidebar() {
+  if (!ELS) return
+  const cur = currentTabId()
+  let html = `<div class="side-group">固定插件</div><div id="pinned-list"><div class="side-hint">加载中…</div></div>`
+  for (const g of NAV_GROUPS) {
+    const items = g.ids.map(pageOf).filter((p) => p && roleAllowed(p))
+    if (!items.length) continue
+    html += `<div class="side-group">${esc(g.title)}</div>` + items.map((p) => `<button class="side-item ${p.id === cur ? 'on' : ''}" data-go="${p.id}" title="${esc(p.title)}"><span class="ico">•</span><span class="lbl">${esc(p.title)}</span></button>`).join('')
+  }
+  ELS.side.innerHTML = html
+  ELS.side.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => { openPage(b.dataset.go); document.body.classList.remove('side-open') })
+  loadPinnedPlugins()
+}
+function markSidebarActive(id) {
+  if (!ELS) return
+  ELS.side.querySelectorAll('[data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === id))
+}
+function pinLabel(name) {
+  const n = String(name || '')
+  if (n === 'dsh-connect-workbuddy') return 'WorkBuddy'
+  if (n === 'dsh-connect-trae') return 'Trae'
+  return n.replace(/^dsh-connect-/, '').replace(/^dsh-/, '')
+}
+async function loadPinnedPlugins() {
+  const host = $('#pinned-list'); if (!host) return
+  let items = []
+  try {
+    const b = await api('/api/dsh-host/bundles')
+    const plugs = (b.plugins || []).filter((p) => p.enabled && !p.core)
+    for (const p of plugs) {
+      try { const st = await api('/api/dsh-host/plugin-sidebar?name=' + encodeURIComponent(p.name)); if (st.supported && st.value) items.push({ name: p.name, label: pinLabel(p.name) }) } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  if (!host.isConnected) return
+  host.innerHTML = items.length
+    ? items.map((i) => `<button class="side-item pinned" data-pin="${esc(i.name)}" title="打开 ${esc(i.label)} 插件配置"><span class="ico"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M6 1h1.4v3H6zM8.6 1H10v3H8.6zM4 5h8v3a4 4 0 0 1-3.3 3.9V14H7.3v-2.1A4 4 0 0 1 4 8z"/></svg></span><span class="lbl">${esc(i.label)}</span></button>`).join('')
+    : '<div class="side-hint">无固定插件<br>在插件配置里点「固定到左侧导航」</div>'
+  host.querySelectorAll('[data-pin]').forEach((b) => b.onclick = () => openPluginConfig(b.dataset.pin))
+}
+
+function renderTabs() {
+  if (!ELS) return
+  ELS.tabList.innerHTML = tabState.tabs.map((id) => {
+    const p = pageOf(id); if (!p) return ''
+    return `<div class="t-item ${id === tabState.active ? 'on' : ''}" data-tab="${esc(id)}" title="${esc(p.title)}"><span class="t-title">${esc(p.title)}</span><button class="t-x" data-tab-close="${esc(id)}" title="关闭 ${esc(p.title)}">×</button></div>`
+  }).join('')
+  ELS.tabList.querySelectorAll('[data-tab]').forEach((elc) => {
+    elc.onclick = (e) => { if (e.target.closest('[data-tab-close]')) return; openPage(elc.dataset.tab) }
+    elc.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); closeTab(elc.dataset.tab) } }
+  })
+  const activeEl = ELS.tabList.querySelector('.t-item.on')
+  if (activeEl && activeEl.scrollIntoView) { try { activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }) } catch { /* ignore */ } }
+}
+
+function closeTab(id) {
+  const idx = tabState.tabs.indexOf(id); if (idx < 0) return
+  if (tabState.tabs.length <= 1) { toast('至少保留一个标签页'); return }
+  tabState.tabs.splice(idx, 1)
+  const pane = paneStore.get(id); if (pane) { pane.remove(); paneStore.delete(id) }
+  renderedPanes.delete(id); scrollMem.delete(id)
+  if (tabState.active === id) { const next = tabState.tabs[Math.min(idx, tabState.tabs.length - 1)]; tabState.active = next; openPage(next) }
+  else { saveTabs(); renderTabs() }
+}
+function closeOtherTabs() {
+  if (!ELS) return
+  const keep = tabState.active
+  tabState.tabs = [keep]
+  for (const [id, pane] of [...paneStore]) { if (id !== keep) { pane.remove(); paneStore.delete(id); renderedPanes.delete(id); scrollMem.delete(id) } }
+  saveTabs(); renderTabs(); toast('已关闭其他标签')
+}
+
+function openPage(id) {
+  const page = pageOf(id)
+  if (!page || !roleAllowed(page)) return
+  return showTab(page.id)
+}
+
+async function showTab(id, opts = {}) {
+  if (!ELS) return
+  const page = pageOf(id) || pageOf('dashboard'); id = page.id
+  if (!roleAllowed(page)) id = 'dashboard'
+  if (tabState.active && tabState.active !== id) scrollMem.set(tabState.active, ELS.content.scrollTop)
+  tabState.active = id
+  if (!tabState.tabs.includes(id)) tabState.tabs.push(id)
+  saveTabs()
+  let pane = paneStore.get(id)
+  if (!pane) { pane = document.createElement('div'); pane.className = 'tab-pane'; pane.dataset.pane = id; paneStore.set(id, pane); ELS.content.appendChild(pane) }
+  for (const [pid, p] of paneStore) p.style.display = pid === id ? '' : 'none'
+  ELS.title.textContent = page.title
+  markSidebarActive(id)
+  renderTabs()
+  if (!renderedPanes.has(id) || opts.force) {
+    renderedPanes.add(id)
+    pane.innerHTML = '<div class="muted" style="padding:8px">加载中…</div>'
+    try { await page.render(pane) } catch (e) { pane.innerHTML = `<div class="card">加载失败：${esc(e.message)}</div>` }
+  }
+  ELS.content.scrollTop = scrollMem.get(id) || 0
+  if (location.hash !== '#/' + id) { suppressHash = true; location.hash = '#/' + id; setTimeout(() => { suppressHash = false }, 0) }
+  document.title = page.title + ' · Credit Atlas'
+  document.body.classList.remove('side-open')
+}
+function loadView(id) { return showTab(id || currentTabId(), { force: true }) }
 
 // ---------------- 监控大屏 ----------------
 addPage('dashboard', '监控大屏', async (main) => {
-  main.innerHTML = `<h1>监控大屏</h1><div class="sub">实时流量、并发、用户与模型分布（每 5 秒刷新）</div>
+  main.innerHTML = `<div class="sub">实时流量、并发、用户与模型分布（每 5 秒刷新）</div>
     <div class="grid g4" id="dash-kpi"></div>
     <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:14px">
       <div class="card"><h2>按用户</h2><div id="dash-users"></div></div>
@@ -125,7 +268,7 @@ addPage('dashboard', '监控大屏', async (main) => {
 
 // ---------------- 封堵管理 ----------------
 addPage('blocks', '封堵管理', async (main) => {
-  main.innerHTML = `<h1>封堵管理</h1><div class="sub">按 用户 / 用户×模型 / 用户×供应商 临时禁用；到期自动恢复</div>
+  main.innerHTML = `<div class="sub">按 用户 / 用户×模型 / 用户×供应商 临时禁用；到期自动恢复</div>
     <div class="card"><h2>新增封堵</h2>
       <div class="row">
         <select id="bk-scope"><option value="user">用户</option><option value="user_model">用户 × 模型</option><option value="user_provider">用户 × 供应商</option></select>
@@ -156,7 +299,7 @@ addPage('blocks', '封堵管理', async (main) => {
 
 // ---------------- 模型管理（对外声明/倍率/候选链） ----------------
 addPage('models', '模型管理', async (main) => {
-  main.innerHTML = `<h1>模型管理</h1><div class="sub">对外声明自己的模型名，可映射 1~N 个内部上游候选；调用按顺序从上到下故障转移，全部不可用返回“模型暂时无法使用”</div>
+  main.innerHTML = `<div class="sub">对外声明自己的模型名，可映射 1~N 个内部上游候选；调用按顺序从上到下故障转移，全部不可用返回“模型暂时无法使用”</div>
     <div class="card">
       <div class="row" style="justify-content:space-between">
         <h2 style="margin:0">对外声明模型</h2>
@@ -193,8 +336,9 @@ addPage('models', '模型管理', async (main) => {
       </td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无对外模型；点「自动挡」一键声明全部上游模型，或「新建对外模型」自定义</div>'
     document.querySelectorAll('[data-pm-edit]').forEach((b) => b.onclick = () => openEditor((pubRes.data || []).find((x) => x.id === b.dataset.pmEdit)))
     document.querySelectorAll('[data-pm-del]').forEach((b) => b.onclick = async () => {
-      if (!confirm(`删除对外模型 ${b.dataset.pmDel}？`)) return
-      try { await api('/api/public-models/' + encodeURIComponent(b.dataset.pmDel), { method: 'DELETE' }); toast('已删除'); loadView() } catch (e) { toast(e.message) }
+      confirmDialog(`删除对外模型 ${b.dataset.pmDel}？`, async () => {
+        try { await api('/api/public-models/' + encodeURIComponent(b.dataset.pmDel), { method: 'DELETE' }); toast('已删除'); loadView() } catch (e) { toast(e.message) }
+      })
     })
     document.querySelectorAll('[data-pm-toggle]').forEach((b) => b.onclick = async () => {
       const pm = (pubRes.data || []).find((x) => x.id === b.dataset.pmToggle)
@@ -273,8 +417,9 @@ addPage('models', '模型管理', async (main) => {
       } catch (e) { toast(e.message) }
     })
     document.querySelectorAll('[data-rate]').forEach((b) => b.onclick = async () => {
-      const v = prompt('新的倍率（数字）：', '1'); if (v === null) return
-      try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
+      promptDialog('新的倍率（数字）', '1', async (v) => {
+        try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
+      })
     })
   }
   $('#pm-auto').onclick = async () => {
@@ -298,7 +443,7 @@ addPage('models', '模型管理', async (main) => {
 
 // ---------------- 用户与积分 ----------------
 addPage('users', '用户与积分', async (main) => {
-  main.innerHTML = `<h1>用户与积分</h1><div class="sub">超级管理员管全部；管理员只管理自己名下用户；超级管理员余额无限，只记录已用积分</div>
+  main.innerHTML = `<div class="sub">超级管理员管全部；管理员只管理自己名下用户；超级管理员余额无限，只记录已用积分</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>新用户名</label><input id="nu-name" placeholder="用户名"></div>
       <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>密码</label><input id="nu-pass" type="password" placeholder="密码"></div>
@@ -327,19 +472,25 @@ addPage('users', '用户与积分', async (main) => {
       <td>${esc(u.username)}</td><td>${esc(u.email || '—')}</td><td><span class="badge">${esc(u.role)}</span>${u.unlimitedCredits ? ' <span class="badge ok">无限额度</span>' : ''}</td><td>${esc(u.parent_admin || '')}</td>
       <td>${u.unlimitedCredits ? '<span class="badge ok">∞</span>' : fmt(u.credits)}</td><td>${fmt(u.used_credits)}</td>
       <td>${u.unlimitedCredits ? '<span class="muted">余额无限，无需充值</span> ' : ''}<button class="btn" data-credit="${esc(u.username)}">充值/扣减</button> <button class="btn" data-ledger="${esc(u.username)}">流水</button> <button class="btn" data-edit-email="${esc(u.username)}" data-email="${esc(u.email || '')}">改邮箱</button></td></tr>`).join('')}</tbody></table>`
-    $('#us-list').querySelectorAll('[data-credit]').forEach((b) => b.onclick = async () => {
-      const v = prompt('积分变动（正数充值，负数扣减）：', '100'); if (v === null) return
-      const reason = prompt('原因：', '管理员调整') || ''
-      try { await api('/api/users/' + encodeURIComponent(b.dataset.credit) + '/credits', { method: 'POST', body: { delta: Number(v), reason } }); toast('已调整'); refresh() } catch (e) { toast(e.message) }
+    $('#us-list').querySelectorAll('[data-credit]').forEach((b) => b.onclick = () => {
+      const m = openModal('调整积分 · ' + b.dataset.credit, `<div class="field" style="margin-bottom:8px"><label>积分变动（正数充值，负数扣减）</label><input id="uc-delta" type="number" value="100" style="width:100%"></div>
+        <div class="field"><label>原因</label><input id="uc-reason" value="管理员调整" style="width:100%"></div>
+        <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '460px' })
+      m.body.querySelector('[data-cancel]').onclick = m.close
+      m.body.querySelector('[data-ok]').onclick = async () => {
+        const delta = Number(m.body.querySelector('#uc-delta').value), reason = m.body.querySelector('#uc-reason').value.trim() || '管理员调整'
+        try { await api('/api/users/' + encodeURIComponent(b.dataset.credit) + '/credits', { method: 'POST', body: { delta, reason } }); m.close(); toast('已调整'); refresh() } catch (e) { toast(e.message) }
+      }
     })
     $('#us-list').querySelectorAll('[data-ledger]').forEach((b) => b.onclick = async () => {
-      const r2 = await api('/api/users/' + encodeURIComponent(b.dataset.ledger) + '/credits')
-      const rows2 = r2.data || []
-      toast(rows2.length ? rows2.map((x) => `${x.created_at}  ${x.delta >= 0 ? '+' : ''}${x.delta}  余额 ${x.balance_after}  ${x.reason}`).join(' | ') : '暂无流水')
+      let rows2 = []
+      try { const r2 = await api('/api/users/' + encodeURIComponent(b.dataset.ledger) + '/credits'); rows2 = r2.data || [] } catch { /* ignore */ }
+      openModal('积分流水 · ' + b.dataset.ledger, rows2.length ? `<table><thead><tr><th>时间</th><th>变动</th><th>余额</th><th>原因</th><th>操作人</th></tr></thead><tbody>${rows2.map((x) => `<tr><td>${esc(String(x.created_at || '').replace('T', ' ').slice(0, 19))}</td><td>${x.delta >= 0 ? '+' : ''}${esc(x.delta)}</td><td>${esc(x.balance_after)}</td><td>${esc(x.reason || '')}</td><td>${esc(x.actor || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无流水</div>', { width: '760px' })
     })
     $('#us-list').querySelectorAll('[data-edit-email]').forEach((b) => b.onclick = async () => {
-      const v = prompt('修改邮箱（留空清除）：', b.dataset.email || ''); if (v === null) return
-      try { await api('/api/users/' + encodeURIComponent(b.dataset.editEmail), { method: 'PATCH', body: { email: v.trim() } }); toast('邮箱已更新'); refresh() } catch (e) { toast(e.message) }
+      promptDialog('修改邮箱（留空清除）', b.dataset.email || '', async (v) => {
+        try { await api('/api/users/' + encodeURIComponent(b.dataset.editEmail), { method: 'PATCH', body: { email: String(v).trim() } }); toast('邮箱已更新'); refresh() } catch (e) { toast(e.message) }
+      })
     })
   }
   $('#nu-add').onclick = async () => {
@@ -365,7 +516,7 @@ addPage('users', '用户与积分', async (main) => {
 
 // ---------------- Wiki ----------------
 addPage('wiki', 'Wiki 文档', async (main) => {
-  main.innerHTML = `<h1>Wiki 文档</h1><div class="sub">不同角色看到不同级别的文档</div><div class="row"><div id="wk-list" style="min-width:180px"></div><div class="card" style="flex:1"><div id="wk-body"></div></div></div>`
+  main.innerHTML = `<div class="sub">不同角色看到不同级别的文档</div><div class="row"><div id="wk-list" style="min-width:180px"></div><div class="card" style="flex:1"><div id="wk-body"></div></div></div>`
   const r = await api('/api/wiki'); const pages = r.data || []
   $('#wk-list').innerHTML = pages.map((p) => `<button class="btn" style="display:block;margin-bottom:6px;width:100%;text-align:left" data-slug="${esc(p.slug)}">${esc(p.title)} <span class="badge">${esc(p.visibility)}</span></button>`).join('') || '<span class="muted">暂无文档</span>'
   const show = async (slug) => {
@@ -382,7 +533,7 @@ addPage('access', '接入点', async (main) => {
   const sys = await api('/api/system/info').catch(() => ({}))
   const base = sys.publicBaseUrl || location.origin
   const info = await api('/v1').catch(() => ({}))
-  main.innerHTML = `<h1>接入点</h1><div class="sub">${esc(info.tagline || '')} · 支持协议：${esc((info.protocols || []).join(', '))}</div>
+  main.innerHTML = `<div class="sub">${esc(info.tagline || '')} · 支持协议：${esc((info.protocols || []).join(', '))}</div>
     <div class="card" style="margin-bottom:14px"><div class="row"><span class="muted">当前对外地址</span><code>${esc(base)}</code><span class="muted">（由服务端按部署地址自动推导；可用 <code>PUBLIC_BASE_URL</code> 覆盖）</span></div></div>
     <div class="card"><h2>OpenAI SDK / curl（Chat Completions）</h2>
       <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">curl ${esc(base)}/v1/chat/completions \\
@@ -426,7 +577,7 @@ addPage('access', '接入点', async (main) => {
 
 // ---------------- DSH 兼容插件管理器 ----------------
 addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
-  main.innerHTML = `<h1>DSH 插件管理</h1><div class="sub">上游 = DSH 官方插件市场（全量插件，按市场分类展示，可搜索）；已装列表来自内嵌 DSH profile；<code>@deepseek-ai/dsh-base</code> 是系统核心，不可停用/卸载</div>
+  main.innerHTML = `<div class="sub">上游 = DSH 官方插件市场（全量插件，按市场分类展示，可搜索）；已装列表来自内嵌 DSH profile；<code>@deepseek-ai/dsh-base</code> 是系统核心，不可停用/卸载</div>
     <div class="card"><h2>已安装</h2><div id="ds-installed"></div></div>
     <div class="card" style="margin-top:14px">
       <div class="row" style="justify-content:space-between;align-items:center">
@@ -456,8 +607,9 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
     })
     $('#ds-installed').querySelectorAll('[data-ds-config]').forEach((b) => b.onclick = () => openPluginConfig(b.dataset.dsConfig))
     $('#ds-installed').querySelectorAll('[data-ds-remove]').forEach((b) => b.onclick = async () => {
-      if (!confirm(`卸载 ${b.dataset.dsRemove}？`)) return
-      try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: b.dataset.dsRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+      confirmDialog(`卸载 ${b.dataset.dsRemove}？`, async () => {
+        try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: b.dataset.dsRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+      })
     })
   }
   renderInstalled()
@@ -512,120 +664,133 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
   await loadMarket(false)
 })
 
-// ---------------- 插件配置抽屉（DSH 插件 settings 表单 + 侧边栏开关） ----------------
+// ---------------- 插件配置（DSH 插件）：居中大弹窗 + 搜索 + 固定到左侧导航 ----------------
 async function openPluginConfig(name) {
-  document.querySelectorAll('.drawer-mask').forEach((n) => n.remove())
-  const mask = el(`<div class="drawer-mask" style="position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50;display:flex;justify-content:flex-end">
-    <div class="drawer" style="width:min(620px,96vw);height:100%;overflow:auto;background:#fff;padding:16px;box-sizing:border-box">
-      <div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">插件配置</h2><button class="btn" data-close>关闭</button></div>
-      <div id="dr-body" style="margin-top:10px"><span class="muted">加载中…</span></div></div></div>`)
-  document.body.appendChild(mask)
-  mask.querySelector('[data-close]').onclick = () => mask.remove()
-  mask.addEventListener('click', (e) => { if (e.target === mask) mask.remove() })
-  const body = mask.querySelector('#dr-body')
-  let detail = null
-  try { detail = await api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)) } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
-  const cfg = detail.config || null
-  const val = (cfg && cfg.value) || {}
-  const schema = (cfg && cfg.schema) || {}
-  const props = schema.properties || {}
-  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
-  let html = `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><code>${esc(detail.name)}</code><span class="badge">${esc(detail.version || '')}</span>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}<span class="muted">${esc(detail.description || '')}</span></div></div>`
-  if (!cfg) html += `<div class="muted" style="margin-top:10px">该插件没有可在控制台编辑的配置节（settings 未注册）。</div>`
-  else {
-    const keys = Object.keys(val).length ? Object.keys(val) : Object.keys(props)
-    html += `<div class="card" style="margin-top:10px"><h3 style="margin:0 0 6px;font-size:14px">配置 <code>${esc(cfg.ns)}</code>${cfg.revision !== undefined ? ` <span class="muted">rev ${esc(cfg.revision)}</span>` : ''}</h3>`
-    html += `<div id="dr-rows">${keys.map((k) => {
-      const v = val[k]
-      const isBool = typeof v === 'boolean' || (props[k] && props[k].type === 'boolean')
-      const sval = isObj(v) || Array.isArray(v) ? JSON.stringify(v, null, 2) : String(v ?? '')
-      const ctrl = isBool
-        ? `<input type="checkbox" data-cfgkey="${esc(k)}" ${v ? 'checked' : ''}>`
-        : (isObj(v) || Array.isArray(v) || sval.length > 60
-          ? `<textarea data-cfgkey="${esc(k)}" rows="3" style="width:100%">${esc(sval)}</textarea>`
-          : `<input type="text" data-cfgkey="${esc(k)}" value="${esc(sval)}" style="width:100%">`)
-      return `<div style="margin:6px 0"><label class="muted">${esc(k)}</label>${ctrl}</div>`
-    }).join('')}</div>`
-    html += `<div class="row" style="margin-top:8px"><button class="btn primary" id="dr-save">保存</button><span class="muted" id="dr-msg"></span></div>`
-    if (Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')) {
-      html += `<div class="row" style="margin-top:10px;gap:8px;align-items:center"><label class="muted">显示在侧边栏</label><input type="checkbox" id="dr-sidebar" ${val.sidebarPanel ? 'checked' : ''}><button class="btn" id="dr-sidebar-save">保存侧边栏设置</button></div>`
-    }
-    html += '</div>'
-  }
-  body.innerHTML = html
-  if (cfg) {
-    const save = async () => {
-      const patch = {}
-      body.querySelectorAll('[data-cfgkey]').forEach((inp) => {
-        const k = inp.getAttribute('data-cfgkey'), orig = val[k]
-        if (inp.type === 'checkbox') { patch[k] = inp.checked === true; return }
-        const cur = inp.value
-        if (isObj(orig) || Array.isArray(orig)) {
-          try { patch[k] = JSON.parse(cur || 'null') } catch { patch[k] = orig }
-        } else if (typeof orig === 'number') patch[k] = Number(cur)
-        else patch[k] = cur
-      })
-      try {
-        const r = await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch, expectedRevision: cfg.revision } })
-        $('#dr-msg').textContent = '已保存'; toast('配置已保存');
-        if (r && r.value) { Object.assign(val, r.value) }
-      } catch (e) { $('#dr-msg').textContent = '保存失败：' + e.message; toast(e.message) }
-    }
-    $('#dr-save').onclick = save
-    const sb = $('#dr-sidebar-save')
-    if (sb) sb.onclick = async () => {
-      try {
-        await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch: { sidebarPanel: $('#dr-sidebar').checked === true } } })
-        toast('侧边栏设置已保存'); refreshSidebar()
-      } catch (e) { toast(e.message) }
-    }
-  }
-}
-
-// 侧边栏：已启用且放在侧边栏的插件入口（点击打开其配置页）
-async function refreshSidebar() {
-  let side = $('#plugin-sidebar')
-  if (!side) return
-  let items = []
-  try {
-    const b = await api('/api/dsh-host/bundles')
-    const plugs = (b.plugins || []).filter((p) => p.enabled && !p.core)
-    for (const p of plugs) {
-      try {
-        const st = await api('/api/dsh-host/plugin-sidebar?name=' + encodeURIComponent(p.name))
-        if (st.supported && st.value) items.push({ name: p.name, label: (p.name || '').replace(/^dsh-connect-/, '').replace(/^dsh-/, '') })
-      } catch {}
-    }
-  } catch {}
-  side.innerHTML = items.length ? `<div class="muted" style="margin:10px 0 4px;font-size:12px">插件侧边栏</div>` + items.map((i) => `<button class="btn" data-sb="${esc(i.name)}" style="display:block;width:100%;margin-bottom:4px;text-align:left">${esc(i.label)}</button>`).join('') : ''
-  side.querySelectorAll('[data-sb]').forEach((b) => b.onclick = () => { location.hash = '#/dsh-plugins'; setTimeout(() => openPluginConfig(b.dataset.sb), 150) })
-}
-
-// ---------------- 自研插件配置弹窗（每行「配置」按钮触发，居中大窗口） ----------------
-async function openInhousePluginModal(id, name) {
   document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
-  const mask = el(`<div class="modal-mask" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:80;display:flex;align-items:center;justify-content:center;padding:20px">
-    <div class="modal-box" style="width:min(980px,96vw);max-height:86vh;display:flex;flex-direction:column;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
-      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid #e5e7eb;background:#f8fafc">
-        <div><h2 style="margin:0;font-size:18px">${esc(name || id)} · 配置</h2><div class="muted" style="font-size:12px">插件 ID：<code>${esc(id)}</code></div></div>
-        <button class="btn" data-modal-close>关闭</button>
+  const mask = el(`<div class="modal-mask" data-plugin-modal>
+    <div class="modal-box">
+      <div class="modal-head">
+        <div><h2 id="pm-title">插件配置</h2><div class="muted" id="pm-sub"></div></div>
+        <button class="btn" data-close>关闭</button>
       </div>
-      <div class="modal-body" style="padding:18px 20px;overflow:auto;flex:1"><span class="muted">加载插件配置界面…</span></div>
-    </div></div>`)
+      <div class="modal-body" id="pm-body"><span class="muted">加载插件详情…</span></div>
+      <div class="modal-foot" id="pm-foot" style="display:none">
+        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="pm-pin"> <span class="muted">固定到左侧导航</span></label>
+        <div class="row"><button class="btn primary" id="pm-save">保存修改</button><button class="btn" id="pm-reload">重新加载</button><span class="muted" id="pm-msg"></span></div>
+      </div>
+    </div>
+  </div>`)
   document.body.appendChild(mask)
-  const close = () => mask.remove()
-  mask.querySelector('[data-modal-close]').onclick = close
+  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey) }
+  const onKey = (e) => { if (e.key === 'Escape') close() }
   mask.addEventListener('click', (e) => { if (e.target === mask) close() })
-  const onKey = (e) => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKey) } }
+  mask.querySelector('[data-close]').onclick = close
   document.addEventListener('keydown', onKey)
-  const body = mask.querySelector('.modal-body')
+
+  const body = mask.querySelector('#pm-body')
+  let detail = null, cfg = null, val = {}, schema = {}, props = {}
+  let dirtyKeys = new Set()
+  try { detail = await api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)) } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
+  mask.querySelector('#pm-title').textContent = name
+  mask.querySelector('#pm-sub').textContent = [detail.version ? 'v' + detail.version : '', detail.description || ''].filter(Boolean).join(' · ')
+  cfg = detail.config || null
+  val = (cfg && cfg.value) || {}
+  schema = (cfg && cfg.schema) || {}
+  props = schema.properties || {}
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
+
+  if (!cfg) {
+    body.innerHTML = `<div class="card"><div class="row" style="gap:8px"><code>${esc(detail.name)}</code>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}</div></div><div class="muted" style="margin-top:10px">该插件没有可在控制台编辑的配置节（settings 未注册）。</div>`
+    return
+  }
+  mask.querySelector('#pm-foot').style.display = 'flex'
+  const pin = mask.querySelector('#pm-pin')
+  if (Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')) pin.checked = val.sidebarPanel === true
+  else { pin.disabled = true; pin.parentElement.querySelector('span').textContent = '固定到左侧导航（该插件不支持）' }
+
+  const keys = (() => { const k = Object.keys(props).length ? Object.keys(props) : Object.keys(val); return k.filter((x) => x !== 'sidebarPanel' || Object.keys(val).length === 0) })()
+  const draw = () => {
+    const filter = (mask.querySelector('#pm-filter')?.value || '').trim().toLowerCase()
+    const shown = keys.filter((k) => !filter || k.toLowerCase().includes(filter) || String(props[k]?.title || '').toLowerCase().includes(filter) || String(props[k]?.description || '').toLowerCase().includes(filter))
+    body.innerHTML = `
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <div class="row" style="gap:8px"><code>${esc(cfg.ns)}</code>${cfg.revision !== undefined ? `<span class="muted">rev ${esc(cfg.revision)}</span>` : ''}<span class="muted">共 ${keys.length} 项配置</span></div>
+        <input id="pm-filter" placeholder="搜索配置项…" value="${esc(mask.querySelector('#pm-filter')?.value || '')}" style="width:220px">
+      </div>
+      <div id="pm-rows">${shown.length ? shown.map((k) => {
+        const v = val[k], prop = props[k] || {}
+        const title = prop.title || k
+        const desc = prop.description || ''
+        const isBool = typeof v === 'boolean' || prop.type === 'boolean'
+        const isNum = typeof v === 'number' || prop.type === 'number'
+        const sval = isObj(v) || Array.isArray(v) ? JSON.stringify(v, null, 2) : String(v ?? '')
+        const ctrl = isBool
+          ? `<input type="checkbox" data-cfgkey="${esc(k)}" ${v ? 'checked' : ''}>`
+          : (isObj(v) || Array.isArray(v) || sval.length > 70
+            ? `<textarea data-cfgkey="${esc(k)}" rows="3" style="width:100%">${esc(sval)}</textarea>`
+            : `<input type="${isNum ? 'number' : 'text'}" data-cfgkey="${esc(k)}" value="${esc(sval)}" style="width:100%">`)
+        return `<div class="card" style="margin-bottom:8px;padding:10px 12px">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+            <div style="min-width:0"><div style="font-weight:600">${esc(title)}${prop.type === 'boolean' ? '' : ''} <code class="muted" style="font-weight:400">${esc(k)}</code>${prop.type ? ` <span class="badge">${esc(prop.type)}</span>` : ''}</div>${desc ? `<div class="muted" style="margin-top:2px;white-space:pre-wrap">${esc(desc)}</div>` : ''}</div>
+            <div style="flex:0 0 46%;max-width:46%">${ctrl}</div>
+          </div></div>`
+      }).join('') : '<div class="muted">没有匹配的配置项</div>'}</div>`
+    body.querySelectorAll('[data-cfgkey]').forEach((inp) => inp.oninput = inp.onchange = () => { dirtyKeys.add(inp.getAttribute('data-cfgkey')); const m = mask.querySelector('#pm-msg'); if (m) m.textContent = dirtyKeys.size ? `有 ${dirtyKeys.size} 项已修改` : '' })
+    const flt = mask.querySelector('#pm-filter'); if (flt) flt.oninput = () => { const pos = flt.selectionStart; draw(); const f2 = mask.querySelector('#pm-filter'); f2.focus(); try { f2.setSelectionRange(pos, pos) } catch {} }
+  }
+  draw()
+
+  const save = async () => {
+    if (!dirtyKeys.size) { toast('没有改动'); return }
+    const patch = {}
+    for (const inp of body.querySelectorAll('[data-cfgkey]')) {
+      const k = inp.getAttribute('data-cfgkey'); if (!dirtyKeys.has(k)) continue
+      const orig = val[k]
+      if (inp.type === 'checkbox') { patch[k] = inp.checked === true; continue }
+      const cur = inp.value
+      if (isObj(orig) || Array.isArray(orig)) { try { patch[k] = JSON.parse(cur || 'null') } catch { toast(`配置项 ${k} 不是合法 JSON`); return } }
+      else if (typeof orig === 'number') patch[k] = Number(cur)
+      else patch[k] = cur
+    }
+    try {
+      const r = await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch, expectedRevision: cfg.revision } })
+      toast('配置已保存'); dirtyKeys = new Set(); val = Object.assign({}, val, patch)
+      if (r && r.value) val = r.value
+      if (r && r.revision !== undefined) cfg.revision = r.revision
+      mask.querySelector('#pm-msg').textContent = '已保存'
+      loadPinnedPlugins()
+    } catch (e) { toast('保存失败：' + e.message); mask.querySelector('#pm-msg').textContent = '保存失败：' + e.message }
+  }
+  mask.querySelector('#pm-save').onclick = save
+  mask.querySelector('#pm-reload').onclick = () => { mask.remove(); document.removeEventListener('keydown', onKey); openPluginConfig(name) }
+  pin.onchange = async () => {
+    try {
+      await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch: { sidebarPanel: pin.checked === true } } })
+      val.sidebarPanel = pin.checked === true
+      toast(pin.checked ? '已固定到左侧导航' : '已从左侧导航取消固定')
+      loadPinnedPlugins()
+    } catch (e) { pin.checked = !pin.checked; toast(e.message) }
+  }
+}
+
+// ---------------- 自研插件配置弹窗（每行「配置」按钮触发，居中大弹窗） ----------------
+async function openInhousePluginModal(id, name) {
+  const m = openModal((name || id) + ' · 配置', `<div class="muted" style="margin-bottom:8px">插件 ID：<code>${esc(id)}</code></div><div id="ih-modal-body"><span class="muted">加载插件配置界面…</span></div>`, { width: '1120px' })
+  const body = m.body.querySelector('#ih-modal-body')
+  const state = { unmount: null, url: '' }
+  const origClose = m.close
+  const cleanup = () => { try { if (typeof state.unmount === 'function') state.unmount() } catch { /* ignore */ } if (state.url) { try { URL.revokeObjectURL(state.url) } catch {} } }
+  const close = () => { cleanup(); origClose() }
+  m.close = close
+  const closeBtn = m.mask.querySelector('[data-modal-close]')
+  if (closeBtn) closeBtn.onclick = close
   try {
     const src = await api('/api/inhouse-plugins/' + encodeURIComponent(id) + '/ui.js')
-    const url = URL.createObjectURL(new Blob([String(src)], { type: 'text/javascript' }))
-    const mod = await import(/* @vite-ignore */ url)
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    state.url = URL.createObjectURL(new Blob([String(src)], { type: 'text/javascript' }))
+    const mod = await import(/* @vite-ignore */ state.url)
     if (typeof mod.mount !== 'function') throw new Error('插件未提供 mount(root, ctx)')
-    await mod.mount(body, { api, esc, toast, fmt })
+    const ret = await mod.mount(body, { api, esc, toast, fmt, openModal, el, $ })
+    if (ret && typeof ret.unmount === 'function') state.unmount = ret.unmount
   } catch (e) {
     body.innerHTML = `<div class="card"><div style="color:#b91c1c">插件配置界面加载失败：${esc(e.message)}</div>
       <div class="muted" style="margin-top:6px">请确认插件目录含 <code>ui.js</code>，并点击「更新」重装插件。</div></div>`
@@ -634,7 +799,7 @@ async function openInhousePluginModal(id, name) {
 
 // ---------------- 自研插件管理器 ----------------
 addPage('inhouse-plugins', '自研插件管理', async (main) => {
-  main.innerHTML = `<h1>自研插件管理</h1><div class="sub">上游 = 本仓库 <code>plugins/</code> 自研插件目录 + 远程 GitHub 仓库 <code>plugins/</code>（同源仓库）；与 DSH 兼容插件管理器并行、互不影响</div>
+  main.innerHTML = `<div class="sub">上游 = 本仓库 <code>plugins/</code> 自研插件目录 + 远程 GitHub 仓库 <code>plugins/</code>（同源仓库）；与 DSH 兼容插件管理器并行、互不影响</div>
     <div class="card"><h2>已安装自研插件</h2><div id="ih-installed"></div></div>
     <div class="card" style="margin-top:14px"><h2>自研插件市场（本机仓库 plugins/）</h2><div id="ih-market"></div></div>
     <div class="card" style="margin-top:14px">
@@ -665,8 +830,9 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
       try { const r = await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.ihUpdate } }); toast('已更新到 ' + (r.version || '')); loadView() } catch (e) { toast(e.message) }
     })
     $('#ih-installed').querySelectorAll('[data-ih-remove]').forEach((b) => b.onclick = async () => {
-      if (!confirm(`卸载自研插件 ${b.dataset.ihRemove}？`)) return
-      try { await api('/api/inhouse-plugins/remove', { method: 'POST', body: { id: b.dataset.ihRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+      confirmDialog(`卸载自研插件 ${b.dataset.ihRemove}？`, async () => {
+        try { await api('/api/inhouse-plugins/remove', { method: 'POST', body: { id: b.dataset.ihRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+      })
     })
   }
   renderInstalled()
@@ -721,40 +887,45 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
 // 统一弹窗（ESC / 遮罩关闭 / 焦点回收），替代原生 confirm/prompt
 function openModal(title, bodyHtml, opts = {}) {
   document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
-  const mask = el(`<div class="modal-mask" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:90;display:flex;align-items:center;justify-content:center;padding:20px">
-    <div class="modal-box" style="width:min(${opts.width || '820px'},96vw);max-height:86vh;display:flex;flex-direction:column;background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
-      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid #e5e7eb;background:#f8fafc">
-        <h2 style="margin:0;font-size:18px">${esc(title)}</h2><button class="btn" data-modal-close>关闭</button></div>
-      <div class="modal-body" style="padding:18px 20px;overflow:auto;flex:1">${bodyHtml}</div>
-    </div></div>`)
+  const mask = el(`<div class="modal-mask" style="z-index:${opts.zIndex || 120}">
+    <div class="modal-box" style="width:min(${opts.width || '820px'},94vw)">
+      <div class="modal-head">
+        <h2>${esc(title)}</h2><button class="btn ghost" data-modal-close aria-label="关闭">✕ 关闭</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </div>
+  </div>`)
   document.body.appendChild(mask)
-  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey) }
+  const prevFocus = document.activeElement
+  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey); if (prevFocus && prevFocus.focus) { try { prevFocus.focus() } catch {} } }
   const onKey = (e) => { if (e.key === 'Escape') close() }
   mask.querySelector('[data-modal-close]').onclick = close
   mask.addEventListener('click', (e) => { if (e.target === mask) close() })
   document.addEventListener('keydown', onKey)
-  return { mask, close, body: mask.querySelector('.modal-body') }
+  const box = mask.querySelector('.modal-box')
+  const first = mask.querySelector('input:not([type=hidden]),select,textarea,button')
+  if (first) { try { first.focus() } catch {} }
+  return { mask, box, close, body: mask.querySelector('.modal-body') }
 }
-// 统一确认框（替代 confirm）
 function confirmDialog(message, onOk) {
-  const m = openModal('请确认', `<div style="margin-bottom:14px">${esc(message)}</div>
+  const m = openModal('请确认', `<div style="margin-bottom:14px;line-height:1.6">${esc(message)}</div>
     <div class="row" style="justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '440px' })
   m.body.querySelector('[data-cancel]').onclick = m.close
   m.body.querySelector('[data-ok]').onclick = () => { m.close(); onOk() }
 }
-// 统一输入框（替代 prompt）
 function promptDialog(title, value, onOk) {
   const m = openModal(title, `<input id="pd-input" style="width:100%" value="${esc(value ?? '')}">
     <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '460px' })
   const input = m.body.querySelector('#pd-input')
   m.body.querySelector('[data-cancel]').onclick = m.close
   m.body.querySelector('[data-ok]').onclick = () => { const v = input.value; m.close(); onOk(v) }
+  input.onkeydown = (e) => { if (e.key === 'Enter') { const v = input.value; m.close(); onOk(v) } }
   setTimeout(() => input.focus(), 30)
 }
 
 // ---------------- 渠道管理 ----------------
 addPage('channels', '渠道管理', async (main) => {
-  main.innerHTML = `<h1>渠道管理</h1><div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；DSH 插件安装后自动同步</div>
+  main.innerHTML = `<div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；DSH 插件安装后自动同步</div>
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center">
       <h2 style="margin:0">渠道列表</h2>
       <div class="row"><button class="btn primary" id="ch-new">新建渠道</button><button class="btn" id="ch-import">批量导入</button><button class="btn" id="ch-sync">从 DSH 同步</button><button class="btn" id="ch-refresh">刷新</button></div>
@@ -837,7 +1008,7 @@ addPage('channels', '渠道管理', async (main) => {
 
 // ---------------- 使用日志 ----------------
 addPage('logs', '使用日志', async (main) => {
-  main.innerHTML = `<h1>使用日志</h1><div class="sub">请求明细（可按错误码/渠道/用户过滤，支持 CSV 导出）</div>
+  main.innerHTML = `<div class="sub">请求明细（可按错误码/渠道/用户过滤，支持 CSV 导出）</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <input id="lg-q-model" placeholder="模型" style="width:160px"><input id="lg-q-owner" placeholder="用户" style="width:120px"><input id="lg-q-provider" placeholder="渠道" style="width:140px">
       <button class="btn primary" id="lg-search">筛选</button><button class="btn" id="lg-export">导出 CSV</button>
@@ -873,7 +1044,7 @@ addPage('logs', '使用日志', async (main) => {
 
 // ---------------- 审计日志 ----------------
 addPage('audit', '审计日志', async (main) => {
-  main.innerHTML = `<h1>审计日志</h1><div class="sub">管理操作留痕：渠道 / 虚拟 Key / 路由策略 / 熔断重置等</div>
+  main.innerHTML = `<div class="sub">管理操作留痕：渠道 / 虚拟 Key / 路由策略 / 熔断重置等</div>
     <div class="card"><div class="row" style="gap:8px"><input id="au-actor" placeholder="操作人" style="width:140px"><input id="au-action" placeholder="动作，如 channel." style="width:180px"><button class="btn primary" id="au-search">筛选</button></div>
     <div id="au-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
   const load = async () => {
@@ -892,7 +1063,7 @@ addPage('audit', '审计日志', async (main) => {
 
 // ---------------- 健康检查与熔断 ----------------
 addPage('health', '健康检查', async (main) => {
-  main.innerHTML = `<h1>健康检查与熔断</h1><div class="sub">各上游 provider / 模型的熔断状态、冷却倒计时与手动重置</div>
+  main.innerHTML = `<div class="sub">各上游 provider / 模型的熔断状态、冷却倒计时与手动重置</div>
     <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">熔断状态</h2><div class="row"><button class="btn" id="hl-refresh">刷新</button><button class="btn" id="hl-reset">全部重置</button></div></div>
     <div id="hl-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
   const load = async () => {
@@ -916,7 +1087,7 @@ addPage('health', '健康检查', async (main) => {
 
 // ---------------- 账单与额度 ----------------
 addPage('billing', '账单与额度', async (main) => {
-  main.innerHTML = `<h1>账单与额度</h1><div class="sub">近 7 天用量按天聚合；套餐与分组倍率（admin 可管理）</div>
+  main.innerHTML = `<div class="sub">近 7 天用量按天聚合；套餐与分组倍率（admin 可管理）</div>
     <div class="card"><h2 style="margin-top:0">每日用量</h2><div id="bl-usage"><span class="muted">加载中…</span></div></div>
     <div class="card" style="margin-top:14px"><h2 style="margin-top:0">套餐</h2><div id="bl-plans"></div></div>`
   try {
@@ -933,7 +1104,7 @@ addPage('billing', '账单与额度', async (main) => {
 
 // ---------------- Playground ----------------
 addPage('playground', 'Playground', async (main) => {
-  main.innerHTML = `<h1>Playground</h1><div class="sub">选择一个已声明的对外模型发一条测试请求，查看响应/耗时/用量</div>
+  main.innerHTML = `<div class="sub">选择一个已声明的对外模型发一条测试请求，查看响应/耗时/用量</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>模型</label><select id="pg-model"></select></div>
       <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>虚拟 Key</label><input id="pg-key" placeholder="cp_..." style="width:280px"></div>
@@ -964,7 +1135,7 @@ addPage('playground', 'Playground', async (main) => {
 
 // ---------------- 系统设置 ----------------
 addPage('settings', '系统设置', async (main) => {
-  main.innerHTML = `<h1>系统设置</h1><div class="sub">路由策略、分组倍率（admin+）</div>
+  main.innerHTML = `<div class="sub">路由策略、分组倍率（admin+）</div>
     <div class="card"><h2 style="margin-top:0">选路策略</h2><div id="st-strategy"><span class="muted">加载中…</span></div></div>
     <div class="card" style="margin-top:14px"><h2 style="margin-top:0">分组倍率</h2><div id="st-groups"><span class="muted">加载中…</span></div></div>`
   try {
@@ -991,13 +1162,13 @@ async function boot() {
     if (e && e.status === 403 && e.data && e.data.code === 'must_change_password') return renderChangePassword()
     return renderLogin()
   }
-  loadView()
+  loadTabs()
+  const cur = currentTabId()
+  if (!tabState.tabs.includes(cur)) tabState.tabs.push(cur)
+  tabState.active = cur
+  saveTabs()
+  buildShell()
+  await showTab(cur, { force: true })
 }
-async function loadView() {
-  const id = (location.hash || '#/dashboard').replace(/^#\//, '') || 'dashboard'
-  const page = PAGES.find((p) => p.id === id) || PAGES[0]
-  const main = shell(page.id)
-  try { await page.render(main) } catch (e) { main.innerHTML = `<div class="card">加载失败：${esc(e.message)}</div>` }
-}
-window.addEventListener('hashchange', () => { if (state.token) loadView() })
+window.addEventListener('hashchange', () => { if (suppressHash) return; if (!state.token) return; if (!ELS) return; const id = currentTabId(); if (id !== tabState.active) showTab(id) })
 boot()
