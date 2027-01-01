@@ -10,12 +10,14 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG GITHUB_MIRROR=https://gh-proxy.com/https://github.com/
 ARG DSH_VERSION=0.3.0-rc.3
 ARG APT_MIRROR=https://mirrors.aliyun.com/debian
+ARG APT_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
 
 FROM node:24-slim
 ARG NPM_REGISTRY
 ARG GITHUB_MIRROR
 ARG DSH_VERSION
 ARG APT_MIRROR
+ARG APT_SECURITY_MIRROR
 ENV NODE_ENV=production \
     PORT=3100 \
     HOST=0.0.0.0 \
@@ -29,15 +31,14 @@ RUN set -eux; \
     . /etc/os-release; \
     echo "deb ${APT_MIRROR} ${VERSION_CODENAME} main" > /etc/apt/sources.list; \
     echo "deb ${APT_MIRROR} ${VERSION_CODENAME}-updates main" >> /etc/apt/sources.list; \
-    echo "deb https://mirrors.aliyun.com/debian-security ${VERSION_CODENAME}-security main" >> /etc/apt/sources.list; \
+    echo "deb ${APT_SECURITY_MIRROR} ${VERSION_CODENAME}-security main" >> /etc/apt/sources.list; \
     apt-get update; \
- && apt-get install -y --no-install-recommends \
-      git ca-certificates build-essential python3 make g++ \
- && rm -rf /var/lib/apt/lists/* \
- && npm config set registry "${NPM_REGISTRY}" \
- && git config --global url."${GITHUB_MIRROR}".insteadOf "https://github.com/" \
- && git config --global url."${GITHUB_MIRROR}".insteadOf "git://github.com/" \
- && git config --global --add safe.directory '*'
+    apt-get install -y --no-install-recommends git ca-certificates build-essential python3 make g++; \
+    rm -rf /var/lib/apt/lists/*; \
+    npm config set registry "${NPM_REGISTRY}"; \
+    git config --global url."${GITHUB_MIRROR}".insteadOf "https://github.com/"; \
+    git config --global url."${GITHUB_MIRROR}".insteadOf "git://github.com/"; \
+    git config --global --add safe.directory '*'
 
 # 镜像内置一份源码（自包含可运行；挂载宿主目录时会被 /workspace 覆盖）
 WORKDIR /opt/credit-atlas
