@@ -541,80 +541,6 @@ addPage('models', '模型管理', async (main) => {
   await reloadAll()
 })
 
-// ---------------- 用户与积分 ----------------
-addPage('users', '用户与积分', async (main) => {
-  main.innerHTML = `<div class="sub">超级管理员管全部；管理员只管理自己名下用户；超级管理员余额无限，只记录已用积分</div>
-    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-      <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>新用户名</label><input id="nu-name" placeholder="用户名"></div>
-      <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>密码</label><input id="nu-pass" type="password" placeholder="密码"></div>
-      <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>邮箱（可选）</label><input id="nu-email" placeholder="name@example.com"></div>
-      <button class="btn primary" id="nu-add">新建用户</button>
-    </div></div>
-    <div class="card" style="margin-top:14px"><div id="us-list"></div></div>
-    <div class="card" style="margin-top:14px">
-      <h2 style="margin:0 0 8px">我的账户设置</h2>
-      <div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
-        <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>我的邮箱</label><input id="my-email" placeholder="name@example.com"></div>
-        <button class="btn" id="my-email-save">保存邮箱</button>
-        <span class="muted" id="my-email-msg"></span>
-      </div>
-      <div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-        <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>当前密码</label><input id="my-old-pass" type="password" autocomplete="current-password"></div>
-        <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>新密码（至少 8 位）</label><input id="my-new-pass" type="password" autocomplete="new-password"></div>
-        <div class="field" style="display:flex;flex-direction:column;gap:4px"><label>确认新密码</label><input id="my-new-pass2" type="password" autocomplete="new-password"></div>
-        <button class="btn primary" id="my-pass-save">修改密码</button>
-        <span class="muted" id="my-pass-msg"></span>
-      </div>
-    </div>`
-  const usPage = { page: 1, size: 15 }
-  async function refresh() {
-    const r = await api('/api/users'); const rows = r.data || []
-    $('#us-list').innerHTML = `<table><thead><tr><th>用户名</th><th>邮箱</th><th>角色</th><th>归属管理员</th><th>余额</th><th>已用</th><th>操作</th></tr></thead><tbody>${slicePage(rows, usPage).map((u) => `<tr>
-      <td>${esc(u.username)}</td><td>${esc(u.email || '—')}</td><td><span class="badge">${esc(u.role)}</span>${u.unlimitedCredits ? ' <span class="badge ok">无限额度</span>' : ''}</td><td>${esc(u.parent_admin || '')}</td>
-      <td>${u.unlimitedCredits ? '<span class="badge ok">∞</span>' : fmt(u.credits)}</td><td>${fmt(u.used_credits)}</td>
-      <td>${u.unlimitedCredits ? '<span class="muted">余额无限，无需充值</span> ' : ''}<button class="btn" data-credit="${esc(u.username)}">充值/扣减</button> <button class="btn" data-ledger="${esc(u.username)}">流水</button> <button class="btn" data-edit-email="${esc(u.username)}" data-email="${esc(u.email || '')}">改邮箱</button></td></tr>`).join('')}</tbody></table>${pagerHtml(usPage, rows.length)}`
-    bindPager($('#us-list'), usPage, refresh)
-    $('#us-list').querySelectorAll('[data-credit]').forEach((b) => b.onclick = () => {
-      const m = openModal('调整积分 · ' + b.dataset.credit, `<div class="field" style="margin-bottom:8px"><label>积分变动（正数充值，负数扣减）</label><input id="uc-delta" type="number" value="100" style="width:100%"></div>
-        <div class="field"><label>原因</label><input id="uc-reason" value="管理员调整" style="width:100%"></div>
-        <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '460px' })
-      m.body.querySelector('[data-cancel]').onclick = m.close
-      m.body.querySelector('[data-ok]').onclick = async () => {
-        const delta = Number(m.body.querySelector('#uc-delta').value), reason = m.body.querySelector('#uc-reason').value.trim() || '管理员调整'
-        try { await api('/api/users/' + encodeURIComponent(b.dataset.credit) + '/credits', { method: 'POST', body: { delta, reason } }); m.close(); toast('已调整'); refresh() } catch (e) { toast(e.message) }
-      }
-    })
-    $('#us-list').querySelectorAll('[data-ledger]').forEach((b) => b.onclick = async () => {
-      let rows2 = []
-      try { const r2 = await api('/api/users/' + encodeURIComponent(b.dataset.ledger) + '/credits'); rows2 = r2.data || [] } catch { /* ignore */ }
-      openModal('积分流水 · ' + b.dataset.ledger, rows2.length ? `<table><thead><tr><th>时间</th><th>变动</th><th>余额</th><th>原因</th><th>操作人</th></tr></thead><tbody>${rows2.map((x) => `<tr><td>${esc(String(x.created_at || '').replace('T', ' ').slice(0, 19))}</td><td>${x.delta >= 0 ? '+' : ''}${esc(x.delta)}</td><td>${esc(x.balance_after)}</td><td>${esc(x.reason || '')}</td><td>${esc(x.actor || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无流水</div>', { width: '760px' })
-    })
-    $('#us-list').querySelectorAll('[data-edit-email]').forEach((b) => b.onclick = async () => {
-      promptDialog('修改邮箱（留空清除）', b.dataset.email || '', async (v) => {
-        try { await api('/api/users/' + encodeURIComponent(b.dataset.editEmail), { method: 'PATCH', body: { email: String(v).trim() } }); toast('邮箱已更新'); refresh() } catch (e) { toast(e.message) }
-      })
-    })
-  }
-  $('#nu-add').onclick = async () => {
-    try { await api('/api/users', { method: 'POST', body: { username: $('#nu-name').value.trim(), password: $('#nu-pass').value, email: $('#nu-email').value.trim() } }); toast('已创建'); refresh() } catch (e) { toast(e.message) }
-  }
-  // 我的邮箱
-  try { const me = await api('/api/me'); if (me.user) $('#my-email').value = me.user.email || '' } catch {}
-  $('#my-email-save').onclick = async () => {
-    try { await api('/api/me/profile', { method: 'PATCH', body: { email: $('#my-email').value.trim() } }); $('#my-email-msg').textContent = '已保存'; toast('邮箱已保存') } catch (e) { $('#my-email-msg').textContent = e.message }
-  }
-  $('#my-pass-save').onclick = async () => {
-    const oldP = $('#my-old-pass').value, a = $('#my-new-pass').value, b = $('#my-new-pass2').value
-    if (a.length < 8) { $('#my-pass-msg').textContent = '新密码至少 8 位'; return }
-    if (a !== b) { $('#my-pass-msg').textContent = '两次输入不一致'; return }
-    try {
-      await api('/api/me/change-password', { method: 'POST', body: { oldPassword: oldP, newPassword: a } })
-      $('#my-pass-msg').textContent = '已修改，请用新密码重新登录'; toast('密码已修改')
-      setTimeout(() => { state.token = ''; localStorage.removeItem('ca_token'); renderLogin() }, 1200)
-    } catch (e) { $('#my-pass-msg').textContent = e.message }
-  }
-  await refresh()
-})
 
 // ---------------- Wiki ----------------
 addPage('wiki', 'Wiki 文档', async (main) => {
@@ -892,7 +818,13 @@ async function openPluginConfig(name) {
   }
 
   function drawAccount() {
-    if (!usage) { body.innerHTML = `<div class="muted">usage 不可用，请点「重新加载」</div>`; return }
+    if (!usage || usage.status === 'signed-out') {
+      body.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">${esc(name)} · ${esc(region === 'enterprise' ? '企业版' : region === 'global' ? '国际版' : '国内版')}</h3>
+        <div class="muted">${region === 'enterprise' ? '企业版与国内版共用 Trae CN 登录凭据，但账号绑定分别保存；当前无企业版账号绑定。可在上方「扫码 / 手机号登录」后，在完整 DSH Web 中完成企业租户绑定。' : '该区域当前未登录或数据不可用。可尝试「刷新账号」或「扫码 / 手机号登录」。'}</div>
+        ${usage ? `<div class="muted" style="margin-top:8px">搜索过的凭据路径：${(usage.searched || []).map((s2) => `<code>${esc(s2.path || '')}</code>`).join('、')}</div>` : ''}</div>`
+      body.querySelectorAll('[data-pool]').forEach((inp) => inp.onchange = () => setField(`regions.${region}.pool.${inp.dataset.pool}`, inp.checked === true))
+      return
+    }
     const accounts = usage.accounts || [], pool = usage.pool || {}
     const isWbCn = isWb && region === 'cn'
     const rows = accounts.map((a, i) => `<tr>
@@ -905,8 +837,12 @@ async function openPluginConfig(name) {
     const poolToggles = isWb
       ? [['enabled','启用账号池'],['autoWaitForReset','自动等待限流重置'],['cascadeGuard','级联保护'],['autoCheckin','每日自动签到'],['refreshCredentials','自动刷新即将过期凭据'],['growthRedeem','自动兑换成长奖励']]
       : [['enabled','启用账号池'],['autoSelect','自动挑号'],['autoCheckin','每日自动签到'],['perAccountCheckinDevice','为每个账号使用独立的签到设备号'],['deleteSupported','允许删除']]
+    const showPoolNote = usage.pool?.perAccountCheckinDevice === true
+      ? '<div class="muted" style="margin-top:6px">已开启独立签到设备号：每个账号按「本机号 + 账号」派生 16 位纯数字设备号，与桌面客户端同形。</div>' : ''
     body.innerHTML = `<div class="row" style="margin-bottom:8px;gap:10px">
-        <label>区域 <select id="pm-region"><option value="cn" ${region === 'cn' ? 'selected' : ''}>国内版（cn）</option><option value="global" ${region === 'global' ? 'selected' : ''}>国际版（global）</option></select></label>
+        <label>区域 <select id="pm-region">
+          ${isWb ? '<option value="cn">国内版（cn）</option><option value="global">国际版（global）</option>' : '<option value="cn">国内版（cn）</option><option value="enterprise">企业版（enterprise）</option><option value="global">国际版（global）</option>'}
+        </select></label>
         <button class="btn primary" id="pm-login">扫码 / 手机号登录</button>
         <button class="btn" id="pm-refresh-accounts">刷新账号</button>
         <button class="btn" id="pm-checkin">签到领积分</button>
@@ -915,7 +851,8 @@ async function openPluginConfig(name) {
         <button class="btn" id="pm-test-pool">测试账号池</button>
       </div>
       <div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">账号池开关</h3>
-        <div class="row" style="gap:14px;flex-wrap:wrap">${poolToggles.map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-pool="${k}" ${pool[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div></div>
+        <div class="row" style="gap:14px;flex-wrap:wrap">${poolToggles.map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-pool="${k}" ${pool[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+        ${showPoolNote}</div>
       <div class="card"><h3 style="margin:0 0 8px">账号列表（${accounts.length}）</h3>
         <table><thead><tr><th>ID</th><th>昵称</th><th>版本/域名</th><th>令牌到期</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
     body.querySelector('#pm-region').onchange = async (e) => { region = e.target.value; await loadUsage(); draw() }
@@ -1267,247 +1204,7 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
 })
 
 // ======================= 0.3.0 补齐：通用组件 + 新栏目 =======================
-// ---------------- 渠道管理 ----------------
-addPage('channels', '渠道管理', async (main) => {
-  main.innerHTML = `<div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；支持搜索、筛选、排序持久化、批量操作、行内编辑与一键抓模型</div>
-    <div class="card">
-      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
-        <h2 style="margin:0">渠道列表</h2>
-        <div class="row"><button class="btn primary" id="ch-new">新建渠道</button><button class="btn" id="ch-import">批量导入</button><button class="btn" id="ch-sync">从 DSH 同步</button><button class="btn" id="ch-refresh">刷新</button></div>
-      </div>
-      <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap" id="ch-toolbar">
-        <input id="ch-q" placeholder="搜索名称 / ID / 上游 / 模型" style="width:240px">
-        <select id="ch-type"><option value="">全部类型</option><option value="dsh_plugin">dsh_plugin</option><option value="openai_compat">openai_compat</option><option value="anthropic_compat">anthropic_compat</option><option value="gemini_compat">gemini_compat</option></select>
-        <select id="ch-health"><option value="">全部健康</option><option value="healthy">healthy</option><option value="degraded">degraded</option><option value="unhealthy">unhealthy</option></select>
-        <select id="ch-sort"><option value="priority">按优先级</option><option value="name">按名称</option><option value="health">按健康</option></select>
-        <button class="btn" id="ch-test-all">测试全部启用</button>
-        <span class="muted" id="ch-meta"></span>
-        <span style="flex:1"></span>
-        <span class="muted" id="ch-bulk-info" style="display:none"></span>
-        <button class="btn" id="ch-bulk-enable" style="display:none">批量启用</button>
-        <button class="btn" id="ch-bulk-disable" style="display:none">批量停用</button>
-        <button class="btn danger" id="ch-bulk-del" style="display:none">批量删除</button>
-      </div>
-      <div id="ch-list"><span class="muted">加载中…</span></div>
-    </div>`
-  let pref = loadPref('channels', { page: 1, size: 15, q: '', type: '', health: '', sort: 'priority', order: 'asc' })
-  let allRows = [], selected = new Set()
-  const savePrefLocal = () => savePref('channels', pref)
-  const render = (resp) => {
-    const rows = resp.data || [], total = resp.total ?? rows.length
-    const page = rows
-    $('#ch-q').value = pref.q; $('#ch-type').value = pref.type; $('#ch-health').value = pref.health; $('#ch-sort').value = pref.sort
-    $('#ch-meta').textContent = `共 ${total} 条（当前页 ${rows.length}）`
-    const hasSel = selected.size > 0
-    for (const id of ['ch-bulk-info','ch-bulk-enable','ch-bulk-disable','ch-bulk-del']) $(`#${id}`).style.display = hasSel ? '' : 'none'
-    $('#ch-bulk-info').textContent = `已选 ${selected.size} 条`
-    $('#ch-list').innerHTML = rows.length ? `<table><thead><tr><th style="width:30px"><input type="checkbox" id="ch-check-all" ${page.length && page.every((c) => selected.has(c.id)) ? 'checked' : ''}></th>
-      <th>ID</th><th>名称</th><th>类型</th><th>上游</th><th>模型数</th><th>分组</th><th>优先级</th><th>权重</th><th>启用</th><th>健康</th><th>操作</th></tr></thead><tbody>${page.map((c) => `<tr>
-      <td><input type="checkbox" data-ch-sel="${esc(c.id)}" ${selected.has(c.id) ? 'checked' : ''}></td>
-      <td><code>${esc(c.id)}</code></td><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td><code>${esc(c.provider_id || c.base_url || '—')}</code></td>
-      <td>${(c.models || []).length}</td><td>${esc((c.groups || []).join(', '))}</td>
-      <td><input type="number" data-ch-inline="priority" data-id="${esc(c.id)}" value="${Number(c.priority || 100)}" style="width:64px"></td>
-      <td><input type="number" step="0.1" data-ch-inline="weight" data-id="${esc(c.id)}" value="${Number(c.weight || 1)}" style="width:56px"></td>
-      <td><input type="checkbox" data-ch-inline="enabled" data-id="${esc(c.id)}" ${c.enabled ? 'checked' : ''}></td>
-      <td>${c.health?.status === 'healthy' ? '<span class="badge ok">healthy</span>' : (c.health?.status === 'degraded' ? '<span class="badge">degraded</span>' : `<span class="badge">${esc(c.health?.status || 'unknown')}</span>`)}${c.health?.last_error ? `<div class="muted" style="font-size:11px">${esc(String(c.health.last_error).slice(0, 60))}</div>` : ''}</td>
-      <td><button class="btn" data-ch-test="${esc(c.id)}">测试</button> <button class="btn" data-ch-edit="${esc(c.id)}">编辑</button> <button class="btn danger" data-ch-del="${esc(c.id)}">删除</button></td></tr>`).join('')}</tbody></table>${pagerHtml({ page: resp.page, size: resp.pageSize }, total)}` : '<div class="muted">无匹配渠道</div>'
-    bindPager($('#ch-list'), { page: resp.page, size: resp.pageSize }, () => load())
-    $('#ch-check-all').onchange = (e) => { for (const c of page) e.target.checked ? selected.add(c.id) : selected.delete(c.id); render(resp) }
-    $('#ch-list').querySelectorAll('[data-ch-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.chSel) : selected.delete(i.dataset.chSel); render(resp) })
-    $('#ch-list').querySelectorAll('[data-ch-inline]').forEach((i) => i.onchange = async () => {
-      const c = allRows.find((x) => x.id === i.dataset.id); if (!c) return
-      const k = i.dataset.chInline, v = k === 'enabled' ? i.checked : Number(i.value)
-      if (c[k] === v) return
-      try { await api('/api/channels/' + encodeURIComponent(c.id), { method: 'PATCH', body: { [k]: v } }); c[k] = v; toast('已更新'); load() } catch (e) { toast(e.message); render(resp) }
-    })
-    $('#ch-list').querySelectorAll('[data-ch-test]').forEach((b) => b.onclick = async () => {
-      b.disabled = true; b.textContent = '测试中…'
-      try { const t = await api('/api/channels/' + encodeURIComponent(b.dataset.chTest) + '/test', { method: 'POST' }); toast('健康：' + t.status + ' 耗时 ' + t.latency_ms + 'ms'); load() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '测试' }
-    })
-    $('#ch-list').querySelectorAll('[data-ch-edit]').forEach((b) => b.onclick = () => editChannel(allRows.find((x) => x.id === b.dataset.chEdit)))
-    $('#ch-list').querySelectorAll('[data-ch-del]').forEach((b) => b.onclick = () => confirmDialog('删除渠道 ' + b.dataset.chDel + '？', async () => {
-      try { await api('/api/channels/' + encodeURIComponent(b.dataset.chDel), { method: 'DELETE' }); toast('已删除'); selected.delete(b.dataset.chDel); load() } catch (e) { toast(e.message) }
-    }))
-  }
-  const load = async () => {
-    try {
-      const resp = await api('/api/channels?' + buildQuery(pref, { type: pref.type, health: pref.health }))
-      allRows = resp.data || []; render(resp)
-    }
-    catch (e) { $('#ch-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
-  }
-  const PRESETS = {
-    dsh_plugin: { url: '', prov: 'workbuddy', hint: '内嵌 DSH 插件：provider_id 填插件 provider（如 workbuddy / workbuddy-global / trae / trae-global）' },
-    openai_compat: { url: 'https://api.openai.com/v1', prov: 'openai', hint: 'OpenAI 兼容：Base URL 到 /v1，凭据引用 env:XXX 或 cred://XXX' },
-    anthropic_compat: { url: 'https://api.anthropic.com', prov: 'anthropic', hint: 'Anthropic 兼容：Base URL 不带 /v1，凭据引用 env:ANTHROPIC_API_KEY' },
-    gemini_compat: { url: 'https://generativelanguage.googleapis.com/v1beta', prov: 'google', hint: 'Gemini 兼容：Base URL 到 /v1beta，凭据引用 env:GEMINI_API_KEY' },
-  }
-  const editChannel = (c) => {
-    const isNew = !c
-    const v = c || { id: '', name: '', type: 'openai_compat', provider_id: '', base_url: '', credentials_ref: '', models: [], groups: ['default'], priority: 100, weight: 1, enabled: true }
-    const m = openModal(isNew ? '新建渠道' : '编辑渠道 ' + v.id, `<div class="modal-tabs" id="cf-tabs"><button class="on" data-cft="base">基础连接</button><button data-cft="models">模型与分组</button><button data-cft="route">路由与高级</button></div>
-      <div id="cf-body"></div>`, { width: '780px' })
-    const tabs = m.body.querySelector('#cf-tabs'), box = m.body.querySelector('#cf-body')
-    const st = { ...v, models: [...(v.models || [])], groups: [...(v.groups || ['default'])] }
-    const drawTab = (t = 'base') => {
-      tabs.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.cft === t))
-      if (t === 'base') {
-        box.innerHTML = `<div class="row" style="gap:10px;margin-bottom:8px"><label>类型预设 <select id="cf-preset">${Object.keys(PRESETS).map((k) => `<option value="${k}" ${st.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label><span class="muted" id="cf-hint">${esc(PRESETS[st.type]?.hint || '')}</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-            <div class="field"><label>渠道 ID</label><input id="cf-id" value="${esc(st.id)}" ${isNew ? '' : 'disabled'}></div>
-            <div class="field"><label>名称</label><input id="cf-name" value="${esc(st.name)}"></div>
-            <div class="field"><label>类型</label><select id="cf-type">${Object.keys(PRESETS).map((k) => `<option value="${k}" ${st.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
-            <div class="field"><label>上游 provider ID</label><input id="cf-prov" value="${esc(st.provider_id)}"></div>
-            <div class="field"><label>Base URL</label><input id="cf-url" value="${esc(st.base_url)}"></div>
-            <div class="field"><label>凭据引用（不存明文）</label><input id="cf-cred" value="${esc(st.credentials_ref)}" placeholder="env:OPENAI_API_KEY / cred://xxx"></div>
-          </div>`
-        const sync = () => {
-          st.id = box.querySelector('#cf-id').value.trim(); st.name = box.querySelector('#cf-name').value.trim()
-          st.type = box.querySelector('#cf-type').value; st.provider_id = box.querySelector('#cf-prov').value.trim()
-          st.base_url = box.querySelector('#cf-url').value.trim(); st.credentials_ref = box.querySelector('#cf-cred').value.trim()
-          box.querySelector('#cf-hint').textContent = PRESETS[st.type]?.hint || ''
-        }
-        box.querySelector('#cf-preset').onchange = (e) => {
-          sync(); const p = PRESETS[e.target.value]; st.type = e.target.value
-          if (p && isNew) { st.base_url = p.url; st.provider_id = p.prov }
-          drawTab('base')
-        }
-        box.querySelectorAll('input,select').forEach((i) => i.oninput = sync)
-      } else if (t === 'models') {
-        box.innerHTML = `<div class="field" style="margin-bottom:10px"><label>模型列表（逗号分隔）</label><textarea id="cf-models" rows="4" style="width:100%">${esc(st.models.join(', '))}</textarea></div>
-          <div class="row" style="margin-bottom:10px"><button class="btn" id="cf-probe">探测上游模型（openai_compat）</button><span class="muted">探测结果合并进模型列表，不删除已有模型</span></div>
-          <div class="field"><label>分组（逗号分隔）</label><input id="cf-groups" style="width:100%" value="${esc(st.groups.join(', '))}"></div>`
-        box.querySelector('#cf-models').oninput = (e) => { st.models = e.target.value.split(',').map((x) => x.trim()).filter(Boolean) }
-        box.querySelector('#cf-groups').oninput = (e) => { st.groups = e.target.value.split(',').map((x) => x.trim()).filter(Boolean) }
-        box.querySelector('#cf-probe').onclick = async () => {
-          if (!st.base_url || st.type !== 'openai_compat') { toast('仅 openai_compat 且已填 Base URL 可探测'); return }
-          try {
-            const r = await api('/api/channels/probe-models', { method: 'POST', body: { base_url: st.base_url, credentials_ref: st.credentials_ref } })
-            const ids = (r.models || []).map((x) => typeof x === 'string' ? x : x.id).filter(Boolean)
-            const merged = [...new Set([...st.models, ...ids])]
-            st.models = merged; box.querySelector('#cf-models').value = merged.join(', ')
-            toast(`探测到 ${ids.length} 个模型，已合并（共 ${merged.length}）`)
-          } catch (e) { toast('探测失败：' + e.message) }
-        }
-      } else {
-        box.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-          <div class="field"><label>优先级（越小越优先）</label><input id="cf-prio" type="number" value="${Number(st.priority || 100)}"></div>
-          <div class="field"><label>权重</label><input id="cf-weight" type="number" step="0.1" value="${Number(st.weight || 1)}"></div>
-        </div><label class="row" style="gap:6px;margin-top:10px"><input type="checkbox" id="cf-enabled" ${st.enabled ? 'checked' : ''}> 启用</label>`
-        box.querySelector('#cf-prio').oninput = (e) => { st.priority = Number(e.target.value) }
-        box.querySelector('#cf-weight').oninput = (e) => { st.weight = Number(e.target.value) }
-        box.querySelector('#cf-enabled').onchange = (e) => { st.enabled = e.target.checked }
-      }
-    }
-    tabs.querySelectorAll('button').forEach((b) => b.onclick = () => drawTab(b.dataset.cft))
-    drawTab('base')
-    const foot = el(`<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="cf-cancel">取消</button><button class="btn primary" id="cf-ok">保存</button></div>`)
-    m.body.appendChild(foot)
-    foot.querySelector('#cf-cancel').onclick = m.close
-    foot.querySelector('#cf-ok').onclick = async () => {
-      try {
-        if (isNew) await api('/api/channels', { method: 'POST', body: st })
-        else await api('/api/channels/' + encodeURIComponent(v.id), { method: 'PATCH', body: st })
-        m.close(); toast('已保存'); load()
-      } catch (e) { toast(e.message) }
-    }
-    return m
-  }
-  $('#ch-q').oninput = (e) => { pref.q = e.target.value; pref.page = 1; savePrefLocal(); load() }
-  $('#ch-type').onchange = (e) => { pref.type = e.target.value; pref.page = 1; savePrefLocal(); load() }
-  $('#ch-health').onchange = (e) => { pref.health = e.target.value; pref.page = 1; savePrefLocal(); load() }
-  $('#ch-sort').onchange = (e) => { pref.sort = e.target.value; pref.page = 1; savePrefLocal(); load() }
-  $('#ch-new').onclick = () => editChannel(null)
-  $('#ch-refresh').onclick = load
-  $('#ch-sync').onclick = async () => { try { const r = await api('/api/channels/sync', { method: 'POST' }); toast(`已同步：新建 ${r.created} 更新 ${r.updated} 共 ${r.total}`); load() } catch (e) { toast(e.message) } }
-  $('#ch-test-all').onclick = async () => {
-    const ids = allRows.filter((c) => c.enabled).map((c) => c.id)
-    toast(`开始测试 ${ids.length} 个启用渠道…`)
-    let ok = 0
-    for (const id of ids) { try { const r = await api('/api/channels/' + encodeURIComponent(id) + '/test', { method: 'POST' }); if (r.status === 'healthy') ok++ } catch {} }
-    toast(`测试完成：${ok}/${ids.length} healthy`); load()
-  }
-  const bulk = async (fn, label) => {
-    if (!selected.size) return
-    for (const id of selected) { try { await fn(id) } catch {} }
-    toast(`${label} ${selected.size} 条完成`); selected.clear(); load()
-  }
-  $('#ch-bulk-enable').onclick = () => bulk((id) => api('/api/channels/' + encodeURIComponent(id), { method: 'PATCH', body: { enabled: true } }), '启用')
-  $('#ch-bulk-disable').onclick = () => bulk((id) => api('/api/channels/' + encodeURIComponent(id), { method: 'PATCH', body: { enabled: false } }), '停用')
-  $('#ch-bulk-del').onclick = () => confirmDialog(`删除选中的 ${selected.size} 个渠道？`, () => bulk((id) => api('/api/channels/' + encodeURIComponent(id), { method: 'DELETE' }), '删除'))
-  $('#ch-import').onclick = () => {
-    const m = openModal('批量导入渠道', `<div class="muted" style="margin-bottom:6px">JSON 数组或 CSV（表头：name,type,provider_id,base_url,credentials_ref,models,groups,priority,weight）</div>
-      <textarea id="ci-text" rows="10" style="width:100%"></textarea>
-      <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>导入</button></div>`)
-    m.body.querySelector('[data-cancel]').onclick = m.close
-    m.body.querySelector('[data-ok]').onclick = async () => {
-      const text = m.body.querySelector('#ci-text').value.trim(); if (!text) return
-      try {
-        const body = text.startsWith('[') || text.startsWith('{') ? { json: text } : { csv: text }
-        const r = await api('/api/channels/import', { method: 'POST', body })
-        toast(`已导入 ${r.imported} 条` + (r.errors?.length ? '，错误：' + r.errors[0] : '')); m.close(); load()
-      } catch (e) { toast(e.message) }
-    }
-  }
-  await load()
-})
 
-// ---------------- 使用日志 ----------------
-addPage('logs', '使用日志', async (main) => {
-  main.innerHTML = `<div class="sub">请求明细（可按错误码/渠道/用户过滤，支持 CSV 导出）</div>
-    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
-      <input id="lg-q-model" placeholder="模型" style="width:160px"><input id="lg-q-owner" placeholder="用户" style="width:120px"><input id="lg-q-provider" placeholder="渠道" style="width:140px">
-      <button class="btn primary" id="lg-search">筛选</button><button class="btn" id="lg-export">导出 CSV</button>
-    </div><div id="lg-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
-  let rows = []
-  const lgPage = { page: 1, size: 15 }
-  const draw = () => {
-    $('#lg-list').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>请求 ID</th><th>用户</th><th>模型</th><th>渠道</th><th>状态</th><th>耗时 ms</th><th>Token(入/出)</th><th>积分</th><th>错误</th></tr></thead><tbody>${slicePage(rows, lgPage).map((r) => `<tr>
-      <td>${esc(String(r.created_at || '').slice(0, 19))}</td><td><code>${esc(r.request_id || '—')}</code></td><td>${esc(r.owner || '')}</td><td>${esc(r.model || '')}</td><td>${esc(r.provider || '')}</td>
-      <td>${Number(r.status) >= 200 && Number(r.status) < 400 ? '<span class="badge ok">' + esc(r.status) + '</span>' : '<span class="badge">' + esc(r.status) + '</span>'}</td>
-      <td>${esc(r.latency_ms || 0)}</td><td>${esc(r.input_tokens || 0)}/${esc(r.output_tokens || 0)}</td><td>${esc(r.credit || 0)}</td>
-      <td>${esc(String(r.error || '').slice(0, 60))} <button class="btn" data-lg-detail="${r.id}">详情</button></td></tr>`).join('')}</tbody></table>${pagerHtml(lgPage, rows.length)}` : '<div class="muted">暂无日志</div>'
-    bindPager($('#lg-list'), lgPage, draw)
-    $('#lg-list').querySelectorAll('[data-lg-detail]').forEach((b) => b.onclick = () => {
-      const r = rows.find((x) => String(x.id) === b.dataset.lgDetail); if (!r) return
-      const rate = r.input_tokens ? Number(r.credit || 0) / Number(r.input_tokens) : 0
-      openModal('请求链路详情 #' + r.id, `<div class="grid g2">
-        <div><div class="muted">时间</div><div>${esc(r.created_at || '')}</div></div>
-        <div><div class="muted">状态码</div><div>${esc(r.status)}</div></div>
-        <div><div class="muted">用户</div><div>${esc(r.owner || '—')}</div></div>
-        <div><div class="muted">Key ID</div><code>${esc(r.key_id || '—')}</code></div>
-        <div><div class="muted">模型</div><code>${esc(r.model || '')}</code></div>
-        <div><div class="muted">上游供应商</div><code>${esc(r.provider || '—')}</code></div>
-        <div><div class="muted">路径</div><code>${esc(r.path || '')}</code></div>
-        <div><div class="muted">耗时</div><div>${esc(r.latency_ms || 0)} ms</div></div>
-        <div><div class="muted">Tokens（入 / 出 / 缓存读 / 缓存写）</div><div>${esc(r.input_tokens || 0)} / ${esc(r.output_tokens || 0)} / ${esc(r.cache_read || 0)} / ${esc(r.cache_write || 0)}</div></div>
-        <div><div class="muted">积分计算</div><div>${esc(r.credit || 0)}（输入 ${esc(r.input_tokens || 0)} × 倍率约 ${rate.toFixed(4)}）</div></div>
-      </div>
-      <div class="muted" style="margin-top:10px">错误详情</div>
-      <pre style="white-space:pre-wrap;max-height:220px;overflow:auto;background:var(--line-soft);padding:8px;border-radius:6px">${esc(r.error || '无')}</pre>`, { width: '720px' })
-    })
-  }
-  const load = async () => {
-    try {
-      const q = new URLSearchParams()
-      if ($('#lg-q-model').value.trim()) q.set('model', $('#lg-q-model').value.trim())
-      if ($('#lg-q-owner').value.trim()) q.set('owner', $('#lg-q-owner').value.trim())
-      if ($('#lg-q-provider').value.trim()) q.set('provider', $('#lg-q-provider').value.trim())
-      const r = await api('/api/logs?' + q.toString())
-      rows = r.data || []
-      draw()
-    } catch (e) { $('#lg-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
-  }
-  $('#lg-search').onclick = load
-  $('#lg-export').onclick = () => {
-    const head = ['created_at', 'request_id', 'owner', 'model', 'provider', 'status', 'latency_ms', 'input_tokens', 'output_tokens', 'credit', 'error']
-    const escCsv = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"'
-    const csv = [head.join(',')].concat(rows.map((r) => head.map((h) => escCsv(r[h])).join(','))).join('\n')
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-    const a = document.createElement('a'); a.href = url; a.download = 'usage-logs-' + new Date().toISOString().slice(0, 10) + '.csv'; a.click(); URL.revokeObjectURL(url)
-  }
-  await load()
-})
 
 // ---------------- 审计日志 ----------------
 addPage('audit', '审计日志', async (main) => {
@@ -1828,195 +1525,9 @@ addPage('plugin-center', '插件管理', async (main) => {
   await reload(); await loadRemote(false)
 })
 
-// ---------------- 安全与运维（IP 黑白名单 / Guardrails / SSRF / Webhook） ----------------
-addPage('security', '安全与运维', async (main) => {
-  main.innerHTML = `<div class="sub">IP 黑白名单、Guardrails（PII 脱敏 / prompt injection 拦截）、SSRF 出站校验、Webhook 订阅与测试；默认全部关闭</div>
-    <div class="card" style="margin-bottom:12px"><h2 style="margin:0 0 8px">安全开关</h2><div id="sec-cfg"></div></div>
-    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Webhook 订阅</h2><button class="btn primary" id="wh-add">新增</button><button class="btn" id="wh-test">发送测试事件</button></div><div id="wh-list" style="margin-top:8px"></div></div>`
-  let cfg = null
-  const loadCfg = async () => {
-    cfg = (await api('/api/security/config')).data
-    $('#sec-cfg').innerHTML = `<div class="grid g2">
-      <label class="row" style="gap:6px"><input type="checkbox" data-sec="guardrailsEnabled" ${cfg.guardrailsEnabled ? 'checked' : ''}> Guardrails 总开关</label>
-      <label class="row" style="gap:6px"><input type="checkbox" data-sec="piiRedaction" ${cfg.piiRedaction ? 'checked' : ''}> PII 脱敏（日志/测试事件）</label>
-      <label class="row" style="gap:6px"><input type="checkbox" data-sec="injectionBlock" ${cfg.injectionBlock ? 'checked' : ''}> 拦截 prompt injection</label>
-      <label class="row" style="gap:6px"><input type="checkbox" data-sec="ssrfBlock" ${cfg.ssrfBlock ? 'checked' : ''}> SSRF 出站地址校验</label>
-      <label class="row" style="gap:6px"><input type="checkbox" data-sec="webhookEnabled" ${cfg.webhookEnabled ? 'checked' : ''}> 启用 Webhook 投递</label>
-    </div>
-    <div class="row" style="margin-top:10px;align-items:flex-start">
-      <div class="field"><label>IP 白名单（CIDR / 精确 IP，逗号分隔，空=不限制）</label><input id="sec-allow" style="width:100%" value="${esc((cfg.ipAllowlist || []).join(', '))}"></div>
-      <div class="field"><label>IP 黑名单</label><input id="sec-block" style="width:100%" value="${esc((cfg.ipBlocklist || []).join(', '))}"></div>
-      <button class="btn primary" id="sec-save" style="align-self:flex-end">保存安全配置</button>
-    </div>`
-    $('#sec-cfg').querySelectorAll('[data-sec]').forEach((i) => i.onchange = () => { cfg[i.dataset.sec] = i.checked === true })
-    $('#sec-save').onclick = async () => {
-      try {
-        const patch = { ...cfg,
-          ipAllowlist: $('#sec-allow').value.split(',').map((x) => x.trim()).filter(Boolean),
-          ipBlocklist: $('#sec-block').value.split(',').map((x) => x.trim()).filter(Boolean) }
-        await api('/api/security/config', { method: 'POST', body: patch }); toast('安全配置已保存')
-      } catch (e) { toast(e.message) }
-    }
-  }
-  const loadWh = async () => {
-    const rows = (await api('/api/security/webhooks')).data || []
-    const st = { page: 1, size: 15 }
-    const draw = () => {
-      const page = slicePage(rows, st)
-      $('#wh-list').innerHTML = `<table><thead><tr><th>ID</th><th>URL</th><th>事件</th><th>状态</th><th>失败次数</th><th>最后错误</th><th>操作</th></tr></thead><tbody>${page.map((w) => `<tr>
-        <td><code>${esc(w.id)}</code></td><td><code>${esc(w.url)}</code></td><td>${esc((w.events || []).join(', '))}</td>
-        <td>${w.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td><td>${w.fail_count}</td><td>${esc(w.last_error || '')}</td>
-        <td><button class="btn danger" data-wh-del="${esc(w.id)}">删除</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无 Webhook</td></tr>'}</tbody></table>${pagerHtml(st, rows.length)}`
-      bindPager($('#wh-list'), st, draw)
-      $('#wh-list').querySelectorAll('[data-wh-del]').forEach((b) => b.onclick = () => confirmDialog('删除 Webhook ' + b.dataset.whDel + '？', async () => {
-        try { await api('/api/security/webhooks/' + encodeURIComponent(b.dataset.whDel), { method: 'DELETE' }); toast('已删除'); loadWh() } catch (e) { toast(e.message) }
-      }))
-    }
-    draw()
-  }
-  $('#wh-add').onclick = () => {
-    const m = openModal('新增 Webhook', `<div class="field" style="margin-bottom:8px"><label>回调 URL（仅公网 http/https）</label><input id="wh-u" style="width:100%" placeholder="https://hooks.example.com/atlas"></div>
-      <div class="field"><label>订阅事件（逗号分隔，* 表示全部）</label><input id="wh-e" style="width:100%" value="*"></div>
-      <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>保存</button></div>`, { width: '540px' })
-    m.body.querySelector('[data-cancel]').onclick = m.close
-    m.body.querySelector('[data-ok]').onclick = async () => {
-      try { await api('/api/security/webhooks', { method: 'POST', body: { url: m.body.querySelector('#wh-u').value.trim(), events: m.body.querySelector('#wh-e').value.split(',').map((x) => x.trim()).filter(Boolean) } }); m.close(); toast('已新增'); loadWh() } catch (e) { toast(e.message) }
-    }
-  }
-  $('#wh-test').onclick = async () => { try { const r = await api('/api/security/webhooks/test', { method: 'POST', body: {} }); toast('已投递 ' + r.sent + ' 个订阅') } catch (e) { toast(e.message) } }
-  await Promise.all([loadCfg(), loadWh()])
-})
 
-// ---------------- 可用性清单（模型 × 平台，失败分类/恢复时间/并行恢复线） ----------------
-addPage('availability', '可用性清单', async (main) => {
-  main.innerHTML = `<div class="sub">模型 × 平台可用性；失败分类、恢复时间与并行恢复线；探测会真实调用上游模型</div>
-    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <div class="row" style="gap:8px"><button class="btn primary" id="av-probe">立即探测全部</button><button class="btn" id="av-reset">重置清单</button><button class="btn" id="av-refresh">刷新</button></div>
-      <span class="muted" id="av-meta"></span></div>
-      <div class="modal-tabs" id="av-tabs"><button class="on" data-av="unavailable">不可用</button><button data-av="available">可用</button><button data-av="accounts">账号</button></div>
-      <div id="av-body" style="margin-top:8px"></div></div>`
-  let data = null, cur = 'unavailable'
-  const st = { page: 1, size: 15 }
-  const draw = () => {
-    if (!data) return
-    document.querySelectorAll('#av-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.av === cur))
-    const rows = cur === 'accounts' ? [...(data.accounts?.available || []).map((x) => ({ ...x, ok: true })), ...(data.accounts?.unavailable || []).map((x) => ({ ...x, ok: false }))]
-      : (data.models?.[cur] || [])
-    const page = slicePage(rows, st)
-    $('#av-meta').textContent = `更新于 ${String(data.now || '').replace('T',' ').slice(0,19)} · 模型 ${data.totals?.models || 0} · 账号 ${data.totals?.accounts || 0}`
-    $('#av-body').innerHTML = rows.length ? `<table><thead><tr>${cur === 'accounts'
-      ? '<th>平台</th><th>账号</th><th>状态</th><th>原因</th><th>恢复时间</th>'
-      : '<th>平台</th><th>模型</th><th>状态</th><th>失败分类</th><th>原因</th><th>恢复时间</th><th>已失败</th>'}</tr></thead><tbody>${page.map((r) => cur === 'accounts'
-      ? `<tr><td><code>${esc(r.provider || '')}</code></td><td><code>${esc(r.account_id || r.model_id || '')}</code></td>
-         <td>${r.ok ? '<span class="badge ok">可用</span>' : '<span class="badge">不可用</span>'}</td><td>${esc(String(r.reason || '').slice(0, 120))}</td>
-         <td>${r.next_retry_at ? new Date(r.next_retry_at).toLocaleString() : '—'}</td></tr>`
-      : `<tr><td><code>${esc(r.provider || '')}</code></td><td><code>${esc(r.model_id || '')}</code></td>
-         <td>${r.state === 'available' ? '<span class="badge ok">可用</span>' : '<span class="badge">不可用</span>'}</td>
-         <td>${r.kind ? `<span class="badge ${r.kind === 'auth' ? '' : 'ok'}">${esc(r.kind)}</span>` : '—'}</td>
-         <td>${esc(String(r.reason || '').slice(0, 140))}</td>
-         <td>${r.remaining_ms ? Math.ceil(r.remaining_ms / 1000) + 's (' + (r.next_retry_at ? new Date(r.next_retry_at).toLocaleString() : '') + ')' : (r.retry_note || '—')}</td>
-         <td>${esc(r.fail_count || 0)}</td></tr>`).join('')}</tbody></table>${pagerHtml(st, rows.length)}` : '<div class="muted">暂无数据</div>'
-    bindPager($('#av-body'), st, draw)
-  }
-  const load = async () => { try { data = await api('/api/availability/overview'); draw() } catch (e) { $('#av-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
-  document.querySelectorAll('#av-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.av; st.page = 1; draw() })
-  $('#av-refresh').onclick = load
-  $('#av-probe').onclick = async () => { try { const r = await api('/api/availability/probe', { method: 'POST' }); toast('探测完成：可用 ' + (r.available || 0) + ' / 不可用 ' + (r.unavailable || 0)); data = r.overview || await api('/api/availability/overview'); draw() } catch (e) { toast(e.message) } }
-  $('#av-reset').onclick = async () => { try { const r = await api('/api/availability/reset', { method: 'POST' }); toast('已重置'); data = r.overview; draw() } catch (e) { toast(e.message) } }
-  await load()
-})
 
-// ---------------- API Key 生命周期（独立栏目：过期/额度/允许模型/IP 白名单/限流/分组） ----------------
-addPage('vkeys', 'API Key 管理', async (main) => {
-  main.innerHTML = `<div class="sub">虚拟 Key 全生命周期：过期时间、额度、允许模型、IP 白名单、RPM 限流与分组；secret 仅创建时显示一次</div>
-    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
-      <div class="row" style="gap:8px"><input id="vk-q" placeholder="搜索名称 / 前缀 / 归属" style="width:220px">
-        <select id="vk-state"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option><option value="revoked">已撤销</option></select></div>
-      <div class="row"><button class="btn danger" id="vk-bulk-del" style="display:none">批量删除</button><button class="btn primary" id="vk-new">新建 Key</button></div></div>
-      <div id="vk-list"></div></div>`
-  let rows = [], st = { page: 1, size: 15 }, selected = new Set()
-  const fmtTime = (v) => v ? new Date(Number(v)).toLocaleString() : '永不过期'
-  const draw = () => {
-    const q = ($('#vk-q').value || '').toLowerCase(), state = $('#vk-state').value
-    const filtered = rows.filter((k) => (!q || [k.name, k.prefix, k.owner, k.id].join(' ').toLowerCase().includes(q)) &&
-      (!state || (state === 'revoked' ? !!k.revokedAt : state === 'disabled' ? !k.enabled && !k.revokedAt : k.enabled && !k.revokedAt)))
-    const page = slicePage(filtered, st)
-    $('#vk-list').innerHTML = filtered.length ? `<table><thead><tr><th style="width:30px"><input type="checkbox" id="vk-check-all" ${page.length && page.every((k) => selected.has(k.id)) ? 'checked' : ''}></th><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
-      const p = k.policy || {}
-      return `<tr><td><input type="checkbox" data-vk-sel="${esc(k.id)}" ${selected.has(k.id) ? 'checked' : ''}></td><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '')}</td>
-        <td>${k.revokedAt ? '<span class="badge">已撤销</span>' : k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td>
-        <td>${fmtTime(p.expires_at)}</td><td>${p.quota ? fmt(p.quota) : '∞'}</td>
-        <td>${(p.allowed_models || []).length ? (p.allowed_models || []).slice(0, 3).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '全部'}</td>
-        <td>${(p.ip_allowlist || []).length ? (p.ip_allowlist || []).slice(0, 2).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '不限'}</td>
-        <td>${p.rate_limit_rpm || '不限'}</td><td>${esc(p.grp || 'default')}</td>
-        <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-del="${esc(k.id)}">删除</button></td></tr>`
-    }).join('')}</tbody></table>${pagerHtml(st, filtered.length)}` : '<div class="muted">暂无 Key</div>'
-    bindPager($('#vk-list'), st, draw)
-    $('#vk-check-all').onchange = (e) => { for (const k of page) e.target.checked ? selected.add(k.id) : selected.delete(k.id); draw() }
-    $('#vk-list').querySelectorAll('[data-vk-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.vkSel) : selected.delete(i.dataset.vkSel); draw() })
-    $('#vk-bulk-del').style.display = selected.size ? '' : 'none'
-    $('#vk-bulk-del').textContent = `批量删除 (${selected.size})`
-    $('#vk-list').querySelectorAll('[data-vk-del]').forEach((b) => b.onclick = () => confirmDialog('彻底删除虚拟 Key ' + b.dataset.vkDel + '？此操作不可恢复', async () => {
-      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkDel), { method: 'DELETE' }); selected.delete(b.dataset.vkDel); toast('已删除'); load() } catch (e) { toast(e.message) }
-    }))
-    const byId = (id) => rows.find((x) => x.id === id)
-    $('#vk-list').querySelectorAll('[data-vk-edit]').forEach((b) => b.onclick = () => editKey(byId(b.dataset.vkEdit)))
-    $('#vk-list').querySelectorAll('[data-vk-toggle]').forEach((b) => b.onclick = async () => {
-      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkToggle), { method: 'PATCH', body: { enabled: b.dataset.en !== '1' } }); toast('已切换'); load() } catch (e) { toast(e.message) }
-    })
-    $('#vk-list').querySelectorAll('[data-vk-revoke]').forEach((b) => b.onclick = () => confirmDialog('撤销 Key ' + b.dataset.vkRevoke + '？', async () => {
-      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkRevoke), { method: 'PATCH', body: { revoke: true } }); toast('已撤销'); load() } catch (e) { toast(e.message) }
-    }))
-  }
-  const form = (k) => {
-    const p = (k && k.policy) || {}
-    return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="field"><label>名称</label><input id="vkf-name" value="${esc(k?.name || '')}" placeholder="如 手机端"></div>
-      <div class="field"><label>有效期（天，0=永久）</label><input id="vkf-days" type="number" value="${p.expires_at ? Math.max(1, Math.ceil((p.expires_at - Date.now()) / 86400e3)) : 0}"></div>
-      <div class="field"><label>额度（0=不限）</label><input id="vkf-quota" type="number" value="${p.quota || 0}"></div>
-      <div class="field"><label>RPM 限流（0=不限）</label><input id="vkf-rpm" type="number" value="${p.rate_limit_rpm || 0}"></div>
-      <div class="field"><label>分组</label><input id="vkf-grp" value="${esc(p.grp || 'default')}"></div>
-      <div class="field"><label>允许模型（逗号分隔，空=全部）</label><input id="vkf-models" value="${esc((p.allowed_models || []).join(', '))}"></div>
-      <div class="field"><label>IP 白名单（逗号/CIDR，空=不限）</label><input id="vkf-ips" value="${esc((p.ip_allowlist || []).join(', '))}"></div>
-    </div>`
-  }
-  const readForm = (m) => ({
-    name: m.body.querySelector('#vkf-name').value.trim() || '默认',
-    expiresInDays: Number(m.body.querySelector('#vkf-days').value || 0),
-    quota: Number(m.body.querySelector('#vkf-quota').value || 0),
-    rateLimitRpm: Number(m.body.querySelector('#vkf-rpm').value || 0),
-    grp: m.body.querySelector('#vkf-grp').value.trim() || 'default',
-    allowedModels: m.body.querySelector('#vkf-models').value.split(',').map((x) => x.trim()).filter(Boolean),
-    ipAllowlist: m.body.querySelector('#vkf-ips').value.split(',').map((x) => x.trim()).filter(Boolean),
-  })
-  const editKey = (k) => {
-    const m = openModal(k ? '编辑 Key 策略 · ' + k.name : '新建 API Key', form(k) + `<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>${k ? '保存策略' : '生成 Key'}</button></div>`, { width: '620px' })
-    m.body.querySelector('[data-c]').onclick = m.close
-    m.body.querySelector('[data-ok]').onclick = async () => {
-      try {
-        if (k) { await api('/api/platform/virtual-keys/' + encodeURIComponent(k.id), { method: 'PATCH', body: readForm(m) }); m.close(); toast('策略已保存'); load() }
-        else {
-          const r = await api('/api/platform/virtual-keys', { method: 'POST', body: readForm(m) })
-          m.close()
-          const m2 = openModal('新 Key 已生成（仅显示一次）', `<div class="muted" style="margin-bottom:8px">立即复制保存，关闭后无法再查看完整 secret：</div>
-            <pre style="background:var(--line-soft);padding:10px;border-radius:6px;word-break:break-all">${esc(r.secret)}</pre>
-            <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn primary" data-ok>已复制</button></div>`, { width: '520px' })
-          m2.body.querySelector('[data-ok]').onclick = m2.close
-          load()
-        }
-      } catch (e) { toast(e.message) }
-    }
-  }
-  $('#vk-bulk-del').onclick = () => confirmDialog(`彻底删除选中的 ${selected.size} 个虚拟 Key？此操作不可恢复`, async () => {
-    for (const id of selected) { try { await api('/api/platform/virtual-keys/' + encodeURIComponent(id), { method: 'DELETE' }) } catch {} }
-    toast(`已删除 ${selected.size} 个 Key`); selected.clear(); load()
-  })
-  $('#vk-new').onclick = () => editKey(null)
-  $('#vk-q').oninput = () => { st.page = 1; draw() }
-  $('#vk-state').onchange = () => { st.page = 1; draw() }
-  const load = async () => { try { rows = (await api('/api/platform/virtual-keys')).data || []; draw() } catch (e) { $('#vk-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
-  await load()
-})
+
 // ---------------- 0.4.0 兑换码 ----------------
 
 // ---------------- 0.4.0 通知公告 ----------------
@@ -2186,7 +1697,7 @@ addPage('auth-passkey', 'Passkey 与 OIDC', async (main) => {
   draw()
 })
 // 模块化页面注册（frontend/js/pages/*，零构建原生模块）
-for (const mod of ['./js/pages/redemptions.js','./js/pages/notifications.js','./js/pages/system-tasks.js']) {
+for (const mod of ['./js/pages/redemptions.js','./js/pages/notifications.js','./js/pages/system-tasks.js','./js/pages/channels.js','./js/pages/logs.js','./js/pages/users.js','./js/pages/security.js','./js/pages/availability.js','./js/pages/vkeys.js']) {
   try { const m = await import(mod); m.register() } catch (e) { console.error('页面模块加载失败', mod, e) }
 }
 

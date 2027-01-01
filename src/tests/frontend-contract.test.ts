@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 
 const app = fs.readFileSync('frontend/app.js', 'utf8')
+const pagesDir = 'frontend/js/pages'
+const pageModules = fs.existsSync(pagesDir) ? fs.readdirSync(pagesDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(pagesDir + '/' + f, 'utf8')).join('\n') : ''
+const frontendAll = app + '\n' + pageModules
 const html = fs.readFileSync('frontend/index.html', 'utf8')
 const css = fs.readFileSync('frontend/style.css', 'utf8')
 const comp = fs.readFileSync('frontend/js/components.js', 'utf8')
@@ -40,19 +43,19 @@ test('DSH Web 原生协议：30 条插件路由与原生动作', () => {
 
 test('渠道管理体验：筛选/排序/批量/行内编辑/预设/探测', () => {
   for (const token of ['ch-q', 'ch-type', 'ch-health', 'ch-sort', 'ch-bulk-del', 'data-ch-inline', 'PRESETS', '/api/channels/probe-models']) {
-    assert.ok(app.includes(token), token)
+    assert.ok(frontendAll.includes(token), token)
   }
 })
 
 test('架构补齐：可用性清单 / Key 生命周期 / 设置分组 / 配置导入导出', () => {
-  for (const token of ["addPage('availability'", "addPage('vkeys'", "api/availability/overview", '/api/platform/virtual-keys', 'allowedModels', 'ipAllowlist', 'rateLimitRpm', '/api/config/export', '/api/config/import', '/api/dsh-host/status']) {
-    assert.ok(app.includes(token), 'missing ' + token)
+  for (const token of ["api/availability/overview", '/api/platform/virtual-keys', 'allowedModels', 'ipAllowlist', 'rateLimitRpm', '/api/config/export', '/api/config/import', '/api/dsh-host/status']) {
+    assert.ok(frontendAll.includes(token), 'missing ' + token)
   }
   assert.ok(app.includes("'availability'") && app.includes("'vkeys'"), '导航缺少新页面')
 })
 
 test('Key 删除：单个与批量', () => {
-  assert.ok(app.includes("data-vk-del") && app.includes("vk-bulk-del"), '缺少单个/批量删除')
+  assert.ok(frontendAll.includes("data-vk-del") && frontendAll.includes("vk-bulk-del"), '缺少单个/批量删除')
   assert.ok(app.includes("method: 'DELETE'") && app.includes('/api/platform/virtual-keys/'))
 })
 
@@ -67,7 +70,9 @@ test('0.4.0 补齐：Passkey/OIDC、钻入式设置、前端页面模块化', ()
   for (const t of ['passkeyBeginRegister', 'oidcStart', 'SETTINGS_GROUPS', 'setSettingsDrill', "js/pages/redemptions.js"]) {
     assert.ok(app.includes(t) || fs.readFileSync('src/auth-passkey-oidc.ts','utf8').includes(t), t)
   }
-  assert.ok(fs.existsSync('frontend/js/pages/redemptions.js'))
+  for (const f of ['redemptions.js','notifications.js','system-tasks.js','channels.js','logs.js','users.js','security.js','availability.js','vkeys.js']) {
+    assert.ok(fs.existsSync('frontend/js/pages/' + f), 'js/pages/' + f)
+  }
   assert.ok(fs.existsSync('frontend/js/pages/notifications.js'))
   assert.ok(fs.existsSync('frontend/js/pages/system-tasks.js'))
 })
