@@ -117,7 +117,8 @@ export function createUser(username: string, password: string, role = 'user', pa
 
 export function setPassword(username: string, password: string): void {
   const salt = crypto.randomBytes(16).toString('hex')
-  db().prepare('UPDATE users SET salt=?, hash=?, updated_at=? WHERE username=?').run(salt, password, nowIso(), username)
+  const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256').toString('hex')
+  db().prepare('UPDATE users SET salt=?, hash=?, updated_at=? WHERE username=?').run(salt, hash, nowIso(), username)
 }
 
 export interface Session {

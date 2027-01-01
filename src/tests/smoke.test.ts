@@ -84,3 +84,14 @@ test('模型目录与倍率：设置用户级倍率后生效', async () => {
   assert.ok(rates.json().data.some((x: any) => x.model_id === 'demo-model' && Number(x.multiplier) === 2.5))
   await app.close()
 })
+
+test('setPassword 走 PBKDF2（重置后可用新口令登录）', async () => {
+  const { setPassword, verifyPassword, getUser } = await import('../security.js')
+  const { createUser } = await import('../security.js')
+  createUser('pw-test-user', 'old-pass-123')
+  setPassword('pw-test-user', 'new-pass-456')
+  const u = getUser('pw-test-user') as any
+  assert.equal(verifyPassword('new-pass-456', u), true)
+  assert.equal(verifyPassword('old-pass-123', u), false)
+  assert.ok(!String(u.hash).includes('new-pass-456'), '库中不得存明文口令')
+})
