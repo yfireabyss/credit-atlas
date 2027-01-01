@@ -1030,11 +1030,15 @@ async function openPluginConfig(name) {
           const imageExplicit = (usage.imageModelIds || []).length > 0
           const image = imageExplicit ? usage.imageModelIds.includes(m.id) : !!m.multimodal
           const imgBadge = m.multimodal ? '<span class="badge ok">上游支持</span>' : '<span class="badge">上游不支持</span>'
-          return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 60))}</td><td>${mult}</td><td>${esc(m.contextWindow || '')}</td>
+          return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 60))}</td><td>${mult}</td><td><select class="ctx-select" data-ctx-model="${esc(m.id)}">${ctxTiers(m).map(([label, v]) => `<option value="${v}" ${Number(m.contextWindow) === v ? 'selected' : ''}>${label}</option>`).join('')}</select></td>
             <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="enabled" ${enabled ? 'checked' : ''}></td>
             <td>${imgBadge}<input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${image ? 'checked' : ''} ${m.multimodal ? '' : 'disabled title="上游不支持图片输入"'}></td></tr>`
         }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>${pagerHtml(st, filtered.length)}`
       bindPager(box, st, render)
+      box.querySelectorAll('.ctx-select').forEach((sel) => sel.onchange = () => {
+        setField(`regions.${region}.contextBudgets`, { ...((val.regions?.[region] || {}).contextBudgets || {}), [sel.dataset.ctxModel]: Number(sel.value) })
+        markDirty()
+      })
       const qEl = box.querySelector('#pm-model-q'); qEl.oninput = (e) => { st.q = e.target.value; st.page = 1; render(); const n = box.querySelector('#pm-model-q'); n.focus(); try { n.setSelectionRange(st.q.length, st.q.length) } catch {} }
       box.querySelector('#pm-refresh-models').onclick = async () => {
         if (isTrae) {
