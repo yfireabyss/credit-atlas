@@ -118,7 +118,9 @@ export function createUser(username: string, password: string, role = 'user', pa
 export function setPassword(username: string, password: string): void {
   const salt = crypto.randomBytes(16).toString('hex')
   const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256').toString('hex')
-  db().prepare('UPDATE users SET salt=?, hash=?, updated_at=? WHERE username=?').run(salt, hash, nowIso(), username)
+  // 改密：记录时刻并递增 token 版本号 —— 改密前签发的 token 立即失效
+  db().prepare('UPDATE users SET salt=?, hash=?, updated_at=?, password_changed_at=?, password_version=COALESCE(password_version,0)+1 WHERE username=?')
+    .run(salt, hash, nowIso(), Math.floor(Date.now() / 1000), username)
 }
 
 export interface Session {
@@ -157,7 +159,7 @@ export function revokeByRefresh(refresh: string): Session | null {
 }
 
 export function issueToken(user: UserRow): string {
-  return signJwt({ sub: user.username, username: user.username, role: user.role, sid: '' })
+  return signJwt({ sub: user.username, username: user.username, role: user.role, sid: '', pv: Number((user as any).password_version || 0) })
 }
 
 export function refreshCookieHeader(refresh: string, maxAge = 7 * 86400): string {
@@ -172,6 +174,8 @@ export interface Identity {
   username: string
   role: string
   userId?: string
+  /** 首次登录未改默认口令：只允许走改密流程。 */
+  mustChangePassword?: boolean
 }
 
 export function identify(headers: Record<string, any>): Identity | null {
@@ -185,5 +189,10 @@ export function identify(headers: Record<string, any>): Identity | null {
   const u = getUser(username)
   if (!u) return { username, role: String(payload.role || 'user') }
   if (Number(u.disabled)) return null
-  return { username: u.username, role: u.role }
+  // 改密后旧 token 立即失效：token 里的 pv 必须等于用户当前 password_version
+  const pv = Number((payload as any).pv ?? 0)
+  const cur = Number((u as any).password_version || 0)
+  if (pv !== cur) return null
+  const must = Number((u as any).must_change_password ?? 0) === 1
+  return { username: u.username, role: u.role, mustChangePassword: must }
 }

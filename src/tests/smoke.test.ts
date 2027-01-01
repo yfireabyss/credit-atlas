@@ -13,9 +13,10 @@ process.env.ADMIN_PASS = 'test-pass-123'
 const { db, initSchema } = await import('../db.js')
 const { hashPassword, verifyPassword, signJwt, verifyJwt } = await import('../security.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 
-before(() => { initSchema(); ensureSeed() })
+before(async () => { initSchema(); ensureSeed(); await finishBootstrapForTests() })
 
 test('PBKDF2 口令校验（pbkdf2$ 格式与对象格式）', () => {
   const h = hashPassword('secret')

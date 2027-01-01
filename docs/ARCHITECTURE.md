@@ -26,6 +26,14 @@
 `exposed` 控制是否对外暴露，`bindings` 决定后台转发平台；对外 id 形如 `<id>-<tag>`（workbuddy→wb、minimax→mm、trae→trae）。
 **用户侧只暴露模型（id/名称/倍率/上下文），不暴露供应商名。**
 
+## 初始引导（0.3.0）
+
+- 全新部署只建一个超级管理员：`admin` / `admin@123`（`ADMIN_USER` / `ADMIN_PASS` 可覆盖初始值）。
+- 表 `bootstrap_state(id, done, admin_username, completed_at, updated_at)` 记录引导是否完成；`users` 增加 `must_change_password`、`password_changed_at`、`password_version`。
+- 引导未完成：`/api/*` 仅放行登录/刷新/登出/改密/引导状态，其余返回 `403 bootstrap_required`；**其他用户不得创建**。
+- 首次登录返回 `mustChangePassword: true`；必须调 `POST /api/auth/change-password` 改密（新口令 ≥8 位、不得为 `admin@123`）。改密成功后：`admin@123` 的哈希被替换、`must_change_password` 清零、`bootstrap_state.done=1`、`password_version` 递增使改密前的所有 token 立即失效。
+- 引导幂等：重启不会恢复 `admin@123`。
+
 ## 认证
 - PBKDF2-HMAC-SHA256（兼容旧 `salt/hash/pbkdf2Iterations` 与 `pbkdf2$salt$hash`）。
 - HS256 JWT（`Authorization: Bearer`），`ct_refresh` HttpOnly Cookie 刷新（`auth_sessions.refresh_hash` 单次轮换）。

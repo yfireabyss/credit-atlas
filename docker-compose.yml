@@ -28,7 +28,7 @@ services:
       DSH_VERSION: ${DSH_VERSION:-0.3.0-rc.3}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
       ADMIN_USER: ${ADMIN_USER:-admin}
-      ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
+      ADMIN_PASS: ${ADMIN_PASS:-admin@123}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
       BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
       BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}

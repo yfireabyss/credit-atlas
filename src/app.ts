@@ -21,6 +21,8 @@ import { relayViaDsh } from './dsh-relay.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
 import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
 import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
+import { DEFAULT_ADMIN_PASS, bootstrapState, isBootstrapDone, setMustChangePassword } from './bootstrap.js'
+import { completeBootstrap } from './seed.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -67,13 +69,22 @@ export function buildApp(): FastifyInstance {
     build: readVersion(),
     db: 'sqlite',
     users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
+    bootstrapDone: isBootstrapDone(),
   }))
 
   // ---- 鉴权辅助 ----
   const authOf = (req: FastifyRequest) => identify(req.headers as any)
+  // 初始引导门禁：引导完成前只放行登录、改密、引导状态查询
+  const BOOTSTRAP_ALLOW = new Set(['/api/login', '/api/auth/refresh', '/api/auth/logout', '/api/auth/change-password', '/api/bootstrap/status'])
+  const isBootstrapAllowed = (url: string) => BOOTSTRAP_ALLOW.has(String(url || '').split('?')[0])
+
   const requireAuth = (req: FastifyRequest, reply: FastifyReply) => {
     const id = authOf(req)
     if (!id) { reply.code(401).send({ error: '未登录或登录已过期' }); return null }
+    // 首次登录强制改密：未改密前只允许改密接口
+    if (id.mustChangePassword && !String(req.url || '').startsWith('/api/auth/change-password')) {
+      reply.code(403).send({ error: '必须先修改初始口令', code: 'must_change_password' }); return null
+    }
     return id
   }
   const requireAdmin = (req: FastifyRequest, reply: FastifyReply) => {
@@ -82,6 +93,14 @@ export function buildApp(): FastifyInstance {
     if (!isAdmin(id.role)) { reply.code(403).send({ error: '需要管理员权限' }); return null }
     return id
   }
+  // 引导完成前：除白名单外的 /api/* 一律 403 bootstrap_required（包含所有写操作）
+  app.addHook('preHandler', async (req, reply) => {
+    const url = String((req as any).raw?.url || req.url || '')
+    if (!url.startsWith('/api/')) return
+    if (isBootstrapDone()) return
+    if (isBootstrapAllowed(url)) return
+    reply.code(403).send({ error: '系统尚未完成初始引导：请先用默认管理员登录并修改初始口令', code: 'bootstrap_required' })
+  })
 
   // ---- 登录 / 会话 ----
   app.post('/api/login', async (req, reply) => {
@@ -93,7 +112,29 @@ export function buildApp(): FastifyInstance {
     if (!u || Number(u.disabled) || !verifyPassword(password, u as any)) { reply.code(401); return { error: '用户名或密码错误' } }
     const { session, refreshToken } = createSession(username, String((req as any).ip || ''), String(req.headers['user-agent'] || ''))
     reply.header('set-cookie', refreshCookieHeader(refreshToken))
-    return { ok: true, token: issueToken(u), access_token: issueToken(u), session: { id: session.id, username } }
+    const must = Number((u as any).must_change_password ?? 0) === 1
+    return { ok: true, token: issueToken(u), access_token: issueToken(u), session: { id: session.id, username }, mustChangePassword: must, bootstrapDone: isBootstrapDone() }
+  })
+
+  // ---- 初始引导：状态查询 ----
+  app.get('/api/bootstrap/status', async () => {
+    const st = bootstrapState()
+    return { done: st.done, adminUsername: st.adminUsername, completedAt: st.completedAt }
+  })
+
+  // ---- 首次登录强制改密：成功后 admin@123 立即失效，引导完成 ----
+  app.post('/api/auth/change-password', async (req, reply) => {
+    const id = authOf(req)
+    if (!id) { reply.code(401); return { error: '未登录或登录已过期' } }
+    if (!id.mustChangePassword) { reply.code(400); return { error: '当前账号不需要修改初始口令', code: 'not_required' } }
+    const b = (req.body || {}) as any
+    const newPassword = String(b.newPassword || b.password || b.new_pass || '')
+    if (newPassword.length < 8) { reply.code(400); return { error: '新口令至少 8 位', code: 'password_too_short' } }
+    if (newPassword === DEFAULT_ADMIN_PASS) { reply.code(400); return { error: '不得继续使用初始口令 admin@123', code: 'password_is_default' } }
+    setPassword(id.username, newPassword)
+    setMustChangePassword(id.username, false)
+    completeBootstrap(id.username)
+    return { ok: true, bootstrapDone: true }
   })
 
   app.post('/api/auth/refresh', async (req, reply) => {
@@ -119,7 +160,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const u = getUser(id.username) as any
     const usage = db().prepare('SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE owner = ?').get(id.username) as any
-    return { user: { name: id.username, username: id.username, role: id.role, credits: Number(u?.credits || 0) }, usage, credits: Number(u?.credits || 0) }
+    return { user: { name: id.username, username: id.username, role: id.role, credits: Number(u?.credits || 0), mustChangePassword: !!id.mustChangePassword }, usage, credits: Number(u?.credits || 0), bootstrapDone: isBootstrapDone() }
   })
 
   // ---- 用户与积分（三级：superadmin / admin / user） ----
@@ -133,6 +174,7 @@ export function buildApp(): FastifyInstance {
   })
 
   app.post('/api/users', async (req, reply) => {
+    if (!isBootstrapDone()) { reply.code(403); return { error: '系统尚未完成初始引导，不能创建用户', code: 'bootstrap_required' } }
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any

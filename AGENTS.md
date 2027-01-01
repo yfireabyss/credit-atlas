@@ -42,6 +42,12 @@
 - 健康检查 `GET /health`；服务只监听一个端口（`PORT`，默认 3100）。
 - 更新部署：重新构建 `npm run build` 或重建镜像；数据目录 `data/` 不受影响。
 
+## 初始引导（强制）
+
+- 全新部署默认超级管理员：`admin` / `admin@123`（README 必须写明；`.env` 可用 `ADMIN_USER`/`ADMIN_PASS` 覆盖初始值）。
+- `admin` 首次登录强制改密；改密成功前：不能创建任何其他用户，`/api/*` 除登录/改密/引导状态外一律 `403 bootstrap_required`。
+- 改密成功后 `admin@123` 立即且永久失效（哈希被替换，`password_version` 递增使旧 token 失效，`bootstrap_state.done=1`）；重启不得恢复默认口令。
+
 ## 0.3.0 功能约定
 
 - 三级用户：`superadmin` / `admin` / `user`；`admin` 只能管理 `parent_admin === 自己` 的 `user`。

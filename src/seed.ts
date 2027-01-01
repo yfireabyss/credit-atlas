@@ -1,33 +1,21 @@
-/** 种子数据：从旧 users.json 导入用户（含三级角色与积分），无用户时建管理员；内置 Wiki 页面。 */
-import fs from 'node:fs'
+/** 种子数据：全新部署只建默认超级管理员（admin / admin@123，首次登录强制改密）；内置 Wiki 页面。 */
 import crypto from 'node:crypto'
-import path from 'node:path'
 import { db, nowIso } from './db.js'
-import { settings } from './config.js'
 import { getUser, setPassword, verifyPassword } from './security.js'
+import {
+  DEFAULT_ADMIN_PASS, DEFAULT_ADMIN_USER, initialAdminPass, initialAdminUser,
+  isBootstrapDone, markBootstrapDone, setMustChangePassword,
+} from './bootstrap.js'
 
 export function ensureSeed(): void {
   const d = db()
-  // 用户：优先从 data/users.json 导入（兼容旧库 salt/hash/pbkdf2Iterations）
   const n = (d.prepare('SELECT COUNT(*) AS n FROM users').get() as any).n as number
   if (!n) {
-    const usersFile = path.join(settings.dataDir, 'users.json')
-    let imported = 0
-    try {
-      const doc = JSON.parse(fs.readFileSync(usersFile, 'utf8')) as Record<string, any>
-      for (const [username, u] of Object.entries(doc || {})) {
-        if (!u || typeof u !== 'object') continue
-        d.prepare(`INSERT OR IGNORE INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(username, String(u.salt || ''), String(u.hash || ''), Number(u.pbkdf2Iterations || 120000), String(u.role || 'user'), String(u.parentAdmin || u.parent_admin || ''), u.disabled ? 1 : 0, u.allowWebLogin === false ? 0 : 1, Number(u.credits || 0), Number(u.totalCredits || 0), Number(u.usedCredits || 0), String(u.createdAt || nowIso()), nowIso())
-        imported++
-      }
-    } catch { /* 文件不存在 */ }
-    if (!imported) {
-      const salt = crypto.randomBytes(16).toString('hex')
-      const hash = crypto.pbkdf2Sync(settings.adminPass, salt, 120000, 32, 'sha256').toString('hex')
-      d.prepare(`INSERT OR IGNORE INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(settings.adminUser, salt, hash, 120000, 'superadmin', '', 0, 1, 0, 0, 0, nowIso(), nowIso())
-    }
+    // 全新部署：只建默认超级管理员，并要求首次登录强制改密
+    const salt = crypto.randomBytes(16).toString('hex')
+    const hash = crypto.pbkdf2Sync(initialAdminPass(), salt, 120000, 32, 'sha256').toString('hex')
+    d.prepare(`INSERT OR IGNORE INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at, must_change_password) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(initialAdminUser(), salt, hash, 120000, 'superadmin', '', 0, 1, 0, 0, 0, nowIso(), nowIso(), 1)
   }
   ensureConfiguredAdmin()
   // Wiki 内置页面（幂等 upsert）
@@ -57,21 +45,25 @@ function seedWiki(): void {
  */
 export function ensureConfiguredAdmin(): void {
   const d = db()
-  const name = String(settings.adminUser || '').trim()
-  const pass = String(settings.adminPass || '')
-  if (!name || !pass) return
+  if (isBootstrapDone()) return // 引导完成后不再碰任何账号口令（admin@123 已失效且不可恢复）
+  const name = initialAdminUser()
+  const pass = initialAdminPass()
   const target = getUser(name)
-  if (target) {
-    if (!verifyPassword(pass, target as any)) {
-      setPassword(name, pass)
-      d.prepare("UPDATE users SET role='superadmin', disabled=0, allow_web_login=1, updated_at=? WHERE username=?").run(nowIso(), name)
-    }
+  if (!target) {
+    const salt = crypto.randomBytes(16).toString('hex')
+    const hash = crypto.pbkdf2Sync(pass, salt, 120000, 32, 'sha256').toString('hex')
+    d.prepare(`INSERT OR IGNORE INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at, must_change_password) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(name, salt, hash, 120000, 'superadmin', '', 0, 1, 0, 0, 0, nowIso(), nowIso(), 1)
     return
   }
-  const rows = d.prepare('SELECT username, role FROM users').all() as any[]
-  if (rows.length !== 1) return
-  const only = rows[0]
-  if (only.role !== 'superadmin' || only.username !== 'admin') return
-  d.prepare('UPDATE users SET username=?, updated_at=? WHERE username=?').run(name, nowIso(), only.username)
-  setPassword(name, pass)
+  // 引导尚未完成：确保默认超级管理员仍是初始口令且必须改密
+  const ok = verifyPassword(pass, target as any)
+  if (!ok) setPassword(name, pass)
+  d.prepare("UPDATE users SET role='superadmin', disabled=0, allow_web_login=1, must_change_password=1, updated_at=? WHERE username=?").run(nowIso(), name)
+}
+
+/** 引导完成标记（改密成功后调用）。 */
+export function completeBootstrap(adminUsername: string): void {
+  markBootstrapDone(adminUsername)
+  setMustChangePassword(adminUsername, false)
 }

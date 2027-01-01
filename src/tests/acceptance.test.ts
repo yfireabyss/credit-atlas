@@ -12,6 +12,7 @@ process.env.ADMIN_PASS = 'root-pass-123'
 
 const { db, initSchema } = await import('../db.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 const { getPlatform, savePlatform } = await import('../platform-state.js')
 
@@ -28,7 +29,7 @@ async function login(username: string, password: string): Promise<string> {
 }
 
 before(async () => {
-  initSchema(); ensureSeed()
+  initSchema(); ensureSeed(); await finishBootstrapForTests()
   app = buildApp()
   rootToken = await login('rootadmin', 'root-pass-123')
   // superadmin 建 admin（挂到 rootadmin 名下）

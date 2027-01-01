@@ -29,7 +29,18 @@ node dist/cli.js install      # 初始化 SQLite、种子管理员、内置 Wiki
 node dist/cli.js start        # 监听 127.0.0.1:3100（HOST/PORT 可配）
 ```
 
-首次登录用环境变量 `ADMIN_USER` / `ADMIN_PASS`（默认 admin / change-me-please，请立刻改）。
+### 默认超级管理员与初始引导
+
+| 项 | 值 |
+|---|---|
+| 默认超级管理员用户名 | **`admin`** |
+| 默认密码 | **`admin@123`** |
+
+- 全新部署**只有**这个超级管理员：`admin` / `admin@123`（可在 `.env` 用 `ADMIN_USER` / `ADMIN_PASS` 覆盖初始值）。
+- **初始引导流程**：`admin` 第一次登录后，系统**强制要求修改密码**；修改成功后默认口令 `admin@123` 立即失效（哈希被替换），不得再次使用。
+- 在 `admin` 完成首次改密之前：**其他用户不得创建**（所有 `/api/*` 除登录/改密/引导状态外返回 `403 bootstrap_required`）。
+- 引导是幂等的：重启不会把 `admin@123` 恢复回来；引导完成后，`admin` 用新密码登录。
+- `GET /api/bootstrap/status` 可查看引导是否完成；`POST /api/auth/change-password` 供强制改密调用（需登录 Token，`{newPassword}`）。
 
 ## 功能总览
 

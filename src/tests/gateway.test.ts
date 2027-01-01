@@ -12,6 +12,7 @@ process.env.ADMIN_PASS = 'test-pass-123'
 
 const { db, initSchema } = await import('../db.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 const { getPlatform, savePlatform } = await import('../platform-state.js')
 
@@ -20,7 +21,7 @@ let mockPort = 0
 let upstreamCalls: any[] = []
 
 before(async () => {
-  initSchema(); ensureSeed()
+  initSchema(); ensureSeed(); await finishBootstrapForTests()
   // 起一个 mock OpenAI 上游
   mock = http.createServer((req, res) => {
     let body = ''

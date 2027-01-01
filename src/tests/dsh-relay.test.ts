@@ -12,6 +12,7 @@ process.env.ADMIN_PASS = 'test-pass-123'
 
 const { db, initSchema } = await import('../db.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 const { getPlatform, savePlatform } = await import('../platform-state.js')
 const { buildDshOptions, collectDsh } = await import('../dsh-relay.js')
@@ -31,7 +32,7 @@ function installFakeLlm(parts: any[]) {
 }
 
 before(async () => {
-  initSchema(); ensureSeed()
+  initSchema(); ensureSeed(); await finishBootstrapForTests()
   const doc: any = getPlatform()
   doc.models = { entries: [
     { id: 'dsh-model', name: 'DSH Model', exposed: true, bindings: { workbuddy: { modelId: 'dsh-model', enabled: true, creditMultiplier: 2 } } },

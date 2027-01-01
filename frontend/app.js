@@ -24,16 +24,46 @@ function renderLogin() {
   const box = el(`<div class="card login">
     <h1>Credit Atlas</h1>
     <p class="sub">Atlas Gateway · 统一账号与模型控制台（0.3.0）</p>
-    <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username"></div>
+    <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username" value="admin"></div>
     <div class="field"><label>密码</label><input id="lg-p" type="password" autocomplete="current-password"></div>
-    <div class="row"><button class="btn primary" id="lg-btn">登录</button><span class="muted" id="lg-msg"></span></div></div>`)
+    <div class="row"><button class="btn primary" id="lg-btn">登录</button><span class="muted" id="lg-msg"></span></div>
+    <div class="muted" id="lg-boot" style="margin-top:10px"></div></div>`)
   $('#app').appendChild(box)
+  api('/api/bootstrap/status').then((st) => {
+    if (!st.done) $('#lg-boot').textContent = '首次部署：请用初始管理员 admin / admin@123 登录，登录后必须修改初始口令。'
+  }).catch(() => {})
   $('#lg-btn').onclick = async () => {
     try {
       const r = await api('/api/login', { method: 'POST', body: { username: $('#lg-u').value.trim(), password: $('#lg-p').value } })
       state.token = r.token; localStorage.setItem('ca_token', r.token)
+      if (r.mustChangePassword) return renderChangePassword()
       await boot()
     } catch (e) { $('#lg-msg').textContent = e.message || '登录失败' }
+  }
+}
+
+// ---------------- 首次登录强制改密 ----------------
+function renderChangePassword() {
+  $('#app').innerHTML = ''
+  const box = el(`<div class="card login">
+    <h1>修改初始口令</h1>
+    <p class="sub">首次登录必须先修改初始口令；修改成功后默认口令 admin@123 立即失效，不得再次使用。</p>
+    <div class="field"><label>新口令（至少 8 位）</label><input id="cp-1" type="password" autocomplete="new-password"></div>
+    <div class="field"><label>确认新口令</label><input id="cp-2" type="password" autocomplete="new-password"></div>
+    <div class="row"><button class="btn primary" id="cp-btn">修改并进入</button><span class="muted" id="cp-msg"></span></div></div>`)
+  $('#app').appendChild(box)
+  $('#cp-btn').onclick = async () => {
+    const a = $('#cp-1').value, b = $('#cp-2').value
+    if (a.length < 8) { $('#cp-msg').textContent = '新口令至少 8 位'; return }
+    if (a !== b) { $('#cp-msg').textContent = '两次输入不一致'; return }
+    try {
+      await api('/api/auth/change-password', { method: 'POST', body: { newPassword: a } })
+      // 改密后旧 token 已失效：用新口令重新登录
+      const r = await api('/api/login', { method: 'POST', body: { username: state.user?.username || 'admin', password: a } })
+      state.token = r.token; localStorage.setItem('ca_token', r.token)
+      toast('初始口令已修改，进入控制台')
+      await boot()
+    } catch (e) { $('#cp-msg').textContent = e.message || '修改失败' }
   }
 }
 
@@ -387,7 +417,11 @@ async function boot() {
   try {
     const me = await api('/api/me')
     state.user = me.user
-  } catch { return renderLogin() }
+    if (me.user.mustChangePassword) { state.user = me.user; return renderChangePassword() }
+  } catch (e) {
+    if (e && e.status === 403 && e.data && e.data.code === 'must_change_password') return renderChangePassword()
+    return renderLogin()
+  }
   loadView()
 }
 async function loadView() {

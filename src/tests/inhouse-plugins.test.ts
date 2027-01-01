@@ -22,6 +22,7 @@ process.env.ADMIN_PASS = 'test-pass-123'
 
 const { db, initSchema } = await import('../db.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 
 let app: any
@@ -34,7 +35,7 @@ async function login(username: string, password: string) {
 }
 
 before(async () => {
-  initSchema(); ensureSeed()
+  initSchema(); ensureSeed(); await finishBootstrapForTests()
   app = buildApp()
   token = await login('admin', 'test-pass-123')
   // 建一个普通 user

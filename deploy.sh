@@ -79,7 +79,7 @@ ENV_FILE="$DEPLOY_DIR/.env"
 if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<EOF
 ADMIN_USER="${ADMIN_USER:-admin}"
-ADMIN_PASS="${ADMIN_PASS:-$(openssl rand -base64 18 | tr -d '/+=')}"
+ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
@@ -93,7 +93,7 @@ EOF
 fi
 set -a; . "$ENV_FILE"; set +a
 ADMIN_USER="${ADMIN_USER:-admin}"
-ADMIN_PASS="${ADMIN_PASS:-change-me-please}"
+ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-please-change-this-secret}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
@@ -122,7 +122,7 @@ services:
       DSH_VERSION: ${DSH_VERSION}
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
       ADMIN_USER: ${ADMIN_USER:-admin}
-      ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
+      ADMIN_PASS: ${ADMIN_PASS:-admin@123}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}
       BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
       BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}

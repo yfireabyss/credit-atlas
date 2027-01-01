@@ -1,6 +1,7 @@
 # Credit Atlas 0.3.0 API
 
 - 管理面 `/api/*`：需 `Authorization: Bearer <JWT>`（标注 public 的除外）；标注「admin+」要求 admin 或 superadmin。
+- **初始引导门禁**：引导完成前（`bootstrap_state.done=0`）除 `/api/login`、`/api/auth/refresh`、`/api/auth/logout`、`/api/auth/change-password`、`/api/bootstrap/status` 外的 `/api/*` 一律 `403 {"code":"bootstrap_required"}`；强制改密未完成时除改密接口外一律 `403 {"code":"must_change_password"}`。
 - 网关 `/v1/*`：需虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`），返回 OpenAI 风格 `{error:{message,type,code}}`。
 
 ## 认证 / 账户
@@ -9,7 +10,9 @@
 | POST | `/api/login` | public | `{username,password}` → `{ok,token,access_token,session}` + `ct_refresh` Cookie |
 | POST | `/api/auth/refresh` | public(靠 Cookie) | 刷新会话 |
 | POST | `/api/auth/logout` | — | 撤销当前会话 |
-| GET | `/api/me` | 登录 | 当前用户、用量、积分 |
+| GET | `/api/me` | 登录 | 当前用户、用量、积分（含 `mustChangePassword`、`bootstrapDone`） |
+| GET | `/api/bootstrap/status` | public | 初始引导状态 `{done, adminUsername, completedAt}` |
+| POST | `/api/auth/change-password` | 登录（仅强制改密账号） | `{newPassword}`（≥8 位且不得为 `admin@123`）；成功后旧 token 立即失效、`admin@123` 失效、引导完成 |
 | GET | `/api/me/credits` | 登录 | 自己的积分流水 |
 
 ## 用户与积分

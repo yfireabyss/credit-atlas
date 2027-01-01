@@ -34,6 +34,20 @@ export function initSchema(): void {
     total_credits REAL NOT NULL DEFAULT 0,
     used_credits REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    password_changed_at INTEGER NOT NULL DEFAULT 0,
+    password_version INTEGER NOT NULL DEFAULT 0
+  )`)
+  // 兼容旧库：补列
+  try { d.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { d.exec('ALTER TABLE users ADD COLUMN password_changed_at INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  try { d.exec('ALTER TABLE users ADD COLUMN password_version INTEGER NOT NULL DEFAULT 0') } catch { /* 已存在 */ }
+  d.exec(`CREATE TABLE IF NOT EXISTS bootstrap_state (
+    id TEXT PRIMARY KEY,
+    done INTEGER NOT NULL DEFAULT 0,
+    admin_username TEXT NOT NULL DEFAULT '',
+    completed_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
   )`)
   d.exec(`CREATE TABLE IF NOT EXISTS auth_sessions (

@@ -12,6 +12,7 @@ process.env.ADMIN_PASS = 'test-pass-123'
 
 const { db, initSchema } = await import('../db.js')
 const { ensureSeed } = await import('../seed.js')
+const { finishBootstrapForTests } = await import('./helpers.js')
 const { buildApp } = await import('../app.js')
 const { __setDshLlmForTest, __resetDshForTest } = await import('../dsh-runtime.js')
 
@@ -32,7 +33,7 @@ const okStream = async function* () {
   yield { type: 'finish', reason: { kind: 'stop' } }
 }
 
-before(() => { initSchema(); ensureSeed(); db().prepare("UPDATE users SET credits = 10000 WHERE username='admin'").run() })
+before(async () => { initSchema(); ensureSeed(); await finishBootstrapForTests(); db().prepare("UPDATE users SET credits = 10000 WHERE username='admin'").run() })
 after(() => { __resetDshForTest() })
 
 async function tokens(app: any) {
