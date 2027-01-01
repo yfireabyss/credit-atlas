@@ -40,7 +40,7 @@ function renderLogin() {
         localStorage.removeItem('ca_remember_until'); localStorage.removeItem('ca_remember_user')
       }
       if (r.mustChangePassword) return renderChangePassword()
-      await boot()
+      await startApp()
     } catch (e) { msg.textContent = e.message || '登录失败' }
   }
   $('#lg-btn').onclick = doLogin
@@ -48,11 +48,17 @@ function renderLogin() {
   api('/api/bootstrap/status').then((st) => {
     if (!st.done) $('#lg-boot').textContent = '首次部署：请用初始管理员 admin / admin@123 登录，登录后必须修改初始口令。'
   }).catch(() => {})
-  // 15 天免密： remembered token + 未过期直接进控制台
+}
+/** 启动入口：仅在 15 天免密有效且有 token 时先尝试免密，失败由 boot() 清理后停在登录页 */
+async function startApp() {
   try {
     const until = Number(localStorage.getItem('ca_remember_until') || 0)
-    if (until > Date.now() && state.token) boot()
-  } catch {}
+    if (until <= Date.now() || !state.token) {
+      if (until <= Date.now()) { try { localStorage.removeItem('ca_remember_until') } catch {} }
+      return renderLogin()
+    }
+  } catch { return renderLogin() }
+  await startApp()
 }
 
 // ---------------- 首次登录强制改密 ----------------
@@ -75,7 +81,7 @@ function renderChangePassword() {
       const r = await api('/api/login', { method: 'POST', body: { username: state.user?.username || 'admin', password: a } })
       state.token = r.token; localStorage.setItem('ca_token', r.token)
       toast('初始口令已修改，进入控制台')
-      await boot()
+      await startApp()
     } catch (e) { $('#cp-msg').textContent = e.message || '修改失败' }
   }
 }
@@ -2130,6 +2136,11 @@ async function boot() {
     if (me.user.mustChangePassword) { state.user = me.user; return renderChangePassword() }
   } catch (e) {
     if (e && e.status === 403 && e.data && e.data.code === 'must_change_password') return renderChangePassword()
+    // token 失效（401/403）必须清掉旧 token 与免密标记，否则 renderLogin 会再次触发 boot 形成无限重绘
+    if (e && (e.status === 401 || e.status === 403)) {
+      state.token = ''
+      try { localStorage.removeItem('ca_token'); localStorage.removeItem('ca_remember_until') } catch {}
+    }
     return renderLogin()
   }
   loadTabs()
@@ -2141,4 +2152,4 @@ async function boot() {
   await showTab(cur, { force: true })
 }
 window.addEventListener('hashchange', () => { if (suppressHash) return; if (!state.token) return; if (!ELS) return; const id = currentTabId(); if (id !== tabState.active) showTab(id) })
-boot()
+startApp()
