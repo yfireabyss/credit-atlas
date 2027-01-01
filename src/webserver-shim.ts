@@ -11,7 +11,7 @@
  * 这样插件原生能力 100% 复用，不伪造、不重写业务逻辑。
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { PassThrough } from 'node:stream'
+import { Readable } from 'node:stream'
 
 export interface ShimRoute {
   kind?: string
@@ -59,7 +59,7 @@ export async function handlePluginRoute(req: FastifyRequest, reply: FastifyReply
   if (!entry) return reply.code(404).send({ error: '插件路由未注册', path: pathname })
   // 插件内部做 loopback/host/origin 校验，需给出 loopback 语义的 socket 信息
   const bodyBuf = Buffer.isBuffer(req.body) ? req.body : (req.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(req.body)))
-  const fakeReq = new PassThrough() as any
+  const fakeReq = new Readable({ read() {} }) as any
   fakeReq.method = req.method
   fakeReq.url = url
   fakeReq.headers = {
@@ -68,10 +68,9 @@ export async function handlePluginRoute(req: FastifyRequest, reply: FastifyReply
   }
   fakeReq.socket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', encrypted: false }
   fakeReq.complete = true
-  fakeReq.readableEnded = true
   setImmediate(() => {
-    if (bodyBuf.length) { fakeReq.emit('data', bodyBuf); fakeReq.emit('end') }
-    else fakeReq.emit('end')
+    if (bodyBuf.length) fakeReq.push(bodyBuf)
+    fakeReq.push(null)
   })
   const chunks: Buffer[] = []
   let status = 200
