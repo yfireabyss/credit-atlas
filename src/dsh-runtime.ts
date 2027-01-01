@@ -317,27 +317,9 @@ async function seedPluginCatalogs(ctx: any, log: string[]): Promise<void> {
         }
       } catch (e: any) { log.push('workbuddy 目录播种失败: ' + String(e?.message || e).slice(0, 160)) }
     }
-    // trae：settings ns dsh-connect-trae
-    if (has('dsh-connect-trae')) {
-      try {
-        const ms: any[] = (await llmRef.listModels?.('trae').catch(() => [])) || []
-        if (ms.length) {
-          const lastCatalog = ms.map((m: any) => ({
-            id: String(m.id), name: String(m.name || m.id),
-            contextWindow: Number(m.contextWindow || 128000), maxTokens: Number(m.maxTokens || 8192),
-            input: Array.isArray(m.input) ? m.input : ['text'],
-            creditMultiplier: Number(m.creditMultiplier ?? 1),
-            wireFunction: String(m.wireFunction || ''),
-            wireConfigName: String(m.wireConfigName || ''),
-            multimodal: !!m.multimodal,
-            activityDiscount: m.activityDiscount ?? null,
-            unreachable: !!m.unreachable,
-          }))
-          await settings.update('dsh-connect-trae', { regions: { cn: { enabled: true, lastCatalog } } })
-          log.push(`已播种 trae 模型目录：${ms.length} 个`)
-        }
-      } catch (e: any) { log.push('trae 目录播种失败: ' + String(e?.message || e).slice(0, 160)) }
-    }
+    // trae：不再由平台播种 lastCatalog——trae 的目录行必须带插件自己 discover 出的
+    // wireConfigName/wireFunction（否则 shim 请求会 400 request has no model），
+    // 目录由插件在运行时刷新自动重建；平台只保留 enabled 开关。
   } catch (e: any) { log.push('目录播种: ' + String(e?.message || e).slice(0, 120)) }
 }
 
