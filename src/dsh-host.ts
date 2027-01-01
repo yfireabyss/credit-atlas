@@ -143,7 +143,8 @@ export function installBundle(name: string, spec?: string): { ok: boolean; error
     // npm 安装规格：显式版本写 name@version，否则写 name@latest（直接写 name 会变成 name@name 触发 notarget）
     pkg.dependencies[name] = spec || name + '@latest'
     writeProfilePkg(pkg)
-    const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts'], {
+    const installSpec = spec || name + '@latest'
+    const r = spawnSync('npm', ['install', installSpec, '--no-audit', '--no-fund', '--ignore-scripts'], {
       cwd: dshProfileDir(), timeout: 300000, env: { ...process.env },
     })
     if (r.status !== 0) {
