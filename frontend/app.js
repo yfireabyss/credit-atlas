@@ -963,7 +963,17 @@ async function openPluginConfig(name) {
         }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>${pagerHtml(st, filtered.length)}`
       bindPager(box, st, render)
       const qEl = box.querySelector('#pm-model-q'); qEl.oninput = (e) => { st.q = e.target.value; st.page = 1; render(); const n = box.querySelector('#pm-model-q'); n.focus(); try { n.setSelectionRange(st.q.length, st.q.length) } catch {} }
-      box.querySelector('#pm-refresh-models').onclick = () => action('models/refresh?region=' + region, {}, '刷新模型目录')
+      box.querySelector('#pm-refresh-models').onclick = async () => {
+        if (isTrae) {
+          try {
+            const r = await api('/api/dsh-host/trae-discover', { method: 'POST', body: { region } })
+            toast('已从上游刷新 ' + r.count + ' 个真实模型（含真实上下文与倍率）')
+            await loadUsage(); draw()
+          } catch (e) { toast('刷新模型目录失败：' + e.message) }
+          return
+        }
+        action('models/refresh?region=' + region, {}, '刷新模型目录')
+      }
       box.querySelector('#pm-refresh-mult').onclick = () => action('models/multipliers?region=' + region, {}, '刷新倍率')
       box.querySelector('#pm-auto-mult').onchange = (e) => { setField(`regions.${region}.autoRefreshMultipliers`, e.target.checked); markDirty() }
       box.querySelector('#pm-mult-hours').onchange = (e) => { setField(`regions.${region}.multiplierRefreshHours`, Number(e.target.value)); markDirty() }

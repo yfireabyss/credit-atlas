@@ -887,6 +887,48 @@ export function buildApp(): FastifyInstance {
     return out
   })
 
+  // ---- 刷新 Trae 上游真实模型目录并写入 settings.lastCatalog（含真实 contextWindow / creditMultiplier / 多模态） ----
+  app.post('/api/dsh-host/trae-discover', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const region = String((req.body as any)?.region || 'cn')
+    try {
+      const { getDshSettings } = await import('./dsh-runtime.js')
+      const st: any = getDshSettings()
+      const desc = st?.describe ? (st.describe() || []).find((d: any) => String(d.ns) === 'dsh-connect-trae') : null
+      const { dshHostDir } = await import('./dsh-host.js')
+      const fs = await import('node:fs'), pathMod = await import('node:path')
+      const file = pathMod.join(dshHostDir(), '.trae-auth.cn.json')
+      const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const acc = (doc.credentials || []).find((c: any) => c.accessToken && c.edition === 'cn')
+      if (!acc) { reply.code(400).send({ error: '没有可用的 Trae 凭据' }); return }
+      const hdr = {
+        Authorization: 'Cloud-IDE-JWT ' + acc.accessToken, 'Content-Type': 'application/json',
+        'x-trae-client-type': 'web', 'x-trae-user-timezone': 'Asia/Shanghai',
+        'x-preferenced-language': 'zh-CN', Referer: 'https://solo.trae.cn/',
+      }
+      const r = await fetch('https://solo.trae.cn/api/remote/v1/models?functions=solo_coder', { headers: hdr, signal: AbortSignal.timeout(20000) })
+      if (!r.ok) { reply.code(400).send({ error: `上游目录返回 HTTP ${r.status}` }); return }
+      const j = await r.json() as any
+      const rows: any[] = []
+      for (const g of (j?.data?.list || [])) {
+        for (const m of (g.models || [])) {
+          const features = (() => { try { return JSON.parse(m.features || '{}') } catch { return {} } })()
+          const cw = Number(m.context_window_tokens?.dev || 0)
+          if (!cw) continue
+          rows.push({ id: m.name, name: m.display_name || m.name, contextWindow: cw, maxContextWindow: Number(m.context_window_tokens?.max || cw),
+            creditMultiplier: features?.consumption_rate?.enable ? Number(features?.consumption_rate?.data?.rate || 0) : 0,
+            multimodal: m.multimodal === true, input: m.multimodal === true ? ['text', 'image'] : ['text'], maxTokens: 8192,
+            activityDiscount: null, unreachable: false })
+        }
+      }
+      if (!rows.length) { reply.code(400).send({ error: '上游目录无可用模型' }); return }
+      const patch = { regions: { [region]: { lastCatalog: rows } } }
+      try { await st.update('dsh-connect-trae', patch) } catch (e: any) { console.error('[trae-discover] settings 写入失败:', String(e?.message || e)) }
+      return { ok: true, count: rows.length, models: rows }
+    } catch (e: any) { reply.code(400).send({ error: String(e?.message || e).slice(0, 300) }) }
+  })
+
   // ---- Trae 原生 PKCE 登录（弥补内嵌运行时无 Trae OAuth 路由） ----
   app.post('/api/dsh-host/trae-oauth/start', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
