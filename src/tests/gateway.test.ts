@@ -76,3 +76,38 @@ test('封堵命中返回 403 model_forbidden_for_user', async () => {
   assert.equal(r.json().error.code, 'model_forbidden_for_user')
   await app.close()
 })
+
+test('协议面：/v1/responses 与 /v1/messages 经 mock 上游可通', async () => {
+  db().prepare('DELETE FROM traffic_blocks').run()
+  const app = buildApp()
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'test-pass-123' } })
+  const token = login.json().token
+  const k = await app.inject({ method: 'POST', url: '/api/platform/virtual-keys', headers: { authorization: `Bearer ${token}` }, payload: { name: 'proto' } })
+  const secret = k.json().secret
+  let r = await app.inject({ method: 'POST', url: '/v1/responses', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'demo-model-wb', input: 'hi' } })
+  assert.equal(r.statusCode, 200, r.body)
+  r = await app.inject({ method: 'POST', url: '/v1/messages', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'demo-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(r.statusCode, 200, r.body)
+  await app.close()
+})
+
+test('封堵：user_provider 命中 403；过期封堵不生效', async () => {
+  db().prepare('DELETE FROM traffic_blocks').run()
+  const app = buildApp()
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'test-pass-123' } })
+  const token = login.json().token
+  const k = await app.inject({ method: 'POST', url: '/api/platform/virtual-keys', headers: { authorization: `Bearer ${token}` }, payload: { name: 'prov' } })
+  const secret = k.json().secret
+  // 过期封堵：不生效
+  db().prepare('INSERT INTO traffic_blocks (scope, user_id, model_id, provider_id, until_ms, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run('user_provider', 'admin', '', 'workbuddy', Date.now() - 5000, 'expired', 'test', new Date().toISOString())
+  let r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'demo-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(r.statusCode, 200, r.body)
+  // 生效的 user_provider 封堵
+  r = await app.inject({ method: 'POST', url: '/api/blocks', headers: { authorization: `Bearer ${token}` }, payload: { scope: 'user_provider', user_id: 'admin', provider_id: 'workbuddy', minutes: 30, reason: 'prov-block' } })
+  assert.equal(r.statusCode, 200)
+  r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'demo-model-wb', messages: [{ role: 'user', content: 'hi' }] } })
+  assert.equal(r.statusCode, 403)
+  assert.equal(r.json().error.code, 'provider_forbidden_for_user')
+  await app.close()
+})

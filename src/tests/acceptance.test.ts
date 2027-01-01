@@ -161,3 +161,15 @@ test('路由面：无 /mcp、无 Ollama、无 ak_ 管理 Key（源码与路由�
   const r2 = await app.inject({ method: 'POST', url: '/v1/ollama', payload: {} })
   assert.equal(r2.statusCode, 404)
 })
+
+test('单端口：源码仅一处 listen，默认 3100；无第二个监听', () => {
+  const files = fs.readdirSync(path.join(process.cwd(), 'src')).filter((f) => f.endsWith('.ts'))
+  let listens = 0
+  for (const f of files) {
+    const text = fs.readFileSync(path.join(process.cwd(), 'src', f), 'utf8')
+    listens += (text.match(/\.listen\s*\(/g) || []).length
+  }
+  assert.equal(listens, 1, '整个服务只允许一处 listen')
+  const cfg = fs.readFileSync(path.join(process.cwd(), 'src', 'config.ts'), 'utf8')
+  assert.ok(/PORT['"],\s*['"]3100['"]/.test(cfg), '默认端口必须是 3100')
+})
