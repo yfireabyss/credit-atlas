@@ -371,20 +371,21 @@ export async function startDshRuntime(): Promise<DshState> {
     ctxRef = ctx
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
-    // 宿主 logger 诊断输出：DSH 插件（trae/wb shim）的 error/warn 落到进程 stdout，便于排障
+    // 宿主 logger 诊断输出：注册 exporter 把插件（trae/wb shim）error/warn 落到进程 stdout
     try {
       const logger = ctx.get?.('logger')
-      if (logger && typeof logger.hook === 'function') {
-        logger.hook((record: any) => {
-          try {
-            const level = String(record?.level || '')
-            if (level === 'error' || level === 'warn') {
-              const args = Array.isArray(record?.arguments) ? record.arguments : []
-              const line = '[dsh:' + level + '] ' + args.map((a: any) => (a instanceof Error ? (a.stack || a.message) : typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')
-              console.error(line.slice(0, 1200))
-            }
-          } catch { /* ignore */ }
-          return record
+      if (logger && typeof logger.exporter === 'function') {
+        logger.exporter({
+          colors: 0,
+          export: (message: any) => {
+            try {
+              const text = typeof message === 'string' ? message : JSON.stringify(message)
+              const low = String(text)
+              if (/error|warn|shim request failed|upstream stream failed|Internal shim error/i.test(low)) {
+                console.error('[dsh] ' + low.slice(0, 1500))
+              }
+            } catch { /* ignore */ }
+          },
         })
       }
     } catch { /* logger 不可用则忽略 */ }
