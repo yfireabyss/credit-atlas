@@ -71,12 +71,14 @@ function renderChangePassword() {
 const PAGES = []
 function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { PAGES.push({ id, title, render, roles }) }
 
-const NAV_GROUPS = [
-  { title: '网关', ids: ['dashboard', 'channels', 'models', 'health', 'logs'] },
-  { title: '账号与访问', ids: ['users', 'access', 'billing', 'blocks', 'audit'] },
-  { title: '插件与工具', ids: ['dsh-plugins', 'inhouse-plugins', 'playground'] },
-  { title: '文档与系统', ids: ['wiki', 'settings'] },
+// 顶级菜单（宝塔式）：点开一个顶级 → 标签条把该顶级下的全部功能横排成标签页
+const NAV_TOPS = [
+  { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'health', 'logs'] },
+  { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'billing', 'blocks', 'audit'] },
+  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['dsh-plugins', 'inhouse-plugins', 'playground'] },
+  { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings'] },
 ]
+function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
 const TAB_STORE = 'atlas_tabs'
 const tabState = { tabs: [], active: '' }
 const paneStore = new Map()
@@ -109,14 +111,13 @@ function buildShell() {
     <aside class="sidebar" id="sidebar">
       <div class="side-brand"><span class="logo">A</span><b>Atlas Gateway</b></div>
       <div class="side-scroll" id="side-scroll"></div>
-      <div class="side-foot"><button class="btn ghost" id="side-collapse" title="折叠/展开侧栏">⇤</button></div>
+      <div class="side-foot">
+        <div class="side-user"><span class="u-name">${esc(u.username || '')}</span><span class="u-role">${esc(u.role || '')}</span></div>
+        <button class="btn ghost" id="btn-logout">退出</button>
+        <button class="btn ghost" id="side-collapse" title="折叠/展开侧栏">⇤</button>
+      </div>
     </aside>
     <div class="workspace">
-      <header class="topbar">
-        <button class="btn ghost only-mobile" id="nav-toggle">☰</button>
-        <div class="tb-title" id="tb-title"></div>
-        <div class="tb-right"><span class="tb-user">${esc(u.username || '')} · ${esc(u.role || '')}</span><button class="btn ghost" id="btn-logout">退出</button></div>
-      </header>
       <div class="tabbar" id="tabbar">
         <div class="tabs" id="tab-list"></div>
         <div class="tab-actions"><button class="btn ghost" id="tab-close-others" title="关闭其他标签">关闭其他</button><button class="btn ghost" id="tab-close-all" title="关闭全部标签">关闭全部</button></div>
@@ -124,33 +125,46 @@ function buildShell() {
       <main class="content" id="content"></main>
     </div>
   </div>`))
-  ELS = { side: $('#side-scroll'), content: $('#content'), tabList: $('#tab-list'), title: $('#tb-title') }
+  ELS = { side: $('#side-scroll'), content: $('#content'), tabList: $('#tab-list') }
   ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
   $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
   $('#tab-close-others').onclick = () => closeOtherTabs()
   $('#tab-close-all').onclick = () => closeAllTabs()
   $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
-  $('#nav-toggle').onclick = () => document.body.classList.toggle('side-open')
   renderSidebar()
 }
 
 function renderSidebar() {
   if (!ELS) return
   const cur = currentTabId()
+  const curTop = topOfPage(cur)
   let html = `<div class="side-group">固定插件</div><div id="pinned-list"><div class="side-hint">加载中…</div></div>`
-  for (const g of NAV_GROUPS) {
-    const items = g.ids.map(pageOf).filter((p) => p && roleAllowed(p))
+  for (const t of NAV_TOPS) {
+    const items = t.items.map(pageOf).filter((p) => p && roleAllowed(p))
     if (!items.length) continue
-    html += `<div class="side-group">${esc(g.title)}</div>` + items.map((p) => `<button class="side-item ${p.id === cur ? 'on' : ''}" data-go="${p.id}" title="${esc(p.title)}"><span class="ico">•</span><span class="lbl">${esc(p.title)}</span></button>`).join('')
+    const on = curTop && curTop.id === t.id
+    html += `<button class="side-item top ${on ? 'on' : ''}" data-top="${t.id}" title="${esc(t.title)}">
+      <span class="ico"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="${t.icon}"/></svg></span>
+      <span class="lbl">${esc(t.title)}</span></button>`
   }
   ELS.side.innerHTML = html
-  ELS.side.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => { openPage(b.dataset.go); document.body.classList.remove('side-open') })
+  ELS.side.querySelectorAll('[data-top]').forEach((b) => b.onclick = () => { openTop(b.dataset.top); document.body.classList.remove('side-open') })
   loadPinnedPlugins()
 }
-function markSidebarActive(id) {
-  if (!ELS) return
-  ELS.side.querySelectorAll('[data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === id))
+/** 点开顶级菜单：激活该组下的当前/第一个标签（组内标签在标签条横排显示） */
+function openTop(topId) {
+  const t = NAV_TOPS.find((x) => x.id === topId); if (!t) return
+  const items = t.items.filter((id) => { const p = pageOf(id); return p && roleAllowed(p) })
+  if (!items.length) return
+  const existing = items.find((id) => tabState.tabs.includes(id))
+  openPage(existing || items[0])
 }
+function markSidebarTopActive(id) {
+  if (!ELS) return
+  const curTop = topOfPage(id)
+  ELS.side.querySelectorAll('[data-top]').forEach((b) => b.classList.toggle('on', b.dataset.top === (curTop && curTop.id)))
+}
+
 function pinLabel(name) {
   const n = String(name || '')
   if (n === 'dsh-connect-workbuddy') return 'WorkBuddy'
@@ -176,9 +190,18 @@ async function loadPinnedPlugins() {
 
 function renderTabs() {
   if (!ELS) return
-  ELS.tabList.innerHTML = tabState.tabs.map((id) => {
-    const p = pageOf(id); if (!p) return ''
-    return `<div class="t-item ${id === tabState.active ? 'on' : ''}" data-tab="${esc(id)}" title="${esc(p.title)}"><span class="t-title">${esc(p.title)}</span><button class="t-x" data-tab-close="${esc(id)}" title="关闭 ${esc(p.title)}">×</button></div>`
+  const cur = tabState.active
+  const curTop = topOfPage(cur) || NAV_TOPS[0]
+  const items = curTop.items.filter((id) => { const p = pageOf(id); return p && roleAllowed(p) })
+  // 标签条 = 该顶级菜单下的全部功能，一字横排；打开过的页面标亮，未打开的可点即开
+  ELS.tabList.innerHTML = items.map((id) => {
+    const p = pageOf(id)
+    const opened = tabState.tabs.includes(id)
+    return `<div class="t-item ${id === cur ? 'on' : ''}" data-tab="${esc(id)}" title="${esc(p.title)}">
+      <span class="t-dot ${opened ? 'opened' : ''}"></span>
+      <span class="t-title">${esc(p.title)}</span>
+      ${opened && items.length > 1 ? `<button class="t-x" data-tab-close="${esc(id)}" title="关闭 ${esc(p.title)}">×</button>` : ''}
+    </div>`
   }).join('')
   ELS.tabList.querySelectorAll('[data-tab]').forEach((elc) => {
     elc.onclick = (e) => { if (e.target.closest('[data-tab-close]')) return; openPage(elc.dataset.tab) }
@@ -235,7 +258,7 @@ async function showTab(id, opts = {}) {
   if (!pane) { pane = document.createElement('div'); pane.className = 'tab-pane'; pane.dataset.pane = id; paneStore.set(id, pane); ELS.content.appendChild(pane) }
   for (const [pid, p] of paneStore) p.style.display = pid === id ? '' : 'none'
   ELS.title.textContent = page.title
-  markSidebarActive(id)
+  markSidebarTopActive(id)
   renderTabs()
   if (!renderedPanes.has(id) || opts.force) {
     renderedPanes.add(id)
@@ -1176,8 +1199,8 @@ async function boot() {
   }
   loadTabs()
   const cur = currentTabId()
-  if (!tabState.tabs.includes(cur)) tabState.tabs.push(cur)
   tabState.active = cur
+  if (!tabState.tabs.includes(cur)) tabState.tabs.push(cur)
   saveTabs()
   buildShell()
   await showTab(cur, { force: true })
