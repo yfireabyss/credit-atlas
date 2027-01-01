@@ -794,6 +794,22 @@ export function buildApp(): FastifyInstance {
         const short = name.replace(/^@[^/]+\//, '')
         const hit = list.find((d: any) => String(d.ns) === name) || list.find((d: any) => String(d.ns || '').includes(short))
         if (hit) config = { ns: hit.ns, value: hit.value, schema: hit.schema, revision: hit.revision, autoGenerate: hit.autoGenerate, writable: hit.autoGenerate !== false }
+        else if (manifest?.dsh?.bundle?.patch) {
+        // 插件通过 bundle patch 注册了配置节（如 dsh-model），按其 patch 里的 id 找 settings ns
+        try {
+          const patchPath = path.join(dshProfileDir(), 'node_modules', name, manifest.dsh.bundle.patch)
+          if (fs.existsSync(patchPath)) {
+            const text = fs.readFileSync(patchPath, 'utf8')
+            for (const d of list) {
+              const ns = String(d.ns || '')
+              if (text.includes(ns) && (ns.includes(short) || ns === name || ns.includes('dsh-model'))) {
+                config = { ns, value: d.value, schema: d.schema, revision: d.revision, autoGenerate: d.autoGenerate, writable: d.autoGenerate !== false }
+                break
+              }
+            }
+          }
+        } catch { /* ignore */ }
+        }
       }
     } catch { /* ignore */ }
     return { name, core: isCoreBundle(name), enabled: info?.enabled !== false, version: info?.version || manifest?.version || '', description: manifest?.description || '', manifest: manifest ? { name: manifest.name, version: manifest.version, description: manifest.description, dependencies: manifest.dependencies, dsh: manifest.dsh } : null, config }
@@ -1359,7 +1375,9 @@ export function buildApp(): FastifyInstance {
   // ---- 静态前端（0.3.0 新前端） ----
   const feDir = path.join(ROOT, 'frontend')
   if (fs.existsSync(feDir)) {
-    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
+    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false, setHeaders: (res: any, filePath: string) => {
+      if (/\.(html|js|css)$/.test(filePath)) res.setHeader('cache-control', 'no-cache, must-revalidate')
+    } })
   }
 
   // API 404

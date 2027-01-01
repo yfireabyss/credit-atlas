@@ -309,7 +309,12 @@ async function showTab(id, opts = {}) {
   document.title = page.title + ' · Credit Atlas'
   document.body.classList.remove('side-open')
 }
-function loadView(id) { return showTab(id || currentTabId(), { force: true }) }
+function loadView(id) {
+  const pid = id || currentTabId()
+  const pane = paneStore.get(pid)
+  const keep = pane ? ELS.content.scrollTop : 0
+  return showTab(pid, { force: true }).then(() => { if (ELS) ELS.content.scrollTop = keep })
+}
 
 // ---------------- 监控大屏 ----------------
 addPage('dashboard', '监控大屏', async (main) => {
@@ -747,21 +752,65 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
 })
 
 // ---------------- 插件配置（DSH 插件）：居中大弹窗 + 搜索 + 固定到左侧导航 ----------------
+// ---------------- Cordis settings schema 解析（DSH Web 协议：{uid, refs}） ----------------
+function resolveCordisNode(schema, uid, depth = 0) {
+  if (!schema || !schema.refs || depth > 12) return null
+  const node = schema.refs[String(uid)]
+  if (!node) return null
+  const meta = node.meta || {}
+  const out = { type: node.type, meta, uid: String(uid) }
+  if (node.type === 'const') out.value = node.value
+  if (node.type === 'object' && node.dict) {
+    out.fields = Object.entries(node.dict).map(([k, v]) => ({ key: k, ...(resolveCordisNode(schema, v, depth + 1) || { type: 'any', meta: {} }) }))
+  }
+  if (node.type === 'dict') {
+    out.sKey = resolveCordisNode(schema, node.sKey, depth + 1)
+    out.inner = resolveCordisNode(schema, node.inner, depth + 1)
+  }
+  if (node.type === 'array') out.inner = resolveCordisNode(schema, node.list, depth + 1)
+  if (node.type === 'union' && Array.isArray(node.list)) out.options = node.list.map((v) => resolveCordisNode(schema, v, depth + 1)).filter(Boolean)
+  return out
+}
+function cordisControl(spec, value, keyPath) {
+  const t = spec?.type || 'string'
+  const meta = spec?.meta || {}
+  const id = 'cfg-' + keyPath.replace(/[^a-zA-Z0-9]/g, '_')
+  const desc = meta.description ? `<div class="muted" style="margin-top:3px;white-space:pre-wrap;font-size:11.5px">${esc(meta.description)}</div>` : ''
+  let ctrl = ''
+  if (t === 'boolean') ctrl = `<input type="checkbox" data-cfgpath="${esc(keyPath)}" data-cfgtype="boolean" ${value ? 'checked' : ''}>`
+  else if (t === 'number') ctrl = `<input type="number" data-cfgpath="${esc(keyPath)}" data-cfgtype="number" value="${esc(value ?? meta.default ?? 0)}" style="width:100%">`
+  else if (t === 'union' || t === 'const') {
+    const opts = (spec.options && spec.options.length ? spec.options : [{ type: 'const', value }]).map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${esc(o.value)}</option>`).join('')
+    ctrl = `<select data-cfgpath="${esc(keyPath)}" data-cfgtype="${t === 'const' ? 'const' : 'union'}" style="width:100%">${opts}</select>`
+  } else if (t === 'object' || t === 'dict' || t === 'array') ctrl = `<textarea data-cfgpath="${esc(keyPath)}" data-cfgtype="json" rows="4" style="width:100%">${esc(JSON.stringify(value ?? meta.default ?? {}, null, 2))}</textarea>`
+  else ctrl = `<input type="text" data-cfgpath="${esc(keyPath)}" data-cfgtype="string" value="${esc(value ?? meta.default ?? '')}" style="width:100%">`
+  return `<div class="card" style="margin-bottom:8px;padding:9px 12px"><div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+    <div style="min-width:0;flex:1"><div style="font-weight:600">${esc(meta.title || keyPath)} <code class="muted" style="font-weight:400">${esc(keyPath)}</code> <span class="badge">${esc(t)}</span></div>${desc}</div>
+    <div style="flex:0 0 38%;min-width:180px">${ctrl}</div></div></div>`
+}
+const CFG_CATEGORY = (key) => {
+  if (/^(accounts|regions|sidebarPanel|pool|autoCheckin|creditLedger|creditPosition)/i.test(key)) return '账号'
+  if (/^(cliBridge|deviceSdk|deviceToken|webSearch|trustedHosts)/i.test(key)) return 'SDK'
+  if (/^(advanced|debug|experimental|perturbation|wireProfile|globalCatalogMode|extraInjectedPrefixes|dropForeign|keepPromptLast|sessionTitle|channelRejectContinue|usageIdentity|stableConversationId|sessionConversationId)/i.test(key)) return '高级'
+  return '常用'
+}
+
+// ---------------- 插件配置弹窗（对齐 DSH Web 卡片，支持 Cordis {uid,refs} 协议） ----------------
 async function openPluginConfig(name) {
   document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
   const mask = el(`<div class="modal-mask" data-plugin-modal>
     <div class="modal-box">
       <div class="modal-head">
-        <div><h2 id="pm-title">插件配置</h2><div class="muted" id="pm-sub"></div></div>
+        <div><h2 id="pm-title">${esc(name)}</h2><div class="muted" id="pm-sub"></div></div>
         <button class="btn" data-close>关闭</button>
       </div>
+      <div id="pm-tabs" class="modal-tabs" style="padding:8px 20px 0;margin:0;border-bottom:1px solid var(--line)"></div>
       <div class="modal-body" id="pm-body"><span class="muted">加载插件详情…</span></div>
-      <div class="modal-foot" id="pm-foot" style="display:none">
+      <div class="modal-foot" id="pm-foot">
         <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="pm-pin"> <span class="muted">固定到左侧导航</span></label>
         <div class="row"><button class="btn primary" id="pm-save">保存修改</button><button class="btn" id="pm-reload">重新加载</button><span class="muted" id="pm-msg"></span></div>
       </div>
-    </div>
-  </div>`)
+    </div></div>`)
   document.body.appendChild(mask)
   const close = () => { mask.remove(); document.removeEventListener('keydown', onKey) }
   const onKey = (e) => { if (e.key === 'Escape') close() }
@@ -769,79 +818,184 @@ async function openPluginConfig(name) {
   mask.querySelector('[data-close]').onclick = close
   document.addEventListener('keydown', onKey)
 
-  const body = mask.querySelector('#pm-body')
-  let detail = null, cfg = null, val = {}, schema = {}, props = {}
-  let dirtyKeys = new Set()
-  try { detail = await api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)) } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
+  const body = mask.querySelector('#pm-body'), tabsEl = mask.querySelector('#pm-tabs'), msgEl = mask.querySelector('#pm-msg')
+  let detail = null, cfg = null, val = {}, rootSpec = null, status = null
+  let tab = '', patch = {}, dirty = false
+  const markDirty = () => { dirty = true; msgEl.textContent = '有未保存的修改' }
+  try {
+    const [d, s] = await Promise.all([
+      api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)),
+      api('/api/dsh-host/plugin-status?ns=' + encodeURIComponent(name)).catch(() => null),
+    ])
+    detail = d; status = s
+  } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
   mask.querySelector('#pm-title').textContent = name
   mask.querySelector('#pm-sub').textContent = [detail.version ? 'v' + detail.version : '', detail.description || ''].filter(Boolean).join(' · ')
   cfg = detail.config || null
   val = (cfg && cfg.value) || {}
-  schema = (cfg && cfg.schema) || {}
-  props = schema.properties || {}
-  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
-
-  if (!cfg) {
-    body.innerHTML = `<div class="card"><div class="row" style="gap:8px"><code>${esc(detail.name)}</code>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}</div></div><div class="muted" style="margin-top:10px">该插件没有可在控制台编辑的配置节（settings 未注册）。</div>`
-    return
-  }
-  mask.querySelector('#pm-foot').style.display = 'flex'
+  rootSpec = cfg && cfg.schema && cfg.schema.uid ? resolveCordisNode(cfg.schema, cfg.schema.uid) : null
+  const rootFields = (rootSpec && rootSpec.fields) || []
   const pin = mask.querySelector('#pm-pin')
   if (Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')) pin.checked = val.sidebarPanel === true
   else { pin.disabled = true; pin.parentElement.querySelector('span').textContent = '固定到左侧导航（该插件不支持）' }
 
-  const keys = (() => { const k = Object.keys(props).length ? Object.keys(props) : Object.keys(val); return k.filter((x) => x !== 'sidebarPanel' || Object.keys(val).length === 0) })()
-  const draw = () => {
-    const filter = (mask.querySelector('#pm-filter')?.value || '').trim().toLowerCase()
-    const shown = keys.filter((k) => !filter || k.toLowerCase().includes(filter) || String(props[k]?.title || '').toLowerCase().includes(filter) || String(props[k]?.description || '').toLowerCase().includes(filter))
-    body.innerHTML = `
-      <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <div class="row" style="gap:8px"><code>${esc(cfg.ns)}</code>${cfg.revision !== undefined ? `<span class="muted">rev ${esc(cfg.revision)}</span>` : ''}<span class="muted">共 ${keys.length} 项配置</span></div>
-        <input id="pm-filter" placeholder="搜索配置项…" value="${esc(mask.querySelector('#pm-filter')?.value || '')}" style="width:220px">
-      </div>
-      <div id="pm-rows">${shown.length ? shown.map((k) => {
-        const v = val[k], prop = props[k] || {}
-        const title = prop.title || k
-        const desc = prop.description || ''
-        const isBool = typeof v === 'boolean' || prop.type === 'boolean'
-        const isNum = typeof v === 'number' || prop.type === 'number'
-        const sval = isObj(v) || Array.isArray(v) ? JSON.stringify(v, null, 2) : String(v ?? '')
-        const ctrl = isBool
-          ? `<input type="checkbox" data-cfgkey="${esc(k)}" ${v ? 'checked' : ''}>`
-          : (isObj(v) || Array.isArray(v) || sval.length > 70
-            ? `<textarea data-cfgkey="${esc(k)}" rows="3" style="width:100%">${esc(sval)}</textarea>`
-            : `<input type="${isNum ? 'number' : 'text'}" data-cfgkey="${esc(k)}" value="${esc(sval)}" style="width:100%">`)
-        return `<div class="card" style="margin-bottom:8px;padding:10px 12px">
-          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
-            <div style="min-width:0"><div style="font-weight:600">${esc(title)}${prop.type === 'boolean' ? '' : ''} <code class="muted" style="font-weight:400">${esc(k)}</code>${prop.type ? ` <span class="badge">${esc(prop.type)}</span>` : ''}</div>${desc ? `<div class="muted" style="margin-top:2px;white-space:pre-wrap">${esc(desc)}</div>` : ''}</div>
-            <div style="flex:0 0 46%;max-width:46%">${ctrl}</div>
-          </div></div>`
-      }).join('') : '<div class="muted">没有匹配的配置项</div>'}</div>`
-    body.querySelectorAll('[data-cfgkey]').forEach((inp) => inp.oninput = inp.onchange = () => { dirtyKeys.add(inp.getAttribute('data-cfgkey')); const m = mask.querySelector('#pm-msg'); if (m) m.textContent = dirtyKeys.size ? `有 ${dirtyKeys.size} 项已修改` : '' })
-    const flt = mask.querySelector('#pm-filter'); if (flt) flt.oninput = () => { const pos = flt.selectionStart; draw(); const f2 = mask.querySelector('#pm-filter'); f2.focus(); try { f2.setSelectionRange(pos, pos) } catch {} }
+  const hasRegions = !!val.regions
+  const TABS = hasRegions
+    ? [{ id: 'account', label: '账号' }, { id: 'model', label: '模型' }, { id: 'ability', label: '能力' }, { id: 'diag', label: '诊断' }, { id: 'sdk', label: 'SDK' }]
+    : [{ id: 'ability', label: '配置' }, { id: 'diag', label: '诊断' }]
+  tab = TABS[0].id
+  const setField = (path, value) => {
+    const parts = path.split('.')
+    let cur = patch
+    for (let i = 0; i < parts.length - 1; i++) cur = cur[parts[i]] = cur[parts[i]] || {}
+    cur[parts[parts.length - 1]] = value
+    dirty = true
   }
-  draw()
+  const getVal = (path) => {
+    const parts = path.split('.'); let cur = patch
+    for (const p of parts) { if (cur == null || !(p in cur)) return undefined; cur = cur[p] }
+    return cur
+  }
+  const readPath = (path) => {
+    const p = getVal(path); if (p !== undefined) return p
+    let cur = val
+    for (const k of path.split('.')) { if (cur == null) return undefined; cur = cur[k] }
+    return cur
+  }
+
+  function draw() {
+    tabsEl.innerHTML = TABS.map((t) => `<button class="${t.id === tab ? 'on' : ''}" data-pmtab="${t.id}">${esc(t.label)}</button>`).join('')
+    tabsEl.querySelectorAll('[data-pmtab]').forEach((b) => b.onclick = () => { tab = b.dataset.pmtab; draw() })
+    if (tab === 'account') drawAccount()
+    else if (tab === 'model') drawModel()
+    else if (tab === 'diag') drawDiag()
+    else drawAbility(tab === 'sdk' ? 'SDK' : null)
+  }
+
+  function drawAccount() {
+    const regions = val.regions || {}
+    const cn = regions.cn || {}, gl = regions.global || {}
+    const cnPool = cn.pool || {}, glPool = gl.pool || {}
+    const accounts = (status && status.accounts) || []
+    const probes = (status && status.pool && status.pool.probes) || {}
+    const rows = accounts.length ? accounts.map((a) => {
+      const pr = probes[a.id] || {}
+      const exp = a.tokenExpiresAt || a.expiresAtMs || 0
+      return `<tr><td><code>${esc(a.id)}</code></td><td>${esc(a.name || '')}</td><td>${esc(a.uid || a.edition || '')}</td>
+        <td>${exp ? new Date(exp).toLocaleString() : '—'}</td><td>${esc(pr.outcome || '—')}</td></tr>`
+    }).join('') : '<tr><td colspan="5" class="muted">无账号信息</td></tr>'
+    body.innerHTML = `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">区域开关</h3>
+      <div class="row" style="gap:16px">
+        <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.enabled" ${cn.enabled !== false ? 'checked' : ''}> 国内版（workbuddy）</label>
+        <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.global.enabled" ${gl.enabled !== false ? 'checked' : ''}> 国际版（workbuddy-global）</label>
+      </div></div>
+      <div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">账号池（国内版）</h3>
+        <div class="row" style="gap:16px">
+          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.enabled" ${cnPool.enabled ? 'checked' : ''}> 启用账号池 · 自动挑号</label>
+          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.autoCheckin" ${cnPool.autoCheckin ? 'checked' : ''}> 每天自动签到</label>
+          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.refreshCredentials" ${cnPool.refreshCredentials !== false ? 'checked' : ''}> 自动刷新即将过期的登录</label>
+          <label class="row" style="gap:6px"><input type="checkbox" data-acct="regions.cn.pool.growthRedeem" ${cnPool.growthRedeem ? 'checked' : ''}> 自动兑换成长奖励</label>
+        </div></div>
+      <div class="card"><h3 style="margin:0 0 8px">账号列表（脱敏 · ${accounts.length}）</h3>
+        <table><thead><tr><th>ID</th><th>昵称</th><th>UID / Edition</th><th>令牌到期</th><th>探测状态</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    body.querySelectorAll('[data-acct]').forEach((inp) => inp.onchange = () => { setField(inp.dataset.acct, inp.checked === true); markDirty() })
+  }
+
+  function drawModel() {
+    const regions = val.regions || {}
+    const rk = regions.cn ? 'cn' : Object.keys(regions)[0]
+    const reg = regions[rk] || {}
+    const cat = Array.isArray(reg.lastCatalog) ? reg.lastCatalog : []
+    const st = { page: 1, size: 15, q: '' }
+    const render = () => {
+      const q = st.q.toLowerCase()
+      const filtered = cat.filter((m) => !q || String(m.id).toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q))
+      const page = slicePage(filtered, st)
+      const box = body.querySelector('#pm-model-box')
+      if (!box) return
+      box.innerHTML = `<div class="row" style="margin-bottom:8px">
+          <input id="pm-model-q" placeholder="搜索模型 ID / 名称" value="${esc(st.q)}" style="width:220px">
+          <label class="row" style="gap:6px"><input type="checkbox" data-mreg="autoRefreshMultipliers" ${reg.autoRefreshMultipliers !== false ? 'checked' : ''}> 自动刷新倍率</label>
+          <select data-mreg="multiplierRefreshHours">${[1,3,6,12,24].map((h) => `<option value="${h}" ${Number(reg.multiplierRefreshHours ?? 6) === h ? 'selected' : ''}>每 ${h} 小时</option>`).join('')}</select>
+          <span class="muted">共 ${cat.length} 个模型 · 免费 ${cat.filter((m) => Number(m.creditMultiplier) === 0).length} 个</span></div>
+        <table><thead><tr><th>模型 ID</th><th>名称</th><th>倍率</th><th>上下文</th><th>启用</th><th>图片</th></tr></thead><tbody>${page.map((m, i) => {
+          const idx = (st.page - 1) * st.size + i
+          const mult = m.creditMultiplier === undefined ? '—' : Number(m.creditMultiplier) === 0 ? '<span class="badge ok">免费 0</span>' : 'x' + m.creditMultiplier
+          const enabled = (reg.enabledModelIds || []).length === 0 || reg.enabledModelIds.includes(m.id)
+          return `<tr><td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 70))}</td><td>${mult}</td><td>${esc(m.contextWindow || '')}</td>
+            <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="enabled" ${enabled ? 'checked' : ''}></td>
+            <td><input type="checkbox" data-model-idx="${idx}" data-model-flag="image" ${(reg.imageModelIds || []).includes(m.id) ? 'checked' : ''}></td></tr>`
+        }).join('') || '<tr><td colspan="6" class="muted">无模型</td></tr>'}</tbody></table>
+        ${pagerHtml(st, filtered.length)}`
+      bindPager(box, st, render)
+      const qEl = box.querySelector('#pm-model-q'); qEl.oninput = (e) => { st.q = e.target.value; st.page = 1; render(); const n = box.querySelector('#pm-model-q'); n.focus(); try { n.setSelectionRange(st.q.length, st.q.length) } catch {} }
+      box.querySelectorAll('[data-mreg]').forEach((inp) => inp.onchange = () => { let v = inp.type === 'checkbox' ? inp.checked === true : Number(inp.value); setField(`regions.${rk}.${inp.dataset.mreg}`, v); markDirty() })
+      box.querySelectorAll('[data-model-idx]').forEach((inp) => inp.onchange = () => {
+        const m = filtered[(st.page - 1) * st.size + Number(inp.dataset.modelIdx)]
+        if (!m) return
+        const key = inp.dataset.modelFlag === 'enabled' ? 'enabledModelIds' : 'imageModelIds'
+        const list = (readPath(`regions.${rk}.${key}`) || []).slice()
+        const pos = list.indexOf(m.id)
+        if (inp.checked && pos < 0) list.push(m.id)
+        else if (!inp.checked && pos >= 0) list.splice(pos, 1)
+        setField(`regions.${rk}.${key}`, list); markDirty()
+      })
+    }
+    body.innerHTML = `<div id="pm-model-box"></div>`
+    render()
+  }
+
+  let cfgFilter = ''
+  function drawAbility(catOnly) {
+    const fields = rootFields.filter((f) => f.key !== 'sidebarPanel')
+    const q = cfgFilter.trim().toLowerCase()
+    const allowed = (key) => !hasRegions || CFG_CATEGORY(key) !== '账号'
+    const list = fields.filter((f) => (!catOnly || CFG_CATEGORY(f.key) === catOnly) && allowed(f.key) &&
+      (!q || f.key.toLowerCase().includes(q) || String(f.meta?.title || '').toLowerCase().includes(q) || String(f.meta?.description || '').toLowerCase().includes(q)))
+    const cats = hasRegions ? ['常用', '高级', 'SDK'] : ['账号', '常用', '高级', 'SDK']
+    body.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <div class="row" style="gap:6px">${cats.map((c) => `<button class="btn ${catOnly === c ? 'primary' : ''}" data-pmcat="${c}">${c}</button>`).join('')}
+        <span class="muted">共 ${list.length} 项 · Cordis ${cfg?.schema?.uid ? 'uid=' + cfg.schema.uid + ', refs=' + Object.keys(cfg.schema.refs || {}).length : '未注册'}</span></div>
+        <input id="pm-cfg-filter" placeholder="搜索配置项…" value="${esc(cfgFilter)}" style="width:220px"></div>
+      <div id="pm-ability-rows">${list.map((f) => cordisControl(f, readPath(f.key), f.key)).join('') || '<div class="muted">没有匹配的配置项</div>'}</div>`
+    body.querySelectorAll('[data-pmcat]').forEach((b) => b.onclick = () => { catOnly = b.dataset.pmcat; drawAbility(catOnly) })
+    const apply = () => {
+      body.querySelectorAll('[data-cfgpath]').forEach((inp) => {
+        const path = inp.dataset.cfgpath, t = inp.dataset.cfgtype
+        let v
+        if (t === 'boolean') v = inp.checked === true
+        else if (t === 'number') v = Number(inp.value)
+        else if (t === 'json') { try { v = JSON.parse(inp.value || '{}') } catch { toast(`配置项 ${path} JSON 格式错误`); return } }
+        else v = inp.value
+        setField(path, v)
+      })
+      markDirty()
+    }
+    body.querySelectorAll('[data-cfgpath]').forEach((inp) => inp.oninput = inp.onchange = apply)
+    const flt = body.querySelector('#pm-cfg-filter')
+    flt.oninput = () => { apply(); cfgFilter = flt.value; drawAbility(catOnly); const n = body.querySelector('#pm-cfg-filter'); n.focus(); try { n.setSelectionRange(n.value.length, n.value.length) } catch {} }
+  }
+
+  function drawDiag() {
+    const stR = (cfg && cfg.schema) ? `Cordis schema uid=${cfg.schema.uid || '—'}，refs=${Object.keys(cfg.schema.refs || {}).length}` : '无 settings 命名空间'
+    const regInfo = Object.entries((status && status.regions) || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td><td>${(v.models || []).length}</td><td>${v.freeCount || 0}</td><td>${v.autoRefreshMultipliers ? v.multiplierRefreshHours + 'h' : '关'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">无区域数据</td></tr>'
+    body.innerHTML = `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 6px">运行时诊断</h3>
+      <div class="row" style="gap:10px"><span class="badge">${esc(stR)}</span><span class="badge">revision ${esc(cfg?.revision ?? '—')}</span>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}</div>
+      <div class="muted" style="margin-top:6px">内嵌 DSH 运行时不挂载独立 webServer，插件卡片数据由 <code>/api/dsh-host/plugin-status</code> 提供；shim 异常见 <code>data/dsh-host/dsh-runtime.log</code>。</div></div>
+      <div class="card"><h3 style="margin:0 0 6px">区域模型概览</h3><table><thead><tr><th>区域</th><th>状态</th><th>模型数</th><th>免费</th><th>倍率刷新</th></tr></thead><tbody>${regInfo}</tbody></table></div>`
+  }
 
   const save = async () => {
-    if (!dirtyKeys.size) { toast('没有改动'); return }
-    const patch = {}
-    for (const inp of body.querySelectorAll('[data-cfgkey]')) {
-      const k = inp.getAttribute('data-cfgkey'); if (!dirtyKeys.has(k)) continue
-      const orig = val[k]
-      if (inp.type === 'checkbox') { patch[k] = inp.checked === true; continue }
-      const cur = inp.value
-      if (isObj(orig) || Array.isArray(orig)) { try { patch[k] = JSON.parse(cur || 'null') } catch { toast(`配置项 ${k} 不是合法 JSON`); return } }
-      else if (typeof orig === 'number') patch[k] = Number(cur)
-      else patch[k] = cur
-    }
+    if (!cfg) { toast('该插件无配置节'); return }
+    if (!dirty) { toast('没有改动'); return }
     try {
       const r = await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch, expectedRevision: cfg.revision } })
-      toast('配置已保存'); dirtyKeys = new Set(); val = Object.assign({}, val, patch)
+      toast('配置已保存'); patch = {}; dirty = false; msgEl.textContent = '已保存'
       if (r && r.value) val = r.value
       if (r && r.revision !== undefined) cfg.revision = r.revision
-      mask.querySelector('#pm-msg').textContent = '已保存'
       loadPinnedPlugins()
-    } catch (e) { toast('保存失败：' + e.message); mask.querySelector('#pm-msg').textContent = '保存失败：' + e.message }
+      return openPluginConfig(name)
+    } catch (e) { toast('保存失败：' + e.message); msgEl.textContent = '保存失败：' + e.message }
   }
   mask.querySelector('#pm-save').onclick = save
   mask.querySelector('#pm-reload').onclick = () => { mask.remove(); document.removeEventListener('keydown', onKey); openPluginConfig(name) }
@@ -849,10 +1003,10 @@ async function openPluginConfig(name) {
     try {
       await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch: { sidebarPanel: pin.checked === true } } })
       val.sidebarPanel = pin.checked === true
-      toast(pin.checked ? '已固定到左侧导航' : '已从左侧导航取消固定')
-      loadPinnedPlugins()
+      toast(pin.checked ? '已固定到左侧导航' : '已从左侧导航取消固定'); loadPinnedPlugins()
     } catch (e) { pin.checked = !pin.checked; toast(e.message) }
   }
+  draw()
 }
 
 // ---------------- 自研插件配置弹窗（每行「配置」按钮触发，居中大弹窗） ----------------
