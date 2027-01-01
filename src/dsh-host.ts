@@ -144,7 +144,7 @@ export function installBundle(name: string, spec?: string): { ok: boolean; error
     pkg.dependencies[name] = spec || name + '@latest'
     writeProfilePkg(pkg)
     const installSpec = spec || name + '@latest'
-    const r = spawnSync('npm', ['install', installSpec, '--no-audit', '--no-fund', '--ignore-scripts'], {
+    const r = spawnSync('npm', ['install', installSpec, '--legacy-peer-deps', '--no-audit', '--no-fund', '--ignore-scripts'], {
       cwd: dshProfileDir(), timeout: 300000, env: { ...process.env },
     })
     if (r.status !== 0) {
