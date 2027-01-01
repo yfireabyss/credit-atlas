@@ -105,6 +105,15 @@ export function initSchema(): void {
     model_id TEXT NOT NULL,
     PRIMARY KEY (public_id, ord)
   )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS inhouse_plugins (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT '',
+    installed_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key_id TEXT NOT NULL DEFAULT '',

@@ -64,3 +64,7 @@
 - `/v1/models` 先列 public models（`exposed=true` 才列），再列旧式 platform / DSH 单模型声明并去重；对外响应仍不含 provider。
 - `/v1/chat/completions` 命中 public model 时按 `routes` 顺序逐个调用 `llm.stream`：某候选未输出前失败自动换下一个；全部失败返回 `503 {"error":{"message":"模型暂时无法使用","code":"model_unavailable"}}`。流式已开始输出后无法回退，按 SSE 错误收尾。
 - 模型管理页：对外模型列表、自动挡按钮、候选链编辑器（添加/上移/下移/移除、自定义显示名、删除）。
+
+## 两套插件管理器
+- **DSH 兼容插件管理器**（`/api/dsh-market` + `/api/dsh-host/*`）：上游 DSH 官方插件市场，安装到嵌入 DSH profile。
+- **自研插件管理器**（`/api/inhouse-market` + `/api/inhouse-plugins/*`）：上游为本仓库 `plugins/` 目录（`plugins/<id>/plugin.json` 清单，独立版本线）；支持市场扫描、安装、启用/停用、更新（对比版本）、卸载；安装副本落 `DATA_DIR/plugins/<id>/`，状态表 `inhouse_plugins`。前端顶级栏目「DSH 插件管理」「自研插件管理」并列。

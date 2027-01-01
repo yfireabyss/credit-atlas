@@ -20,6 +20,7 @@ import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
 import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
+import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -495,6 +496,50 @@ export function buildApp(): FastifyInstance {
     } catch (e: any) {
       reply.code(502); return { error: '插件市场索引不可达: ' + e.message }
     }
+  })
+
+  // ---- 自研插件管理器（上游 = 仓库 plugins/ 目录） ----
+  app.get('/api/inhouse-market', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: inhouseMarketView() }
+  })
+  app.get('/api/inhouse-plugins', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listInstalledInhouse() }
+  })
+  app.post('/api/inhouse-plugins/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = installInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true, version: r.version }
+  })
+  app.post('/api/inhouse-plugins/update', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = updateInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '更新失败' } }
+    return { ok: true, version: r.version }
+  })
+  app.post('/api/inhouse-plugins/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = removeInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '卸载失败' } }
+    return { ok: true }
+  })
+  app.post('/api/inhouse-plugins/toggle', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = toggleInhousePlugin(String(b.id || ''), b.enabled === true)
+    if (!r.ok) { reply.code(400); return { error: r.error || '操作失败' } }
+    return { ok: true }
   })
 
   // ---- /v1 网关 ----

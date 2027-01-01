@@ -47,3 +47,12 @@
 - 倍率：`model_rates`（`username=''` 全局，否则用户级）；`/v1/models` 返回 `credit_multiplier`。
 - Wiki：`wiki_pages.visibility` ∈ `public` / `admin` / `superadmin`；越级 403。
 - 网关 `/v1/*`：OpenAI Chat Completions（SSE）、Responses、Messages、Search、Models；**不含 Ollama / MCP**。
+
+## 自研插件开发与发布规约（0.3.0）
+
+- **两套插件管理器并行、互不影响**：
+  - **DSH 兼容插件管理器**：上游 = DSH 官方插件市场（`/api/dsh-market`、`/api/dsh-host/*`，前端顶级栏目「DSH 插件管理」），只放行模型接入类插件。
+  - **自研插件管理器**：上游 = **本仓库 `plugins/` 目录**（`/api/inhouse-market`、`/api/inhouse-plugins/*`，前端顶级栏目「自研插件管理」）。
+- **自研插件目录布局**：每个插件单独一个目录 `plugins/<插件id>/`，目录内必须有 `plugin.json`（`{id,name,version,description,entry}`）。每个插件**独立版本号、独立开发线**，不再与核心同一条版本线。
+- **发布途径**：自研插件的发布 = 把插件源码更新到本仓库 `plugins/<插件id>/`（随核心仓库提交/推送）；部署端通过「自研插件管理」页或 API 安装/更新（安装副本落 `DATA_DIR/plugins/<插件id>/`，状态记 SQLite `inhouse_plugins`）。
+- 更新只更新自研插件目录下的插件文件，核心代码的更新仍走核心发版流程；两者互不绑定。
