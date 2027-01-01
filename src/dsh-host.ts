@@ -140,14 +140,16 @@ export function installBundle(name: string, spec?: string): { ok: boolean; error
     const bundles: string[] = Array.isArray(pkg.dsh.profile.bundles) ? pkg.dsh.profile.bundles : []
     if (!bundles.includes(name)) bundles.push(name)
     pkg.dsh.profile.bundles = bundles
-    pkg.dependencies[name] = spec || name
+    // npm 安装规格：显式版本写 name@version，否则写 name@latest（直接写 name 会变成 name@name 触发 notarget）
+    pkg.dependencies[name] = spec || name + '@latest'
     writeProfilePkg(pkg)
     const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts'], {
       cwd: dshProfileDir(), timeout: 300000, env: { ...process.env },
     })
     if (r.status !== 0) {
-      // 回滚 profile 清单
+      // 回滚 profile 清单与 node_modules（避免残留半成品）
       fs.writeFileSync(path.join(dshProfileDir(), 'package.json'), prev, 'utf8')
+      try { fs.rmSync(path.join(dshProfileDir(), 'node_modules', name), { recursive: true, force: true }) } catch { /* ignore */ }
       const err = (r.stderr || r.stdout || '').toString().trim().split('\n').slice(-3).join(' | ')
       return { ok: false, error: `安装失败: ${err || 'npm install 返回非零'}` }
     }
