@@ -131,3 +131,16 @@ input:focus,select:focus,textarea:focus{outline:2px solid #c9d8ff;outline-offset
   .content{padding:12px 12px 24px}
   .tab-actions{display:none}
 }
+
+/* 登录页视觉升级 */
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;gap:64px;padding:32px;background:linear-gradient(135deg,#0c1a35 0%,#172b57 45%,#f3f5f8 45%,#f3f5f8 100%)}
+.login-hero{color:#fff;max-width:360px}
+.login-logo span{display:inline-flex;width:52px;height:52px;align-items:center;justify-content:center;border-radius:14px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);font-size:28px;font-weight:800;color:#fff;box-shadow:0 8px 24px rgba(29,91,255,.35)}
+.login-hero h1{margin:18px 0 6px;font-size:34px;letter-spacing:-.5px}
+.login-hero p{margin:0;color:#b8c7e8;font-size:14px;line-height:1.7}
+.login-feat{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}
+.login-feat span{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);padding:6px 10px;border-radius:20px;font-size:12px}
+.login{max-width:400px;width:100%;margin:0;padding:28px 30px;box-shadow:0 18px 48px rgba(12,26,53,.16);border-radius:14px}
+.login h2{margin:0 0 4px;font-size:22px}
+.login .field{margin-bottom:12px}
+.login .field input{padding:10px 12px}

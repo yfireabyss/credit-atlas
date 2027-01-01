@@ -473,3 +473,5 @@ export async function stopDshRuntime(): Promise<void> {
   settingsRef = null
   state = { status: 'idle' }
 }
+
+export function getDshRuntimeHome(): string { return path.dirname(path.dirname(dshProfileDir())) }

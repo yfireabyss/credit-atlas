@@ -20,6 +20,7 @@ import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, 
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
 import { handlePluginRoute, getShimRoutes } from './webserver-shim.js'
+import { startTraeOAuth, pollTraeOAuth } from './trae-oauth.js'
 import { getSecurityConfig, saveSecurityConfig, checkIp, checkGuardrails, redactPii, assertSafeOutboundUrl, listWebhooks, saveWebhook, deleteWebhook, emitWebhook } from './guard.js'
 import { bumpDaily, latencyPercentiles, requestId } from './usage.js'
 import { anthropicToOpenAI, responsesToOpenAI, openAIToAnthropic, openAIToResponses } from './relay-translate.js'
@@ -884,6 +885,22 @@ export function buildApp(): FastifyInstance {
       }
     } catch { /* ignore */ }
     return out
+  })
+
+  // ---- Trae 原生 PKCE 登录（弥补内嵌运行时无 Trae OAuth 路由） ----
+  app.post('/api/dsh-host/trae-oauth/start', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return startTraeOAuth(String((req.body as any)?.region || 'cn'))
+  })
+  app.post('/api/dsh-host/trae-oauth/poll', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    try {
+      const { getDshRuntimeHome } = await import('./dsh-runtime.js')
+      return await pollTraeOAuth(String(b.loginId || ''), String(b.callbackUrl || ''), getDshRuntimeHome())
+    } catch (e: any) { return { state: 'error', error: String(e?.message || e).slice(0, 300) } }
   })
 
   app.get('/api/dsh-host/plugin-detail', async (req, reply) => {

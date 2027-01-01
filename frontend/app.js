@@ -6,26 +6,50 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 
 // ---------------- 登录 ----------------
 function renderLogin() {
-  $('#app').innerHTML = ''
-  const box = el(`<div class="card login">
-    
-    <p class="sub">Atlas Gateway · 统一账号与模型控制台（0.3.0）</p>
-    <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username" value="admin"></div>
-    <div class="field"><label>密码</label><input id="lg-p" type="password" autocomplete="current-password"></div>
-    <div class="row"><button class="btn primary" id="lg-btn">登录</button><span class="muted" id="lg-msg"></span></div>
-    <div class="muted" id="lg-boot" style="margin-top:10px"></div></div>`)
-  $('#app').appendChild(box)
-  api('/api/bootstrap/status').then((st) => {
-    if (!st.done) $('#lg-boot').textContent = '首次部署：请用初始管理员 admin / admin@123 登录，登录后必须修改初始口令。'
-  }).catch(() => {})
-  $('#lg-btn').onclick = async () => {
+  $('#app').innerHTML = `<div class="login-wrap">
+    <div class="login-hero">
+      <div class="login-logo"><span>A</span></div>
+      <h1>Atlas Gateway</h1>
+      <p>统一账号与模型控制台 · 智能路由与额度管理</p>
+      <div class="login-feat"><span>✓ 多平台账号池</span><span>✓ 候选链故障转移</span><span>✓ 实时用量与审计</span></div>
+    </div>
+    <div class="card login" id="lg-card">
+      <h2>登录控制台</h2>
+      <p class="sub">请输入管理员账号与密码</p>
+      <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username" value="admin" placeholder="admin"></div>
+      <div class="field"><label>密码</label><input id="lg-p" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
+      <label class="row" style="gap:6px;margin:2px 0 12px;cursor:pointer;font-size:13px">
+        <input type="checkbox" id="lg-remember" checked> 15 天内免密登录
+      </label>
+      <button class="btn primary" id="lg-btn" style="width:100%;padding:10px">登 录</button>
+      <div class="muted" id="lg-msg" style="margin-top:8px;min-height:18px"></div>
+      <div class="muted" id="lg-boot" style="margin-top:4px"></div>
+    </div></div>`
+  const doLogin = async () => {
+    const msg = $('#lg-msg'); msg.textContent = ''
     try {
       const r = await api('/api/login', { method: 'POST', body: { username: $('#lg-u').value.trim(), password: $('#lg-p').value } })
       state.token = r.token; localStorage.setItem('ca_token', r.token)
+      if ($('#lg-remember').checked) {
+        localStorage.setItem('ca_remember_until', String(Date.now() + 15 * 86400 * 1000))
+        localStorage.setItem('ca_remember_user', $('#lg-u').value.trim())
+      } else {
+        localStorage.removeItem('ca_remember_until'); localStorage.removeItem('ca_remember_user')
+      }
       if (r.mustChangePassword) return renderChangePassword()
       await boot()
-    } catch (e) { $('#lg-msg').textContent = e.message || '登录失败' }
+    } catch (e) { msg.textContent = e.message || '登录失败' }
   }
+  $('#lg-btn').onclick = doLogin
+  $('#lg-u').onkeydown = $('#lg-p').onkeydown = (e) => { if (e.key === 'Enter') doLogin() }
+  api('/api/bootstrap/status').then((st) => {
+    if (!st.done) $('#lg-boot').textContent = '首次部署：请用初始管理员 admin / admin@123 登录，登录后必须修改初始口令。'
+  }).catch(() => {})
+  // 15 天免密： remembered token + 未过期直接进控制台
+  try {
+    const until = Number(localStorage.getItem('ca_remember_until') || 0)
+    if (until > Date.now() && state.token) boot()
+  } catch {}
 }
 
 // ---------------- 首次登录强制改密 ----------------
@@ -848,6 +872,26 @@ async function openPluginConfig(name) {
         <table><thead><tr><th>ID</th><th>昵称</th><th>版本/域名</th><th>令牌到期</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
     body.querySelector('#pm-region').onchange = async (e) => { region = e.target.value; await loadUsage(); draw() }
     body.querySelector('#pm-login').onclick = async () => {
+      if (isTrae) {
+        let r
+        try { r = await api('/api/dsh-host/trae-oauth/start', { method: 'POST', body: { region } }) }
+        catch (e) { toast('发起登录失败：' + e.message); return }
+        const m = openModal('Trae 扫码 / 手机号登录', `<div class="muted" style="margin-bottom:8px">打开下方链接完成 Trae 授权，登录后把浏览器地址栏整条回调链接粘贴到下方，点「提交授权码」。</div>
+          <div style="word-break:break-all;padding:8px;background:var(--line-soft);border-radius:6px"><a href="${esc(r.verificationUri)}" target="_blank">${esc(r.verificationUri)}</a></div>
+          <div class="field" style="margin-top:10px"><label>回调链接（含 authCodeInfo）</label><textarea id="tr-cb" rows="3" style="width:100%" placeholder="http://127.0.0.1:1/authorize?..."></textarea></div>
+          <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>提交授权码</button></div>`, { width: '680px' })
+        m.body.querySelector('[data-c]').onclick = m.close
+        m.body.querySelector('[data-ok]').onclick = async () => {
+          const cb = m.body.querySelector('#tr-cb').value.trim()
+          if (!cb) { toast('请粘贴回调链接'); return }
+          try {
+            const p = await api('/api/dsh-host/trae-oauth/poll', { method: 'POST', body: { loginId: r.loginId, callbackUrl: cb } })
+            if (p.state === 'done') { m.close(); toast('授权成功：' + (p.account.accountName || p.account.userId)); await loadUsage(); draw() }
+            else toast('授权失败：' + (p.error || '未知'))
+          } catch (e) { toast('授权失败：' + e.message) }
+        }
+        return
+      }
       const r = await action('oauth?action=start&region=' + region, {}, '发起登录')
       if (r && r.verificationUri) {
         const m = openModal('扫码 / 手机号登录', `<div class="muted" style="margin-bottom:8px">请在浏览器打开下方链接完成登录（或扫码）。登录成功后点「已完成登录」。</div>
