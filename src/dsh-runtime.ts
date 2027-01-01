@@ -371,19 +371,17 @@ export async function startDshRuntime(): Promise<DshState> {
     ctxRef = ctx
     llmRef = ctx.get?.('llm') || null
     settingsRef = ctx.get?.('settings') || null
-    // 宿主 logger 诊断输出：注册 exporter 把插件（trae/wb shim）error/warn 落到进程 stdout
+    // 宿主 logger 诊断输出：注册 exporter，把全部日志落 DATA_DIR/dsh-runtime.log（含 trae/wb shim 的 error/warn 与堆栈）
     try {
       const logger = ctx.get?.('logger')
       if (logger && typeof logger.exporter === 'function') {
+        const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
           colors: 0,
           export: (message: any) => {
             try {
               const text = typeof message === 'string' ? message : JSON.stringify(message)
-              const low = String(text)
-              if (/error|warn|shim request failed|upstream stream failed|Internal shim error/i.test(low)) {
-                console.error('[dsh] ' + low.slice(0, 1500))
-              }
+              fs.appendFileSync(logFile, String(text).slice(0, 4000) + '\n')
             } catch { /* ignore */ }
           },
         })
