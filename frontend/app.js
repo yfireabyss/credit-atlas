@@ -363,7 +363,7 @@ addPage('models', '模型管理', async (main) => {
     </div>
     <div id="md-sub"></div>`
 
-  const view = { tab: 'pub', q: '', status: '', page: 1, size: 15, pub: [], dsh: [], platform: [], free: [] }
+  const view = { tab: 'pub', q: '', status: 'exposed', page: 1, size: 15, pub: [], dsh: [], platform: [], free: [] }
   const sub = $('#md-sub')
   async function reloadAll() {
     try {
@@ -394,13 +394,13 @@ addPage('models', '模型管理', async (main) => {
     sub.innerHTML = `<div class="card">
       <div class="row" style="margin-bottom:8px">
         <input id="md-q" placeholder="搜索对外 ID / 显示名" value="${esc(view.q)}" style="width:240px">
-        <select id="md-status"><option value="">全部状态</option><option value="exposed" ${view.status === 'exposed' ? 'selected' : ''}>已声明</option><option value="hidden" ${view.status === 'hidden' ? 'selected' : ''}>未声明</option><option value="free" ${view.status === 'free' ? 'selected' : ''}>免费·自动</option></select>
+        <select id="md-status"><option value="exposed" ${view.status === 'exposed' ? 'selected' : ''}>已声明（默认）</option><option value="hidden" ${view.status === 'hidden' ? 'selected' : ''}>未声明</option><option value="free" ${view.status === 'free' ? 'selected' : ''}>免费·自动</option><option value="" ${view.status === '' ? 'selected' : ''}>全部</option></select>
         <span class="muted">共 ${all.length} 个国内模型</span>
       </div>
       <table><thead><tr><th>对外 ID</th><th>显示名</th><th>国内候选链（按序）</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((pm) => `<tr data-pub-row="${esc(pm.id)}">
         <td><code>${esc(pm.id)}</code>${pm.auto_source === 'free' ? ' <span class="badge ok">免费·自动</span>' : ''}${pm.manual_override ? ' <span class="badge">已手改</span>' : ''}</td>
         <td>${esc(pm.name)}</td>
-        <td>${pm.routes.filter((r) => isDomestic(r.provider)).map((r, i) => `<span class="badge">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') || '<span class="muted">无国内候选</span>'}</td>
+        <td>${pm.routes.filter((r) => isDomestic(r.provider)).map((r, i) => `<span class="badge prov-${esc(String(r.provider || '').replace(/[^a-zA-Z0-9_-]/g, '_'))}">${i + 1}. ${esc(routeLabel(r))}</span>`).join(' ') || '<span class="muted">无国内候选</span>'}</td>
         <td class="pub-state">${pm.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
         <td><button class="btn" data-pm-edit="${esc(pm.id)}">编辑</button>
           <button class="btn pub-toggle ${pm.exposed ? '' : 'primary'}" data-pm-toggle="${esc(pm.id)}" data-exposed="${pm.exposed ? '1' : '0'}">${pm.exposed ? '取消声明' : '声明'}</button>
@@ -421,14 +421,19 @@ addPage('models', '模型管理', async (main) => {
       try {
         await api('/api/public-models', { method: 'POST', body: { id: pm.id, name: pm.name, exposed: want, routes: pm.routes } })
         pm.exposed = want
-        const row = sub.querySelector(`[data-pub-row="${CSS.escape(pm.id)}"]`)
-        if (row) {
-          row.querySelector('.pub-state').innerHTML = want ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'
-          b.dataset.exposed = want ? '1' : '0'
-          b.textContent = want ? '取消声明' : '声明'
-          b.classList.toggle('primary', !want)
-        }
         toast(want ? '已声明' : '已取消声明')
+        // 默认「已声明」视图下，取消后立即从列表移除并联动上游表；不整页重绘、不滚顶
+        if (!want && view.status === 'exposed') drawPub()
+        else {
+          const row = sub.querySelector(`[data-pub-row="${CSS.escape(pm.id)}"]`)
+          if (row) {
+            row.querySelector('.pub-state').innerHTML = want ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'
+            b.dataset.exposed = want ? '1' : '0'
+            b.textContent = want ? '取消声明' : '声明'
+            b.classList.toggle('primary', !want)
+          }
+        }
+        await reloadAll()
       } catch (e) { toast(e.message); b.textContent = want ? '声明' : '取消声明' }
       finally { b.disabled = false }
     })
@@ -438,16 +443,22 @@ addPage('models', '模型管理', async (main) => {
     const dsh = view.dsh
     const page = slicePage(dsh, view)
     sub.innerHTML = `<div class="card"><h2 style="margin:0 0 6px">国内上游模型（DSH 运行时 · ${dsh.length}）</h2>
-      <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>图片</th><th>快捷声明</th></tr></thead><tbody>${page.map((m) => `<tr>
-        <td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 80))}</td><td>${esc(m.provider)}</td>
+      <table><thead><tr><th>模型 ID</th><th>名称</th><th>上游</th><th>上下文</th><th>图片</th><th>状态</th><th>操作</th></tr></thead><tbody>${page.map((m) => `<tr>
+        <td><code>${esc(m.id)}</code></td><td>${esc(String(m.name || '').slice(0, 80))}</td>
+        <td><span class="badge prov-${esc(String(m.provider || '').replace(/[^a-zA-Z0-9_-]/g, '_'))}">${esc(m.provider)}</span></td>
         <td>${m.contextWindow ? fmt(m.contextWindow) : '—'}${m.maxContextWindow && m.maxContextWindow !== m.contextWindow ? ' / 最大 ' + fmt(m.maxContextWindow) : ''}</td>
         <td>${m.supportsImages ? '<span class="badge ok">支持</span>' : '<span class="badge">—</span>'}</td>
-        <td><button class="btn primary" data-md-decl="${esc(m.provider)}|${esc(m.id)}">声明为 ${esc(m.id)}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">无国内上游模型</td></tr>'}</tbody></table>
+        <td>${m.exposed ? '<span class="badge ok">已声明</span>' : '<span class="badge">未声明</span>'}</td>
+        <td><button class="btn ${m.exposed ? 'danger' : 'primary'}" data-md-decl="${esc(m.provider)}|${esc(m.id)}" data-md-exposed="${m.exposed ? '1' : '0'}">${m.exposed ? '取消声明' : '声明为 ' + esc(m.id)}</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">无国内上游模型</td></tr>'}</tbody></table>
       ${pagerHtml(view, dsh.length)}</div>`
     sub.querySelectorAll('[data-md-decl]').forEach((b) => b.onclick = async () => {
       const [provider, id] = b.dataset.mdDecl.split('|')
       b.disabled = true; b.textContent = '声明中…'
-      try { await api('/api/public-models', { method: 'POST', body: { id, name: id, exposed: true, routes: [{ provider, model_id: id }] } }); toast('已声明 ' + id); reloadAll() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '声明' }
+      const want = b.dataset.mdExposed !== '1'
+      try {
+        await api('/api/public-models', { method: 'POST', body: { id, name: id, exposed: want, routes: [{ provider, model_id: id }] } })
+        toast(want ? '已声明 ' + id : '已取消声明 ' + id); await reloadAll()
+      } catch (e) { toast(e.message); b.disabled = false; b.textContent = want ? '声明' : '取消声明' }
     })
     bindPager(sub, view, drawUpstream)
   }

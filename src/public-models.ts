@@ -167,3 +167,23 @@ export function syncFreeModels(runtimeModels: any[], by = ''): { freeCount: numb
   }
   return { freeCount: free.length, created, updated, revoked, skipped, free }
 }
+
+/** 单一事实源：某 provider:model_id 是否有任一已声明的对外模型引用它。 */
+export function isModelDeclared(provider: string, modelId: string): boolean {
+  try {
+    const row = db().prepare(`SELECT 1 FROM public_model_routes r JOIN public_models p ON p.id = r.public_id
+      WHERE r.provider = ? AND r.model_id = ? AND p.exposed = 1 LIMIT 1`).get(provider, modelId)
+    return !!row
+  } catch { return false }
+}
+
+/** 将对外声明表的 exposed 状态全量同步到 dsh_model_exposure，供网关/上游视图共用。 */
+export function syncExposedFromPublicModels(by = ''): void {
+  const rows = db().prepare(`SELECT r.provider, r.model_id, MAX(p.exposed) AS exposed
+    FROM public_model_routes r JOIN public_models p ON p.id = r.public_id
+    GROUP BY r.provider, r.model_id`).all() as any[]
+  const now = nowIso()
+  const stmt = db().prepare(`INSERT INTO dsh_model_exposure (provider, model_id, exposed, updated_by, updated_at) VALUES (?,?,?,?,?)
+    ON CONFLICT(provider, model_id) DO UPDATE SET exposed=excluded.exposed, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
+  for (const r of rows) stmt.run(String(r.provider), String(r.model_id), Number(r.exposed) ? 1 : 0, by, now)
+}

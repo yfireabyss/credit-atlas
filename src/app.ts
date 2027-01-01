@@ -29,7 +29,7 @@ import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
 import { availabilityOverview, isModelAvailable, probeAvailability, resetAvailability, setModelAvailability, setAccountAvailability, markModelFailure, reapExpired, startRecoveryScheduler } from './availability.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
-import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel, syncFreeModels, freeModelsOf } from './public-models.js'
+import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel, syncFreeModels, freeModelsOf, isModelDeclared, syncExposedFromPublicModels } from './public-models.js'
 import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
 import { DEFAULT_ADMIN_PASS, bootstrapState, isBootstrapDone, setMustChangePassword } from './bootstrap.js'
 import { completeBootstrap } from './seed.js'
@@ -539,7 +539,7 @@ export function buildApp(): FastifyInstance {
       const { dshRuntimeStatus } = await import('./dsh-runtime.js')
       const st = dshRuntimeStatus()
       if (st.status === 'ready' && Array.isArray(st.models)) {
-        dsh = st.models.map((m: any) => ({ kind: 'dsh', id: String(m.id || m.model || ''), name: String(m.name || m.title || m.id), provider: String(m.provider || ''), exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')), multiplier: 1, contextWindow: Number(m.contextWindow || m.context_length || 128000), maxTokens: Number(m.maxTokens || 8192) }))
+        dsh = st.models.map((m: any) => ({ kind: 'dsh', id: String(m.id || m.model || ''), name: String(m.name || m.title || m.id), provider: String(m.provider || ''), exposed: isModelDeclared(String(m.provider || ''), String(m.id || m.model || '')), multiplier: 1, contextWindow: Number(m.contextWindow || m.context_length || 128000), maxTokens: Number(m.maxTokens || 8192) }))
       }
     } catch { /* ignore */ }
     return { platform, dsh }
@@ -607,6 +607,12 @@ export function buildApp(): FastifyInstance {
       const prev = getPublicModel(String(b.id || ''))
       const manual = prev && prev.auto_source === 'free' ? true : undefined
       const model = savePublicModel({ id: String(b.id || ''), name: b.name !== undefined ? String(b.name) : undefined, exposed: b.exposed !== undefined ? b.exposed === true : undefined, routes, manual_override: manual } as any, id.username)
+      // 单一事实源：对外声明变更后同步 dsh_model_exposure，杜绝「上游页仍显示已声明」
+      syncExposedFromPublicModels(id.username)
+      // 若本次为声明开/关，同步所有候选 provider:model_id 的放行态
+      if (b.exposed !== undefined && model?.routes) {
+        for (const r of model.routes) setDshModelExposed(String(r.provider || ''), String(r.model_id || ''), b.exposed === true, id.username)
+      }
       return { ok: true, model }
     } catch (e: any) { reply.code(400); return { error: e.message } }
   })
@@ -615,6 +621,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const ok = deletePublicModel(String((req.params as any).id))
     if (!ok) { reply.code(404); return { error: '对外模型不存在' } }
+    syncExposedFromPublicModels(id.username)
     return { ok: true }
   })
   app.post('/api/public-models/auto', async (req, reply) => {
@@ -704,7 +711,7 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     const { dshRuntimeStatus } = await import('./dsh-runtime.js')
     const st = dshRuntimeStatus()
-    return { status: st.status, models: (st.models || []).map((m: any) => ({ ...m, exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')) })) }
+    return { status: st.status, models: (st.models || []).map((m: any) => ({ ...m, exposed: isModelDeclared(String(m.provider || ''), String(m.id || m.model || '')) })) }
   })
   app.get('/api/dsh-market', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
