@@ -15,7 +15,10 @@
 #   bash deploy.sh --name test --status      # 查看该实例状态
 #   bash deploy.sh --list                   # 列出本机所有实例
 #   bash deploy.sh --rebuild                # 重建镜像（换基础镜像/依赖时用）
-#   bash deploy.sh --update                 # 拉取 GitHub 最新代码并重启（走镜像内加速源）
+#   bash deploy.sh --update                 # 拉取 GitHub 最新代码并重启（走镜像内加速源，**不动 data/**）
+#   bash deploy.sh --backup                 # 备份实例数据（data + .env + 源码快照）到 deploys/<实例>/backups/
+#   bash deploy.sh --restore <备份目录名>    # 从备份恢复 data 与 .env
+#   bash deploy.sh --fresh                  # 全新部署（先自动备份旧数据，再清空重建）
 set -euo pipefail
 
 # 探测本机对外 IPv4（部署地址自适应）：
@@ -40,6 +43,8 @@ PORT="${PORT:-3100}"
 BIND_ADDR="${MCP_BIND_ADDR:-0.0.0.0}"
 ACTION="deploy"
 REBUILD=0
+FRESH=0
+RESTORE_FROM=""
 IMAGE="${IMAGE:-credit-atlas:0.3.0}"
 REPO="${ATLAS_REPO:-https://github.com/yfireabyss/credit-atlas.git}"
 REF="${ATLAS_REF:-main}"
@@ -60,6 +65,9 @@ while [ $# -gt 0 ]; do
     --repo)    REPO="$2"; shift 2 ;;
     --rebuild) REBUILD=1; shift ;;
     --update)  ACTION="update"; shift ;;
+    --fresh)   FRESH=1; shift ;;
+    --backup)  ACTION="backup"; shift ;;
+    --restore) ACTION="restore"; RESTORE_FROM="${2:-}"; shift 2 ;;
     --stop)    ACTION="stop"; shift ;;
     --logs)    ACTION="logs"; shift ;;
     --status)  ACTION="status"; shift ;;
@@ -78,9 +86,29 @@ CONTAINER="credit-atlas-$NAME"
 # ---------- 实例目录（固化目录：代码 + 依赖 + 编译产物 + 运行数据） ----------
 mkdir -p "$WS"
 
+# 固化目录重建时**保留运行数据**：data/ 绝不因重新克隆而丢失。
+# 只有显式 --fresh 才连数据一起清空（并且先做一份带时间戳的备份）。
+PRESERVE_DIR=""
+if [ -e "$WS" ] && [ ! -d "$WS/.git" ]; then
+  if [ "$FRESH" = "1" ]; then
+    BACKUP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)-fresh"
+    mkdir -p "$BACKUP_DIR"
+    [ -d "$WS/data" ] && cp -a "$WS/data" "$BACKUP_DIR/data" 2>/dev/null || true
+    [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$BACKUP_DIR/.env" 2>/dev/null || true
+    echo "[deploy] --fresh：旧数据已备份到 $BACKUP_DIR"
+    rm -rf "$WS"
+  else
+    PRESERVE_DIR="$(mktemp -d)"
+    if [ -d "$WS/data" ]; then
+      cp -a "$WS/data" "$PRESERVE_DIR/data"
+      echo "[deploy] 保留运行数据：$WS/data（重建后恢复）"
+    fi
+    rm -rf "$WS"
+  fi
+fi
+
 if [ ! -d "$WS/.git" ]; then
   echo "[deploy] 初始化实例固化目录：$WS（从 $REPO @ $REF 克隆）"
-  rm -rf "$WS"
   mkdir -p "$WS"
   # 优先走 GitHub 加速镜像（镜像/主机都已验证可用），失败再直连
   MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
@@ -88,6 +116,13 @@ if [ ! -d "$WS/.git" ]; then
     || git clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2
   cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
   chmod +x "$WS/deploy.sh" 2>/dev/null || true
+  # 恢复运行数据（重建代码不动数据）
+  if [ -n "$PRESERVE_DIR" ] && [ -d "$PRESERVE_DIR/data" ]; then
+    rm -rf "$WS/data"
+    cp -a "$PRESERVE_DIR/data" "$WS/data"
+    echo "[deploy] 运行数据已恢复：$WS/data"
+  fi
+  rm -rf "$PRESERVE_DIR" 2>/dev/null || true
 fi
 
 # ---------- 实例环境变量（先加载，再据此生成 compose，保证容器拿到真实口令） ----------
@@ -184,6 +219,34 @@ case "$ACTION" in
       printf '%-16s port=%-6s status=%s\n' "$n" "${pt:-?}" "${st:-未部署}"
     done
     exit 0 ;;
+  backup)
+    BACKUP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$BACKUP_DIR"
+    echo "[deploy] 备份实例数据 → $BACKUP_DIR"
+    [ -d "$WS/data" ] && cp -a "$WS/data" "$BACKUP_DIR/data"
+    [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$BACKUP_DIR/.env"
+    ( cd "$WS" && tar czf "$BACKUP_DIR/source.tar.gz" --exclude=node_modules --exclude=data . ) 2>/dev/null || true
+    echo "[deploy] 备份完成：$(du -sh "$BACKUP_DIR" | cut -f1)"
+    ls -1 "$BACKUP_DIR"
+    exit 0 ;;
+  restore)
+    SRC="$DEPLOY_DIR/backups"
+    if [ -z "$RESTORE_FROM" ]; then
+      echo "[deploy] 可用备份："; ls -1t "$SRC" 2>/dev/null | head -10
+      echo "用法：bash deploy.sh --name $NAME --restore <备份目录名>"
+      exit 0
+    fi
+    B="$SRC/$RESTORE_FROM"
+    [ -d "$B" ] || { echo "[deploy] 找不到备份：$B" >&2; exit 1; }
+    echo "[deploy] 从备份恢复：$B"
+    if [ -d "$B/data" ]; then
+      docker compose -p "$PROJECT" -f "$COMPOSE_FILE" down 2>/dev/null || true
+      rm -rf "$WS/data"
+      cp -a "$B/data" "$WS/data"
+      echo "[deploy] 数据已恢复"
+    fi
+    if [ -f "$B/.env" ]; then cp -a "$B/.env" "$DEPLOY_DIR/.env"; echo "[deploy] .env 已恢复"; fi
+    exit 0 ;;
   stop)
     compose down || true
     echo "[deploy] 实例 $NAME 已停止（固化目录与数据保留在 $WS）"
@@ -193,12 +256,18 @@ case "$ACTION" in
   status)
     compose ps; exit 0 ;;
   update)
-    echo "[deploy] 更新实例 $NAME 的代码（$REF）"
+    echo "[deploy] 更新实例 $NAME 的代码（$REF）——运行数据不动"
+    # 更新前先给一份数据快照（更新失败也能回滚）
+    SNAP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)-preupdate"
+    mkdir -p "$SNAP_DIR"
+    [ -d "$WS/data" ] && cp -a "$WS/data" "$SNAP_DIR/data" 2>/dev/null || true
+    [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$SNAP_DIR/.env" 2>/dev/null || true
+    echo "[deploy] 更新前快照：$SNAP_DIR"
     git -C "$WS" -c url."${GITHUB_MIRROR}/".insteadOf="https://github.com/" pull --ff-only "$REF" 2>&1 | tail -3 \
       || git -C "$WS" pull --ff-only "$REF" 2>&1 | tail -3
     cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
     compose up -d
-    echo "[deploy] 已重建并重启（入口脚本会自动重新编译 dist/）"
+    echo "[deploy] 已重建并重启（入口脚本会自动重新编译 dist/；data/ 未改动）"
     compose ps
     exit 0 ;;
 esac
