@@ -1,65 +1,8 @@
 // Credit Atlas 0.3.0 新前端（原生 ES module）：监控大屏 / 封堵 / 模型倍率 / 用户积分 / Wiki / 接入点
-const state = { token: localStorage.getItem('ca_token') || '', user: null }
-const $ = (s, r = document) => r.querySelector(s)
-const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild }
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
-const fmt = (n) => Number(n || 0).toLocaleString('zh-CN')
+// Credit Atlas 0.3.0 前端装配入口（零构建原生 ES module，模块化拆分见 frontend/js/）
+import { state, $, el, esc, fmt, api, toast } from './js/api.js'
+import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog } from './js/components.js'
 
-function api(path, opts = {}) {
-  const headers = { ...(opts.headers || {}) }
-  if (state.token) headers.authorization = `Bearer ${state.token}`
-  if (opts.body && !(opts.body instanceof FormData)) headers['content-type'] = 'application/json'
-  return fetch(path, { ...opts, headers, body: opts.body && !(opts.body instanceof FormData) ? JSON.stringify(opts.body) : opts.body }).then(async (r) => {
-    const text = await r.text(); let data = null
-    try { data = text ? JSON.parse(text) : null } catch { data = text }
-    if (!r.ok) throw Object.assign(new Error((data && (data.error?.message || data.error || data.message)) || r.statusText), { status: r.status, data })
-    return data
-  })
-}
-// ---------------- 全局分页组件（15 / 30 / 50 可切，首页 / 尾页 / 任意页跳转） ----------------
-function pagerHtml(st, total, extra = '') {
-  const size = [15, 30, 50].includes(Number(st.size)) ? Number(st.size) : 15
-  const pages = Math.max(1, Math.ceil(total / size))
-  st.page = Math.max(1, Math.min(pages, Number(st.page) || 1))
-  const from = total ? (st.page - 1) * size + 1 : 0
-  const to = Math.min(total, st.page * size)
-  const win = []
-  const start = Math.max(1, Math.min(st.page - 2, pages - 4))
-  for (let i = start; i <= Math.min(pages, start + 4); i++) win.push(i)
-  return `<div class="pager" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;font-size:12px">
-    <span class="muted">共 ${total} 条，当前 ${from}-${to} 条</span>
-    ${extra}
-    <span style="flex:1"></span>
-    <label class="muted">每页 <select class="pg-size" style="padding:3px 6px">${[15,30,50].map((n) => `<option value="${n}" ${n === size ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <button class="btn pg-first" ${st.page <= 1 ? 'disabled' : ''} title="首页">首页</button>
-    <button class="btn pg-prev" ${st.page <= 1 ? 'disabled' : ''}>上一页</button>
-    ${win.map((n) => `<button class="btn pg-go ${n === st.page ? 'primary' : ''}" data-p="${n}">${n}</button>`).join('')}
-    <button class="btn pg-next" ${st.page >= pages ? 'disabled' : ''}>下一页</button>
-    <button class="btn pg-last" ${st.page >= pages ? 'disabled' : ''} title="尾页">尾页</button>
-    <span class="muted">第 <input class="pg-jump" type="number" min="1" max="${pages}" value="${st.page}" style="width:52px;padding:3px 5px"> / ${pages} 页</span>
-    <button class="btn pg-jump-btn">跳转</button>
-  </div>`
-}
-function bindPager(root, st, redraw) {
-  const q = (sel) => root.querySelector(sel)
-  const sz = q('.pg-size'); if (sz) sz.onchange = () => { st.size = Number(sz.value); st.page = 1; redraw() }
-  const jump = () => { const v = Number(q('.pg-jump')?.value); if (!Number.isFinite(v)) return; st.page = Math.max(1, v); redraw() }
-  const b = (sel, fn) => { const e = q(sel); if (e) e.onclick = () => { fn(); redraw() } }
-  b('.pg-first', () => { st.page = 1 })
-  b('.pg-prev', () => { st.page = Math.max(1, st.page - 1) })
-  b('.pg-next', () => { st.page = st.page + 1 })
-  b('.pg-last', () => { st.page = 999999 })
-  b('.pg-jump-btn', jump)
-  const ji = q('.pg-jump'); if (ji) ji.onkeydown = (e) => { if (e.key === 'Enter') jump() }
-  root.querySelectorAll('.pg-go').forEach((e) => e.onclick = () => { st.page = Number(e.dataset.p); redraw() })
-}
-function slicePage(rows, st) {
-  const size = [15, 30, 50].includes(Number(st.size)) ? Number(st.size) : 15
-  const pages = Math.max(1, Math.ceil(rows.length / size))
-  st.page = Math.max(1, Math.min(pages, Number(st.page) || 1))
-  return rows.slice((st.page - 1) * size, st.page * size)
-}
-function toast(msg) { const t = el(`<div class="toast">${esc(msg)}</div>`); document.body.appendChild(t); setTimeout(() => t.remove(), 2400) }
 
 // ---------------- 登录 ----------------
 function renderLogin() {
@@ -119,7 +62,7 @@ const NAV_TOPS = [
   { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'health', 'logs'] },
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'billing', 'blocks', 'audit'] },
   { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
-  { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings'] },
+  { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
 const TAB_STORE = 'atlas_tabs'
@@ -1127,45 +1070,6 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
 })
 
 // ======================= 0.3.0 补齐：通用组件 + 新栏目 =======================
-// 统一弹窗（ESC / 遮罩关闭 / 焦点回收），替代原生 confirm/prompt
-function openModal(title, bodyHtml, opts = {}) {
-  document.querySelectorAll('.modal-mask').forEach((n) => n.remove())
-  const mask = el(`<div class="modal-mask" style="z-index:${opts.zIndex || 120}">
-    <div class="modal-box" style="width:min(${opts.width || '820px'},94vw)">
-      <div class="modal-head">
-        <h2>${esc(title)}</h2><button class="btn ghost" data-modal-close aria-label="关闭">✕ 关闭</button>
-      </div>
-      <div class="modal-body">${bodyHtml}</div>
-    </div>
-  </div>`)
-  document.body.appendChild(mask)
-  const prevFocus = document.activeElement
-  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey); if (prevFocus && prevFocus.focus) { try { prevFocus.focus() } catch {} } }
-  const onKey = (e) => { if (e.key === 'Escape') close() }
-  mask.querySelector('[data-modal-close]').onclick = close
-  mask.addEventListener('click', (e) => { if (e.target === mask) close() })
-  document.addEventListener('keydown', onKey)
-  const box = mask.querySelector('.modal-box')
-  const first = mask.querySelector('input:not([type=hidden]),select,textarea,button')
-  if (first) { try { first.focus() } catch {} }
-  return { mask, box, close, body: mask.querySelector('.modal-body') }
-}
-function confirmDialog(message, onOk) {
-  const m = openModal('请确认', `<div style="margin-bottom:14px;line-height:1.6">${esc(message)}</div>
-    <div class="row" style="justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '440px' })
-  m.body.querySelector('[data-cancel]').onclick = m.close
-  m.body.querySelector('[data-ok]').onclick = () => { m.close(); onOk() }
-}
-function promptDialog(title, value, onOk) {
-  const m = openModal(title, `<input id="pd-input" style="width:100%" value="${esc(value ?? '')}">
-    <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>确定</button></div>`, { width: '460px' })
-  const input = m.body.querySelector('#pd-input')
-  m.body.querySelector('[data-cancel]').onclick = m.close
-  m.body.querySelector('[data-ok]').onclick = () => { const v = input.value; m.close(); onOk(v) }
-  input.onkeydown = (e) => { if (e.key === 'Enter') { const v = input.value; m.close(); onOk(v) } }
-  setTimeout(() => input.focus(), 30)
-}
-
 // ---------------- 渠道管理 ----------------
 addPage('channels', '渠道管理', async (main) => {
   main.innerHTML = `<div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；DSH 插件安装后自动同步</div>
@@ -1529,6 +1433,65 @@ addPage('plugin-center', '插件管理', async (main) => {
   const tabsEl = document.getElementById('pc-tabs')
   tabsEl.querySelectorAll('button').forEach((b) => b.onclick = () => { cur = b.dataset.pc; draw() })
   await reload(); await loadRemote(false)
+})
+
+// ---------------- 安全与运维（IP 黑白名单 / Guardrails / SSRF / Webhook） ----------------
+addPage('security', '安全与运维', async (main) => {
+  main.innerHTML = `<div class="sub">IP 黑白名单、Guardrails（PII 脱敏 / prompt injection 拦截）、SSRF 出站校验、Webhook 订阅与测试；默认全部关闭</div>
+    <div class="card" style="margin-bottom:12px"><h2 style="margin:0 0 8px">安全开关</h2><div id="sec-cfg"></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Webhook 订阅</h2><button class="btn primary" id="wh-add">新增</button><button class="btn" id="wh-test">发送测试事件</button></div><div id="wh-list" style="margin-top:8px"></div></div>`
+  let cfg = null
+  const loadCfg = async () => {
+    cfg = (await api('/api/security/config')).data
+    $('#sec-cfg').innerHTML = `<div class="grid g2">
+      <label class="row" style="gap:6px"><input type="checkbox" data-sec="guardrailsEnabled" ${cfg.guardrailsEnabled ? 'checked' : ''}> Guardrails 总开关</label>
+      <label class="row" style="gap:6px"><input type="checkbox" data-sec="piiRedaction" ${cfg.piiRedaction ? 'checked' : ''}> PII 脱敏（日志/测试事件）</label>
+      <label class="row" style="gap:6px"><input type="checkbox" data-sec="injectionBlock" ${cfg.injectionBlock ? 'checked' : ''}> 拦截 prompt injection</label>
+      <label class="row" style="gap:6px"><input type="checkbox" data-sec="ssrfBlock" ${cfg.ssrfBlock ? 'checked' : ''}> SSRF 出站地址校验</label>
+      <label class="row" style="gap:6px"><input type="checkbox" data-sec="webhookEnabled" ${cfg.webhookEnabled ? 'checked' : ''}> 启用 Webhook 投递</label>
+    </div>
+    <div class="row" style="margin-top:10px;align-items:flex-start">
+      <div class="field"><label>IP 白名单（CIDR / 精确 IP，逗号分隔，空=不限制）</label><input id="sec-allow" style="width:100%" value="${esc((cfg.ipAllowlist || []).join(', '))}"></div>
+      <div class="field"><label>IP 黑名单</label><input id="sec-block" style="width:100%" value="${esc((cfg.ipBlocklist || []).join(', '))}"></div>
+      <button class="btn primary" id="sec-save" style="align-self:flex-end">保存安全配置</button>
+    </div>`
+    $('#sec-cfg').querySelectorAll('[data-sec]').forEach((i) => i.onchange = () => { cfg[i.dataset.sec] = i.checked === true })
+    $('#sec-save').onclick = async () => {
+      try {
+        const patch = { ...cfg,
+          ipAllowlist: $('#sec-allow').value.split(',').map((x) => x.trim()).filter(Boolean),
+          ipBlocklist: $('#sec-block').value.split(',').map((x) => x.trim()).filter(Boolean) }
+        await api('/api/security/config', { method: 'POST', body: patch }); toast('安全配置已保存')
+      } catch (e) { toast(e.message) }
+    }
+  }
+  const loadWh = async () => {
+    const rows = (await api('/api/security/webhooks')).data || []
+    const st = { page: 1, size: 15 }
+    const draw = () => {
+      const page = slicePage(rows, st)
+      $('#wh-list').innerHTML = `<table><thead><tr><th>ID</th><th>URL</th><th>事件</th><th>状态</th><th>失败次数</th><th>最后错误</th><th>操作</th></tr></thead><tbody>${page.map((w) => `<tr>
+        <td><code>${esc(w.id)}</code></td><td><code>${esc(w.url)}</code></td><td>${esc((w.events || []).join(', '))}</td>
+        <td>${w.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td><td>${w.fail_count}</td><td>${esc(w.last_error || '')}</td>
+        <td><button class="btn danger" data-wh-del="${esc(w.id)}">删除</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无 Webhook</td></tr>'}</tbody></table>${pagerHtml(st, rows.length)}`
+      bindPager($('#wh-list'), st, draw)
+      $('#wh-list').querySelectorAll('[data-wh-del]').forEach((b) => b.onclick = () => confirmDialog('删除 Webhook ' + b.dataset.whDel + '？', async () => {
+        try { await api('/api/security/webhooks/' + encodeURIComponent(b.dataset.whDel), { method: 'DELETE' }); toast('已删除'); loadWh() } catch (e) { toast(e.message) }
+      }))
+    }
+    draw()
+  }
+  $('#wh-add').onclick = () => {
+    const m = openModal('新增 Webhook', `<div class="field" style="margin-bottom:8px"><label>回调 URL（仅公网 http/https）</label><input id="wh-u" style="width:100%" placeholder="https://hooks.example.com/atlas"></div>
+      <div class="field"><label>订阅事件（逗号分隔，* 表示全部）</label><input id="wh-e" style="width:100%" value="*"></div>
+      <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-cancel>取消</button><button class="btn primary" data-ok>保存</button></div>`, { width: '540px' })
+    m.body.querySelector('[data-cancel]').onclick = m.close
+    m.body.querySelector('[data-ok]').onclick = async () => {
+      try { await api('/api/security/webhooks', { method: 'POST', body: { url: m.body.querySelector('#wh-u').value.trim(), events: m.body.querySelector('#wh-e').value.split(',').map((x) => x.trim()).filter(Boolean) } }); m.close(); toast('已新增'); loadWh() } catch (e) { toast(e.message) }
+    }
+  }
+  $('#wh-test').onclick = async () => { try { const r = await api('/api/security/webhooks/test', { method: 'POST', body: {} }); toast('已投递 ' + r.sent + ' 个订阅') } catch (e) { toast(e.message) } }
+  await Promise.all([loadCfg(), loadWh()])
 })
 
 // ---------------- 路由 ----------------

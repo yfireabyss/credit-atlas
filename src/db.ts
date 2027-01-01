@@ -270,6 +270,16 @@ export function initSchema(): void {
   for (const col of ["request_id TEXT NOT NULL DEFAULT ''", "upstream_latency_ms INTEGER NOT NULL DEFAULT 0", "error_code TEXT NOT NULL DEFAULT ''", "vkey_name TEXT NOT NULL DEFAULT ''", "grp TEXT NOT NULL DEFAULT ''"]) {
     try { d.exec(`ALTER TABLE requests ADD COLUMN ${col}`) } catch { /* 已存在 */ }
   }
+  d.exec(`CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY,
+    url TEXT NOT NULL DEFAULT '',
+    events TEXT NOT NULL DEFAULT '[]',
+    secret TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
     section TEXT NOT NULL,
     entry_key TEXT NOT NULL,

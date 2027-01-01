@@ -19,6 +19,7 @@ import { listChannels, getChannel, saveChannel, deleteChannel, testChannel, sync
 import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, resetCircuit, recordFailure, recordSuccess, ROUTE_STRATEGIES } from './selector.js'
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
+import { getSecurityConfig, saveSecurityConfig, checkIp, checkGuardrails, redactPii, assertSafeOutboundUrl, listWebhooks, saveWebhook, deleteWebhook, emitWebhook } from './guard.js'
 import { bumpDaily, latencyPercentiles, requestId } from './usage.js'
 import { anthropicToOpenAI, responsesToOpenAI, openAIToAnthropic, openAIToResponses } from './relay-translate.js'
 import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
@@ -136,7 +137,14 @@ export function buildApp(): FastifyInstance {
   // 引导完成前：除白名单外的 /api/* 一律 403 bootstrap_required（包含所有写操作）
   app.addHook('preHandler', async (req, reply) => {
     const url = String((req as any).raw?.url || req.url || '')
-    if (!url.startsWith('/api/')) return
+    if (!url.startsWith('/api/') && !url.startsWith('/v1/')) return
+    const ipCheck = checkIp(req)
+    if (!ipCheck.ok) { reply.code(403).send({ error: ipCheck.message, code: ipCheck.code }); return }
+    if (url.startsWith('/v1/')) {
+      const g = checkGuardrails(req.body)
+      if (!g.ok) { reply.code(400).send({ error: { message: g.message, type: 'invalid_request_error', code: g.code } }); return }
+    }
+    if (isBootstrapDone()) return
     if (isBootstrapDone()) return
     if (isBootstrapAllowed(url)) return
     reply.code(403).send({ error: '系统尚未完成初始引导：请先用默认管理员登录并修改初始口令', code: 'bootstrap_required' })
@@ -1018,6 +1026,7 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
+    if (b.base_url) { const ssrf = assertSafeOutboundUrl(String(b.base_url)); if (!ssrf.ok) { reply.code(400).send({ error: ssrf.message, code: ssrf.code }); return } }
     const r = saveChannel({ id: b.id, name: b.name, type: b.type, provider_id: b.provider_id, base_url: b.base_url, credentials_ref: b.credentials_ref, models: Array.isArray(b.models) ? b.models : undefined, groups: Array.isArray(b.groups) ? b.groups : undefined, priority: b.priority, weight: b.weight, enabled: b.enabled }, id.username)
     if (!r.ok) { reply.code(400); return { error: r.error } }
     auditWrite(id.username, 'channel.create', r.channel!.id, JSON.stringify({ name: r.channel!.name, type: r.channel!.type }))
@@ -1165,6 +1174,58 @@ export function buildApp(): FastifyInstance {
       auditWrite(id.username, 'config.import', '', JSON.stringify(out))
       return out
     } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+
+  // ---- P2 安全配置（IP 黑白名单 / Guardrails / SSRF）与 Webhook ----
+  app.get('/api/security/config', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: getSecurityConfig() }
+  })
+  app.post('/api/security/config', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const next = saveSecurityConfig({
+      ipAllowlist: Array.isArray(b.ipAllowlist) ? b.ipAllowlist.map(String) : undefined,
+      ipBlocklist: Array.isArray(b.ipBlocklist) ? b.ipBlocklist.map(String) : undefined,
+      guardrailsEnabled: typeof b.guardrailsEnabled === 'boolean' ? b.guardrailsEnabled : undefined,
+      piiRedaction: typeof b.piiRedaction === 'boolean' ? b.piiRedaction : undefined,
+      injectionBlock: typeof b.injectionBlock === 'boolean' ? b.injectionBlock : undefined,
+      ssrfBlock: typeof b.ssrfBlock === 'boolean' ? b.ssrfBlock : undefined,
+      webhookEnabled: typeof b.webhookEnabled === 'boolean' ? b.webhookEnabled : undefined,
+    })
+    auditWrite(id.username, 'security.config', '', JSON.stringify(b).slice(0, 300))
+    return { ok: true, data: next }
+  })
+  app.get('/api/security/webhooks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listWebhooks() }
+  })
+  app.post('/api/security/webhooks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = saveWebhook({ id: b.id ? String(b.id) : undefined, url: b.url, events: Array.isArray(b.events) ? b.events.map(String) : undefined, secret: b.secret !== undefined ? String(b.secret) : undefined, enabled: b.enabled !== undefined ? b.enabled === true : undefined })
+    if (!r.ok) { reply.code(400).send({ error: r.error, code: 'invalid_url' }); return }
+    auditWrite(id.username, 'webhook.save', r.webhook!.id, r.webhook!.url)
+    return { ok: true, webhook: r.webhook }
+  })
+  app.delete('/api/security/webhooks/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const wid = String((req.params as any).id)
+    if (!deleteWebhook(wid)) { reply.code(404).send({ error: 'Webhook 不存在' }); return }
+    auditWrite(id.username, 'webhook.delete', wid)
+    return { ok: true }
+  })
+  app.post('/api/security/webhooks/test', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const n = await emitWebhook('test', { message: redactPii(String(b.message || 'Atlas webhook test')) }, id.username)
+    return { ok: true, sent: n }
   })
 
   // ---- 审计日志 ----

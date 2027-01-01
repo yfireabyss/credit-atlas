@@ -1,0 +1,7 @@
+/* Credit Atlas 0.3.0 设计令牌（从 style.css 抽离，主样式表仍引用同一份变量） */
+:root{
+  --bg:#f3f5f8; --panel:#fff; --ink:#15202b; --muted:#5b6b7b; --line:#dde3ea; --line-soft:#eef1f5;
+  --blue:#1d5bff; --blue-soft:#e8eeff; --green:#0e9f6e; --red:#d64545; --amber:#b7791f;
+  --radius:8px; --side-w:208px; --tab-h:38px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
