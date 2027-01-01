@@ -83,9 +83,9 @@ function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { P
 
 // 顶级菜单（宝塔式）：点开一个顶级 → 标签条把该顶级下的全部功能横排成标签页
 const NAV_TOPS = [
-  { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'health', 'logs'] },
-  { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'billing', 'blocks', 'audit'] },
-  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
+  { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'availability', 'health', 'logs'] },
+  { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'vkeys', 'billing', 'blocks', 'audit'] },
+  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground', 'availability'] },
   { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
@@ -340,7 +340,8 @@ addPage('blocks', '封堵管理', async (main) => {
     $('#bk-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>范围</th><th>用户</th><th>模型/供应商</th><th>到期</th><th>原因</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr>
       <td>${b.id}</td><td>${esc(b.scope)}</td><td>${esc(b.user_id)}</td><td>${esc(b.model_id || b.provider_id || '')}</td>
       <td>${b.until_ms ? new Date(b.until_ms).toLocaleString() : '永久'}</td><td>${esc(b.reason)}</td>
-      <td><button class="btn danger" data-del="${b.id}">解封</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无生效封堵</div>'
+      <td><button class="btn danger" data-del="${b.id}">解封</button></td></tr>`).join('')}</tbody></table>${pagerHtml(bkPage, rows.length)}` : '<div class="muted">暂无生效封堵</div>'
+    bindPager($('#bk-list'), bkPage, refresh)
     $('#bk-list').querySelectorAll('[data-del]').forEach((btn) => btn.onclick = async () => { await api('/api/blocks/' + btn.dataset.del, { method: 'DELETE' }); refresh() })
   }
   $('#bk-add').onclick = async () => {
@@ -1433,7 +1434,7 @@ addPage('audit', '审计日志', async (main) => {
 // ---------------- 健康检查与熔断 ----------------
 addPage('health', '健康检查', async (main) => {
   main.innerHTML = `<div class="sub">各上游 provider / 模型的熔断状态、冷却倒计时与手动重置</div>
-    <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">熔断状态</h2><div class="row"><button class="btn" id="hl-refresh">刷新</button><button class="btn" id="hl-reset">全部重置</button></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">熔断状态</h2><div class="row"><button class="btn" id="hl-refresh">刷新</button><button class="btn" id="hl-reset">全部重置</button><button class="btn" id="hl-avail">可用性清单</button></div></div>
     <div id="hl-list" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
   const hlPage = { page: 1, size: 15 }
   const load = async () => {
@@ -1451,6 +1452,7 @@ addPage('health', '健康检查', async (main) => {
       })
     } catch (e) { $('#hl-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` }
   }
+  $('#hl-avail').onclick = () => openPage('availability')
   $('#hl-refresh').onclick = load
   $('#hl-reset').onclick = async () => { try { await api('/api/circuits/reset', { method: 'POST', body: {} }); toast('已全部重置'); load() } catch (e) { toast(e.message) } }
   await load()
@@ -1508,23 +1510,96 @@ addPage('playground', 'Playground', async (main) => {
 
 // ---------------- 系统设置 ----------------
 addPage('settings', '系统设置', async (main) => {
-  main.innerHTML = `<div class="sub">路由策略、分组倍率（admin+）</div>
-    <div class="card"><h2 style="margin-top:0">选路策略</h2><div id="st-strategy"><span class="muted">加载中…</span></div></div>
-    <div class="card" style="margin-top:14px"><h2 style="margin-top:0">分组倍率</h2><div id="st-groups"><span class="muted">加载中…</span></div></div>`
-  try {
-    const r = await api('/api/routing/strategy')
-    $('#st-strategy').innerHTML = `<div class="row" style="gap:8px;align-items:center">
-      <select id="st-sel">${(r.strategies || []).map((s) => `<option value="${esc(s)}" ${s === r.strategy ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
-      <button class="btn primary" id="st-save">保存策略</button><span class="muted">当前：<code>${esc(r.strategy)}</code>（priority 最优先 / weighted 权重 / round_robin 轮询 / least_used 最少使用 / cost_optimized / quota_aware）</span></div>`
-    $('#st-save').onclick = async () => { try { await api('/api/routing/strategy', { method: 'POST', body: { strategy: $('#st-sel').value } }); toast('已保存'); loadView() } catch (e) { toast(e.message) } }
-  } catch (e) { $('#st-strategy').innerHTML = `<div class="muted">读取失败：${esc(e.message)}</div>` }
-  try {
-    const r = await api('/api/groups/rates')
-    const rows = r.data || []
-    $('#st-groups').innerHTML = (rows.length ? `<table><thead><tr><th>分组</th><th>模型</th><th>倍率</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.grp)}</td><td>${esc(x.model_id)}</td><td>${esc(x.multiplier)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无分组倍率（默认 1）</div>')
-  } catch {}
+  main.innerHTML = `<div class="sub">站点与品牌 / 选路策略 / 模型与分组倍率 / DSH 运行时 / 配置导入导出</div>
+    <div class="modal-tabs" id="se-tabs"><button class="on" data-se="route">选路与倍率</button><button data-se="runtime">运行时</button><button data-se="config">配置导入导出</button></div>
+    <div id="se-body" style="margin-top:10px"></div>`
+  let cur = 'route'
+  const draw = () => {
+    document.querySelectorAll('#se-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.se === cur))
+    if (cur === 'route') drawRoute()
+    else if (cur === 'runtime') drawRuntime()
+    else drawConfig()
+  }
+  const drawRoute = () => {
+    const rates = { page: 1, size: 15 }, grates = { page: 1, size: 15 }
+    $('#se-body').innerHTML = `<div class="card"><h3 style="margin:0 0 8px">选路策略</h3><div class="row" style="gap:8px;align-items:center" id="se-strategy"><span class="muted">加载中…</span></div></div>
+      <div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">模型倍率（全局 / 用户级）</h3><button class="btn primary" id="sr-add">新增倍率</button></div><div id="se-rates" style="margin-top:8px"></div></div>
+      <div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">分组倍率</h3><button class="btn primary" id="sg-add">新增分组倍率</button></div><div id="se-grates" style="margin-top:8px"></div></div>`
+    api('/api/routing/strategy').then((r) => {
+      $('#se-strategy').innerHTML = `<select id="st-sel">${(r.strategies || []).map((s) => `<option value="${esc(s)}" ${s === r.strategy ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+        <button class="btn primary" id="st-save">保存策略</button><span class="muted">当前：<code>${esc(r.strategy)}</code>（priority / weighted / round_robin / least_used / cost_optimized / quota_aware）</span>`
+      $('#st-save').onclick = async () => { try { await api('/api/routing/strategy', { method: 'POST', body: { strategy: $('#st-sel').value } }); toast('已保存'); drawRoute() } catch (e) { toast(e.message) } }
+    }).catch(() => {})
+    api('/api/rates').then((r) => {
+      const rows = r.data || []
+      const drawR = () => {
+        $('#se-rates').innerHTML = rows.length ? `<table><thead><tr><th>模型</th><th>用户</th><th>倍率</th><th>操作</th></tr></thead><tbody>${slicePage(rows, rates).map((x) => `<tr><td><code>${esc(x.model_id)}</code></td><td>${esc(x.username || '全局')}</td><td>x${esc(x.multiplier)}</td><td><button class="btn danger" data-sr-del="${esc(x.model_id)}|${esc(x.username || '')}">删除</button></td></tr>`).join('')}</tbody></table>${pagerHtml(rates, rows.length)}` : '<div class="muted">暂无模型倍率（默认按上游 creditMultiplier）</div>'
+        bindPager($('#se-rates'), rates, drawR)
+        $('#se-rates').querySelectorAll('[data-sr-del]').forEach((b) => b.onclick = async () => { const [m, u] = b.dataset.srDel.split('|'); try { await api('/api/rates', { method: 'POST', body: { model_id: m, username: u, multiplier: 0 } }); toast('已重置'); drawRoute() } catch (e) { toast(e.message) } })
+      }
+      drawR()
+    }).catch(() => {})
+    $('#sr-add').onclick = () => {
+      const m = openModal('新增模型倍率', `<div class="field" style="margin-bottom:8px"><label>模型 ID</label><input id="rm-id" style="width:100%"></div>
+        <div class="field" style="margin-bottom:8px"><label>用户（空=全局）</label><input id="rm-user" style="width:100%"></div>
+        <div class="field"><label>倍率</label><input id="rm-mult" type="number" step="0.01" value="1" style="width:100%"></div>
+        <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>保存</button></div>`, { width: '460px' })
+      m.body.querySelector('[data-c]').onclick = m.close
+      m.body.querySelector('[data-ok]').onclick = async () => { try { await api('/api/rates', { method: 'POST', body: { model_id: m.body.querySelector('#rm-id').value.trim(), username: m.body.querySelector('#rm-user').value.trim(), multiplier: Number(m.body.querySelector('#rm-mult').value) } }); m.close(); toast('已保存'); drawRoute() } catch (e) { toast(e.message) } }
+    }
+    api('/api/groups/rates').then((r) => {
+      const rows = r.data || []
+      const drawG = () => {
+        $('#se-grates').innerHTML = rows.length ? `<table><thead><tr><th>分组</th><th>模型</th><th>倍率</th></tr></thead><tbody>${slicePage(rows, grates).map((x) => `<tr><td>${esc(x.grp)}</td><td>${esc(x.model_id)}</td><td>x${esc(x.multiplier)}</td></tr>`).join('')}</tbody></table>${pagerHtml(grates, rows.length)}` : '<div class="muted">暂无分组倍率（默认 1）</div>'
+        bindPager($('#se-grates'), grates, drawG)
+      }
+      drawG()
+    }).catch(() => {})
+    $('#sg-add').onclick = () => {
+      const m = openModal('新增分组倍率', `<div class="field" style="margin-bottom:8px"><label>分组</label><input id="rg-grp" value="default" style="width:100%"></div>
+        <div class="field" style="margin-bottom:8px"><label>模型（* = 全部）</label><input id="rg-model" value="*" style="width:100%"></div>
+        <div class="field"><label>倍率</label><input id="rg-mult" type="number" step="0.01" value="1" style="width:100%"></div>
+        <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>保存</button></div>`, { width: '460px' })
+      m.body.querySelector('[data-c]').onclick = m.close
+      m.body.querySelector('[data-ok]').onclick = async () => { try { await api('/api/groups/rates', { method: 'POST', body: { grp: m.body.querySelector('#rg-grp').value.trim(), model_id: m.body.querySelector('#rg-model').value.trim(), multiplier: Number(m.body.querySelector('#rg-mult').value) } }); m.close(); toast('已保存'); drawRoute() } catch (e) { toast(e.message) } }
+    }
+  }
+  const drawRuntime = () => {
+    $('#se-body').innerHTML = `<div class="card"><h3 style="margin:0 0 8px">系统与 DSH 运行时</h3><div id="se-runtime"><span class="muted">加载中…</span></div></div>`
+    Promise.all([api('/api/system/info'), api('/api/dsh-host/status').catch(() => null), api('/api/dsh-host/providers').catch(() => null)]).then(([info, rt, prov]) => {
+      $('#se-runtime').innerHTML = `<div class="grid g2">
+        <div><div class="muted">版本</div><div>${esc(info.version)}</div></div>
+        <div><div class="muted">品牌</div><div>${esc(info.brandName)} · ${esc(info.brandTagline)}</div></div>
+        <div><div class="muted">对外地址</div><code>${esc(info.publicBaseUrl || '')}</code></div>
+        <div><div class="muted">监听</div><code>${esc(info.listenHost)}:${esc(info.listenPort)}</code></div>
+        <div><div class="muted">DSH 运行时</div><div>${rt ? esc(rt.status) + ' · ' + (rt.providers || []).length + ' 供应商 · ' + (rt.models || []).length + ' 模型' : '未就绪'}</div></div>
+        <div><div class="muted">引导状态</div><div>${info.bootstrapDone ? '<span class="badge ok">已完成</span>' : '<span class="badge">未完成</span>'}</div></div>
+      </div>
+      ${prov && (prov.data || prov.providers || []).length ? `<div class="muted" style="margin-top:10px">Provider 列表：${(prov.data || prov.providers || []).map((p) => `<span class="badge">${esc(p.id || p.name || p)}</span>`).join(' ')}</div>` : ''}
+      <div class="row" style="margin-top:12px"><button class="btn" id="se-rt-start">启动/重连运行时</button><button class="btn" id="se-rt-refresh">刷新</button></div>`
+      $('#se-rt-start').onclick = async () => { try { const r = await api('/api/dsh-host/start', { method: 'POST' }); toast('运行时状态：' + (r.status || 'ok')); drawRuntime() } catch (e) { toast(e.message) } }
+      $('#se-rt-refresh').onclick = drawRuntime
+    }).catch((e) => { $('#se-runtime').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` })
+  }
+  const drawConfig = () => {
+    $('#se-body').innerHTML = `<div class="card"><h3 style="margin:0 0 8px">配置导入导出</h3>
+      <div class="muted" style="margin-bottom:10px">导出当前选路策略、渠道、分组倍率与对外模型声明（不含令牌明文）；导入为增量合并，不删除现有数据。</div>
+      <div class="row"><button class="btn primary" id="se-export">导出 JSON</button><button class="btn" id="se-import">导入 JSON</button></div></div>`
+    $('#se-export').onclick = async () => {
+      try { const r = await api('/api/config/export'); const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'atlas-config-' + new Date().toISOString().slice(0, 10) + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); toast('已导出') } catch (e) { toast(e.message) }
+    }
+    $('#se-import').onclick = () => {
+      const m = openModal('导入配置 JSON', `<textarea id="se-imp" rows="12" style="width:100%"></textarea>
+        <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>导入</button></div>`, { width: '680px' })
+      m.body.querySelector('[data-c]').onclick = m.close
+      m.body.querySelector('[data-ok]').onclick = async () => {
+        try { const j = JSON.parse(m.body.querySelector('#se-imp').value); const r = await api('/api/config/import', { method: 'POST', body: j }); m.close(); toast(`导入完成：渠道 ${r.channels} / 倍率 ${r.group_rates} / 模型 ${r.public_models}`) } catch (e) { toast('导入失败：' + e.message) }
+      }
+    }
+  }
+  document.querySelectorAll('#se-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.se; draw() })
+  draw()
 })
-
 // ---------------- 插件管理（统一：已安装[自研+兼容] / DSH 市场 / 自研市场 / 远程自研） ----------------
 addPage('plugin-center', '插件管理', async (main) => {
   main.innerHTML = `<div class="sub">已安装插件统一在此管理；自研在前、核心不可卸载的插件在前；市场分 DSH 官方与自研仓库</div>
@@ -1710,6 +1785,125 @@ addPage('security', '安全与运维', async (main) => {
   await Promise.all([loadCfg(), loadWh()])
 })
 
+// ---------------- 可用性清单（模型 × 平台，失败分类/恢复时间/并行恢复线） ----------------
+addPage('availability', '可用性清单', async (main) => {
+  main.innerHTML = `<div class="sub">模型 × 平台可用性；失败分类、恢复时间与并行恢复线；探测会真实调用上游模型</div>
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="row" style="gap:8px"><button class="btn primary" id="av-probe">立即探测全部</button><button class="btn" id="av-reset">重置清单</button><button class="btn" id="av-refresh">刷新</button></div>
+      <span class="muted" id="av-meta"></span></div>
+      <div class="modal-tabs" id="av-tabs"><button class="on" data-av="unavailable">不可用</button><button data-av="available">可用</button><button data-av="accounts">账号</button></div>
+      <div id="av-body" style="margin-top:8px"></div></div>`
+  let data = null, cur = 'unavailable'
+  const st = { page: 1, size: 15 }
+  const draw = () => {
+    if (!data) return
+    document.querySelectorAll('#av-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.av === cur))
+    const rows = cur === 'accounts' ? [...(data.accounts?.available || []).map((x) => ({ ...x, ok: true })), ...(data.accounts?.unavailable || []).map((x) => ({ ...x, ok: false }))]
+      : (data.models?.[cur] || [])
+    const page = slicePage(rows, st)
+    $('#av-meta').textContent = `更新于 ${String(data.now || '').replace('T',' ').slice(0,19)} · 模型 ${data.totals?.models || 0} · 账号 ${data.totals?.accounts || 0}`
+    $('#av-body').innerHTML = rows.length ? `<table><thead><tr>${cur === 'accounts'
+      ? '<th>平台</th><th>账号</th><th>状态</th><th>原因</th><th>恢复时间</th>'
+      : '<th>平台</th><th>模型</th><th>状态</th><th>失败分类</th><th>原因</th><th>恢复时间</th><th>已失败</th>'}</tr></thead><tbody>${page.map((r) => cur === 'accounts'
+      ? `<tr><td><code>${esc(r.provider || '')}</code></td><td><code>${esc(r.account_id || r.model_id || '')}</code></td>
+         <td>${r.ok ? '<span class="badge ok">可用</span>' : '<span class="badge">不可用</span>'}</td><td>${esc(String(r.reason || '').slice(0, 120))}</td>
+         <td>${r.next_retry_at ? new Date(r.next_retry_at).toLocaleString() : '—'}</td></tr>`
+      : `<tr><td><code>${esc(r.provider || '')}</code></td><td><code>${esc(r.model_id || '')}</code></td>
+         <td>${r.state === 'available' ? '<span class="badge ok">可用</span>' : '<span class="badge">不可用</span>'}</td>
+         <td>${r.kind ? `<span class="badge ${r.kind === 'auth' ? '' : 'ok'}">${esc(r.kind)}</span>` : '—'}</td>
+         <td>${esc(String(r.reason || '').slice(0, 140))}</td>
+         <td>${r.remaining_ms ? Math.ceil(r.remaining_ms / 1000) + 's (' + (r.next_retry_at ? new Date(r.next_retry_at).toLocaleString() : '') + ')' : (r.retry_note || '—')}</td>
+         <td>${esc(r.fail_count || 0)}</td></tr>`).join('')}</tbody></table>${pagerHtml(st, rows.length)}` : '<div class="muted">暂无数据</div>'
+    bindPager($('#av-body'), st, draw)
+  }
+  const load = async () => { try { data = await api('/api/availability/overview'); draw() } catch (e) { $('#av-body').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
+  document.querySelectorAll('#av-tabs button').forEach((b) => b.onclick = () => { cur = b.dataset.av; st.page = 1; draw() })
+  $('#av-refresh').onclick = load
+  $('#av-probe').onclick = async () => { try { const r = await api('/api/availability/probe', { method: 'POST' }); toast('探测完成：可用 ' + (r.available || 0) + ' / 不可用 ' + (r.unavailable || 0)); data = r.overview || await api('/api/availability/overview'); draw() } catch (e) { toast(e.message) } }
+  $('#av-reset').onclick = async () => { try { const r = await api('/api/availability/reset', { method: 'POST' }); toast('已重置'); data = r.overview; draw() } catch (e) { toast(e.message) } }
+  await load()
+})
+
+// ---------------- API Key 生命周期（独立栏目：过期/额度/允许模型/IP 白名单/限流/分组） ----------------
+addPage('vkeys', 'API Key 管理', async (main) => {
+  main.innerHTML = `<div class="sub">虚拟 Key 全生命周期：过期时间、额度、允许模型、IP 白名单、RPM 限流与分组；secret 仅创建时显示一次</div>
+    <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="row" style="gap:8px"><input id="vk-q" placeholder="搜索名称 / 前缀 / 归属" style="width:220px">
+        <select id="vk-state"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option><option value="revoked">已撤销</option></select></div>
+      <button class="btn primary" id="vk-new">新建 Key</button></div>
+      <div id="vk-list"></div></div>`
+  let rows = [], st = { page: 1, size: 15 }
+  const fmtTime = (v) => v ? new Date(Number(v)).toLocaleString() : '永不过期'
+  const draw = () => {
+    const q = ($('#vk-q').value || '').toLowerCase(), state = $('#vk-state').value
+    const filtered = rows.filter((k) => (!q || [k.name, k.prefix, k.owner, k.id].join(' ').toLowerCase().includes(q)) &&
+      (!state || (state === 'revoked' ? !!k.revokedAt : state === 'disabled' ? !k.enabled && !k.revokedAt : k.enabled && !k.revokedAt)))
+    const page = slicePage(filtered, st)
+    $('#vk-list').innerHTML = filtered.length ? `<table><thead><tr><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
+      const p = k.policy || {}
+      return `<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '')}</td>
+        <td>${k.revokedAt ? '<span class="badge">已撤销</span>' : k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td>
+        <td>${fmtTime(p.expires_at)}</td><td>${p.quota ? fmt(p.quota) : '∞'}</td>
+        <td>${(p.allowed_models || []).length ? (p.allowed_models || []).slice(0, 3).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '全部'}</td>
+        <td>${(p.ip_allowlist || []).length ? (p.ip_allowlist || []).slice(0, 2).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '不限'}</td>
+        <td>${p.rate_limit_rpm || '不限'}</td><td>${esc(p.grp || 'default')}</td>
+        <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-revoke="${esc(k.id)}">撤销</button></td></tr>`
+    }).join('')}</tbody></table>${pagerHtml(st, filtered.length)}` : '<div class="muted">暂无 Key</div>'
+    bindPager($('#vk-list'), st, draw)
+    const byId = (id) => rows.find((x) => x.id === id)
+    $('#vk-list').querySelectorAll('[data-vk-edit]').forEach((b) => b.onclick = () => editKey(byId(b.dataset.vkEdit)))
+    $('#vk-list').querySelectorAll('[data-vk-toggle]').forEach((b) => b.onclick = async () => {
+      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkToggle), { method: 'PATCH', body: { enabled: b.dataset.en !== '1' } }); toast('已切换'); load() } catch (e) { toast(e.message) }
+    })
+    $('#vk-list').querySelectorAll('[data-vk-revoke]').forEach((b) => b.onclick = () => confirmDialog('撤销 Key ' + b.dataset.vkRevoke + '？', async () => {
+      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkRevoke), { method: 'PATCH', body: { revoke: true } }); toast('已撤销'); load() } catch (e) { toast(e.message) }
+    }))
+  }
+  const form = (k) => {
+    const p = (k && k.policy) || {}
+    return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label>名称</label><input id="vkf-name" value="${esc(k?.name || '')}" placeholder="如 手机端"></div>
+      <div class="field"><label>有效期（天，0=永久）</label><input id="vkf-days" type="number" value="${p.expires_at ? Math.max(1, Math.ceil((p.expires_at - Date.now()) / 86400e3)) : 0}"></div>
+      <div class="field"><label>额度（0=不限）</label><input id="vkf-quota" type="number" value="${p.quota || 0}"></div>
+      <div class="field"><label>RPM 限流（0=不限）</label><input id="vkf-rpm" type="number" value="${p.rate_limit_rpm || 0}"></div>
+      <div class="field"><label>分组</label><input id="vkf-grp" value="${esc(p.grp || 'default')}"></div>
+      <div class="field"><label>允许模型（逗号分隔，空=全部）</label><input id="vkf-models" value="${esc((p.allowed_models || []).join(', '))}"></div>
+      <div class="field"><label>IP 白名单（逗号/CIDR，空=不限）</label><input id="vkf-ips" value="${esc((p.ip_allowlist || []).join(', '))}"></div>
+    </div>`
+  }
+  const readForm = (m) => ({
+    name: m.body.querySelector('#vkf-name').value.trim() || '默认',
+    expiresInDays: Number(m.body.querySelector('#vkf-days').value || 0),
+    quota: Number(m.body.querySelector('#vkf-quota').value || 0),
+    rateLimitRpm: Number(m.body.querySelector('#vkf-rpm').value || 0),
+    grp: m.body.querySelector('#vkf-grp').value.trim() || 'default',
+    allowedModels: m.body.querySelector('#vkf-models').value.split(',').map((x) => x.trim()).filter(Boolean),
+    ipAllowlist: m.body.querySelector('#vkf-ips').value.split(',').map((x) => x.trim()).filter(Boolean),
+  })
+  const editKey = (k) => {
+    const m = openModal(k ? '编辑 Key 策略 · ' + k.name : '新建 API Key', form(k) + `<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-c>取消</button><button class="btn primary" data-ok>${k ? '保存策略' : '生成 Key'}</button></div>`, { width: '620px' })
+    m.body.querySelector('[data-c]').onclick = m.close
+    m.body.querySelector('[data-ok]').onclick = async () => {
+      try {
+        if (k) { await api('/api/platform/virtual-keys/' + encodeURIComponent(k.id), { method: 'PATCH', body: readForm(m) }); m.close(); toast('策略已保存'); load() }
+        else {
+          const r = await api('/api/platform/virtual-keys', { method: 'POST', body: readForm(m) })
+          m.close()
+          const m2 = openModal('新 Key 已生成（仅显示一次）', `<div class="muted" style="margin-bottom:8px">立即复制保存，关闭后无法再查看完整 secret：</div>
+            <pre style="background:var(--line-soft);padding:10px;border-radius:6px;word-break:break-all">${esc(r.secret)}</pre>
+            <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn primary" data-ok>已复制</button></div>`, { width: '520px' })
+          m2.body.querySelector('[data-ok]').onclick = m2.close
+          load()
+        }
+      } catch (e) { toast(e.message) }
+    }
+  }
+  $('#vk-new').onclick = () => editKey(null)
+  $('#vk-q').oninput = () => { st.page = 1; draw() }
+  $('#vk-state').onchange = () => { st.page = 1; draw() }
+  const load = async () => { try { rows = (await api('/api/platform/virtual-keys')).data || []; draw() } catch (e) { $('#vk-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
+  await load()
+})
 // ---------------- 路由 ----------------
 async function boot() {
   try {

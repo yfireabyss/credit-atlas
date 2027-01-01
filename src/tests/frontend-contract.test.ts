@@ -43,3 +43,10 @@ test('渠道管理体验：筛选/排序/批量/行内编辑/预设/探测', () 
     assert.ok(app.includes(token), token)
   }
 })
+
+test('架构补齐：可用性清单 / Key 生命周期 / 设置分组 / 配置导入导出', () => {
+  for (const token of ["addPage('availability'", "addPage('vkeys'", "api/availability/overview", '/api/platform/virtual-keys', 'allowedModels', 'ipAllowlist', 'rateLimitRpm', '/api/config/export', '/api/config/import', '/api/dsh-host/status']) {
+    assert.ok(app.includes(token), 'missing ' + token)
+  }
+  assert.ok(app.includes("'availability'") && app.includes("'vkeys'"), '导航缺少新页面')
+})
