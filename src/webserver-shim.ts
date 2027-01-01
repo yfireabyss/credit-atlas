@@ -62,11 +62,11 @@ export async function handlePluginRoute(req: FastifyRequest, reply: FastifyReply
   const fakeReq = new Readable({ read() {} }) as any
   fakeReq.method = req.method
   fakeReq.url = url
-  fakeReq.headers = {
-    ...(req.headers as any),
-    // 3100 已做管理员鉴权与同源保护；抹掉浏览器 Origin 让插件 loopback 校验走允许分支（缺 Origin 即放行）
-    host: '127.0.0.1:3100',
-  }
+  const hdrs: any = { ...(req.headers as any) }
+  delete hdrs.origin
+  delete hdrs.referer
+  hdrs.host = '127.0.0.1:3100'
+  fakeReq.headers = hdrs
   fakeReq.socket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', encrypted: false }
   fakeReq.complete = true
   setImmediate(() => {

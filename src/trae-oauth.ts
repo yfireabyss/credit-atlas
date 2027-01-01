@@ -12,7 +12,7 @@ const SESSIONS = new Map<string, any>()
 
 export function startTraeOAuth(region = 'cn') {
   const machine_id = crypto.randomBytes(32).toString('hex')
-  const device_id = String(100000000000000n + (crypto.randomBytes(6).readBigUInt64BE() % 900000000000000n))
+  const device_id = String(100000000000000 + Math.floor(Math.random() * 899999999999999))
   const verifier = crypto.randomBytes(48).toString('base64url')
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url')
   const login_trace_id = crypto.randomUUID()
