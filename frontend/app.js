@@ -902,7 +902,7 @@ async function openPluginConfig(name) {
       <td><button class="btn" data-acct-use="${i}">设为当前</button> ${isWbCn ? `<button class="btn" data-acct-alias="${i}">别名</button>` : ''} <button class="btn danger" data-acct-del="${i}">删除</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">无账号</td></tr>'
     const poolToggles = isWb
       ? [['enabled','启用账号池'],['autoWaitForReset','自动等待限流重置'],['cascadeGuard','级联保护'],['autoCheckin','每日自动签到'],['refreshCredentials','自动刷新即将过期凭据'],['growthRedeem','自动兑换成长奖励']]
-      : [['enabled','启用账号池'],['autoSelect','自动挑号'],['autoCheckin','每日自动签到'],['deleteSupported','允许删除']]
+      : [['enabled','启用账号池'],['autoSelect','自动挑号'],['autoCheckin','每日自动签到'],['perAccountCheckinDevice','为每个账号使用独立的签到设备号'],['deleteSupported','允许删除']]
     body.innerHTML = `<div class="row" style="margin-bottom:8px;gap:10px">
         <label>区域 <select id="pm-region"><option value="cn" ${region === 'cn' ? 'selected' : ''}>国内版（cn）</option><option value="global" ${region === 'global' ? 'selected' : ''}>国际版（global）</option></select></label>
         <button class="btn primary" id="pm-login">扫码 / 手机号登录</button>
