@@ -1,5 +1,37 @@
 # 变更记录
 
+## [0.3.0] - 2027-01-01（Node 单栈重构）
+
+### 架构
+- **全面迁移到 Node.js 24 + TypeScript 单栈**：Fastify 5、SQLite（node:sqlite，WAL）、单端口 3100（前端 + API + 网关同源）。不再有 Python 运行时、MySQL 容器、MCP 管理面、Ollama 适配。
+- 存储层 `data/atlas.sqlite`：`users` / `auth_sessions` / `credits_detail` / `traffic_blocks` / `model_rates` / `wiki_pages` / `requests` / `state_entries` / `account_state`。
+- 安装/更新命令化：`credit-atlas install|start|status|doctor|gen-manifest|guard|migrate|dsh-host`（替代 `.sh`）。
+- 旧前端全部退役，新前端为原生 ES module（`frontend/app.js`、`style.css`、`index.html`）。
+
+### 新增能力
+- **三级用户体系**：superadmin / admin / user；admin 只能管理名下 `parent_admin` 用户。
+- **积分管理**：管理员为下属充值/扣减（落 `credits_detail` 流水）；网关按 `tokens × 倍率` 扣减。
+- **流量封堵**：`user` / `user_model` / `user_provider` 三种粒度，命中即 403（`user_suspended` / `model_forbidden_for_user`），到期自动恢复。
+- **模型倍率**：`model_rates` 支持全局与按用户覆盖；`/v1/models` 返回 `credit_multiplier`；用户侧只暴露模型不暴露供应商。
+- **Wiki 分级可见**：public / admin / superadmin；越级 403。
+- **监控大屏**：在线用户、在途并发、24h/累计请求，按用户/模型/供应商分布。
+- 网关服务名与品牌名可配（`BRAND_NAME`，默认 `Atlas Gateway`）；`GET /v1` 返回协议清单。
+
+
+### 网关与模型管理
+- `/v1/chat/completions` 直连内嵌 DSH `ctx.llm.stream()`（`src/dsh-relay.ts`）：OpenAI⇄DSH 协议转换、SSE 流式（含 usage 与 `[DONE]`）、非流式聚合、按 token×倍率扣费；支持工具调用与推理字段；图片输入返回 400 `unsupported_content`。
+- 模型对外声明：DSH 上游模型默认不对外声明（`dsh_model_exposure`），管理员逐个放行；`/v1/models` 与聊天按声明过滤。
+- **对外声明模型**（`public_models` + `public_model_routes`）：对外 ID/显示名可自定义，可挂 1..N 个内部候选并排序；**自动挡**一键声明全部上游模型；调用按候选顺序故障转移，全部失败返回 503 `model_unavailable`「模型暂时无法使用」。
+- 用户侧模型响应只含 id/名称/倍率/上下文，不含上游供应商字段；`/api/models` 同样不带 provider。
+
+### 插件管理
+- 两套并行插件管理器与前端顶级栏目：**DSH 插件管理**（`/api/dsh-market` + `/api/dsh-host/*`，上游 DSH 官方市场，仅模型接入类）与**自研插件管理**（`/api/inhouse-market` + `/api/inhouse-plugins/*`，上游本仓库 `plugins/` 目录，安装/启停/更新/卸载，独立版本线）。
+- 新增自研插件开发文档 `docs/PLUGIN_DEV.md`：每个自研插件必须位于 `plugins/<插件id>/`，含 `plugin.json` 与 README.md 说明书；当前 `plugins/` 暂无内置自研插件。
+
+### 发布信息
+- 仅监听单端口 3100；SQLite 共 13 张表；35 项测试（`node dist/cli.js guard` 通过）。
+- 旧 Python 版本（backend_py/旧 plugins/scripts/marketplace）、旧前端与旧部署已移除；旧站账号池/轮换/签到能力不在 0.3.0。
+
 ## [0.2.6.ROTATE] - 2026-12-31 · 未发布
 
 ### 修复「免费模型额度用尽把整个账号踢出轮换」+ 删除 manualOnly + 免重启热更新
@@ -183,7 +215,7 @@
 ## [0.2.6.WBHEADERS2] - 2026-12-30 · 未发布
 
 ### WorkBuddy 请求头统一到单一模块，并修「探活成功但仍被判死」
-- 新增 `plugins/py/workbuddy_impl/headers.py`：把 dsh-connect-workbuddy 的四个头家族（legacyCommon / common / chat / billing / catalog / busy）原样搬进 WB 插件，作为**唯一出处**；WB 的 chat / 探活 / 签到 / 账单采集 / 倍率目录 / 模型负载 / 成长中心全部从它取头，不再各模块就地拼头。
+- 新增 `plugins/<插件id>/backend/workbuddy_impl/headers.py`：把 dsh-connect-workbuddy 的四个头家族（legacyCommon / common / chat / billing / catalog / busy）原样搬进 WB 插件，作为**唯一出处**；WB 的 chat / 探活 / 签到 / 账单采集 / 倍率目录 / 模型负载 / 成长中心全部从它取头，不再各模块就地拼头。
 - `direct.build_headers` 改为 `headers.chat_headers`；`probe` / `checkin` / `collect` 走 `headers.billing_headers`；`rates` 走 `headers.catalog_headers`；`busy` 走 `headers.busy_headers`；`growth` 走 `headers.growth_desktop_headers` / `growth_web_headers`。
 - 修正 chat 头的两处偏差：domain 非空时不再同时发 `X-No-Department-Info`（与 DSH 互斥口径一致）；补 `X-Request-ID`（与 `X-Conversation-Message-ID` 同值）。
 - 修核心 bug：`account_probe.apply_probe` 在探活通过时清掉该账号的账号级不可用记录（此前只有后台 model-probe 一条路径清）。此前「重新授权成功、探活 200」的账号仍被 `availability.blocked` 按 `auth` 永久挡在轮换外，对外表现为 402/503「无可轮换账号」。
@@ -215,7 +247,7 @@
 ## [0.2.6.52eec78] - 2026-12-30 · 未发布
 
 ### 账号轮换策略插件化，核心保留「同模型积分最多优先」兜底
-- 新增插件 `plugins/py/account_rotation.py`：原核心 `rotation_state.py` 的多级优先级 / 权重 / 轮询 / 最久未用 / 自定义策略排序、选号运行态计数、连续失败阈值冷却及 `/api/platform/account-rotation` 等管理路由整体迁出为可热插拔插件。
+- 新增插件 `plugins/<插件id>/backend/account_rotation.py`：原核心 `rotation_state.py` 的多级优先级 / 权重 / 轮询 / 最久未用 / 自定义策略排序、选号运行态计数、连续失败阈值冷却及 `/api/platform/account-rotation` 等管理路由整体迁出为可热插拔插件。
 - 核心新增 `rotation_hub` 扩展点：`gateway._order_accounts` 优先调用插件排序；插件停用、缺失或异常时自动回退 `rotation_fallback`——同模型候选账号中 `balances` 表最新积分余额最多的优先（冷却/不健康账号排后）。
 - 策略字段 `balance` 排序前从余额快照补齐到候选账号副本，修复自定义策略「临期优先/余额多优先」因账号行无余额而恒按 lastUsedAt 回退的问题。
 - WorkBuddy 账号探测：计费/签到接口返回 401/403 时用只读 `/v2/chat/busy` 复核，复核成功判为有效，避免把可用账号批量误标 invalid 导致模型 503「无可轮换账号」。

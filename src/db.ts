@@ -1,0 +1,152 @@
+/**
+ * SQLite 存储（node:sqlite，WAL）。
+ * 0.3.0 起数据库从 MySQL 迁移到单文件 SQLite；表名与主要字段沿用旧 credit_mcp。
+ */
+import { DatabaseSync } from 'node:sqlite'
+import fs from 'node:fs'
+import path from 'node:path'
+import { settings } from './config.js'
+
+let _db: DatabaseSync | null = null
+
+export function db(): DatabaseSync {
+  if (_db) return _db
+  fs.mkdirSync(path.dirname(settings.dbFile), { recursive: true })
+  _db = new DatabaseSync(settings.dbFile)
+  _db.exec('PRAGMA journal_mode=WAL')
+  _db.exec('PRAGMA synchronous=NORMAL')
+  _db.exec('PRAGMA busy_timeout=5000')
+  return _db
+}
+
+export function initSchema(): void {
+  const d = db()
+  d.exec(`CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    salt TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL DEFAULT '',
+    pbkdf2_iterations INTEGER NOT NULL DEFAULT 120000,
+    role TEXT NOT NULL DEFAULT 'user',
+    parent_admin TEXT NOT NULL DEFAULT '',
+    disabled INTEGER NOT NULL DEFAULT 0,
+    allow_web_login INTEGER NOT NULL DEFAULT 1,
+    credits REAL NOT NULL DEFAULT 0,
+    total_credits REAL NOT NULL DEFAULT 0,
+    used_credits REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '',
+    last_active_at TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    refresh_hash TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS credits_detail (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    delta REAL NOT NULL DEFAULT 0,
+    balance_after REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS traffic_blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    provider_id TEXT NOT NULL DEFAULT '',
+    until_ms INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS model_rates (
+    model_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    multiplier REAL NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (model_id, username)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS wiki_pages (
+    slug TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    visibility TEXT NOT NULL DEFAULT 'public',
+    ord INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS dsh_model_exposure (
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    exposed INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, model_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS public_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    exposed INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS public_model_routes (
+    public_id TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    PRIMARY KEY (public_id, ord)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS inhouse_plugins (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT '',
+    installed_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_id TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    status INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    credit REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_write INTEGER NOT NULL DEFAULT 0
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
+    section TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (section, entry_key)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS account_state (
+    platform TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (platform, row_id)
+  )`)
+}
+
+export function nowIso(): string {
+  return new Date().toISOString()
+}

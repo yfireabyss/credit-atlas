@@ -1,84 +1,64 @@
-# Credit Atlas — 多平台 AI 账号池 · 积分采集 · OpenAI/Anthropic 兼容网关
+# Credit Atlas 0.3.0 — Atlas Gateway
 
-Python 容器化服务：按账号级并发采集各供应商平台（WorkBuddy / Trae / MiniMax / DeepSeek web 等，随已加载插件启用）的积分与余额，MySQL 持久化，提供 REST API 与带鉴权的移动端自适应 Web 管理界面，并对外提供 OpenAI / Anthropic 兼容的模型网关（账号轮换、限流冷却、模型目录、自动档回退）。
-
-## 功能
-
-- **账号管理**：添加账号、续期、删除、启停、优先级/权重、「自动管理」（自动签到 / 自动续期开关与间隔）；支持插件化供应商。
-- **健康度口径统一**：每个账号带 `healthState` / `accountHealthy` / `usable` / `healthReason`；健康度只看账号本身是否被封控/失效，与「账号-模型不可用清单」是两回事。
-- **积分与用量**：积分采集、余额、账本、到期预警、今日获取、区间趋势、时段分布、维度查询。
-- **模型网关**：`/v1/models`、`/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`、`/v1/audio/*`；平台模型目录按插件 manifest 自动注册；账号轮换、冷却与模型级冻结。
-- **失败粒度正确**：免费模型额度用尽只冻结「该账号该模型」；只有收费模型余额不足才把整个账号退出轮换。
-- **访问密钥**：虚拟 Key（`cp_...`）与 MCP API Key（`ak_...`）的创建、冻结、恢复、删除。
-- **控制台**：运行总览、用量分析、请求与审计、账号管理、签到、轮换策略、凭证与设备、余额与账本、模型与路由、系统设置、使用手册。
-- **插件热加载 + 免重启部署**：改插件或前端不重建镜像、不重启容器，服务不中断。
-- **插件管理器（应用市场）**：内置插件 `plugin-manager` 提供注册表浏览/安装/更新/卸载/配置；被标注为「内置」的插件不可删除（含管理器自身），核心强制。
-- **版本化更新**：`VERSION` 版本号、源码指纹校验、`/health` 回报版本、`/api/system/update/check` 自动检测 GitHub Release。
+Node.js（24）+ TypeScript 单栈：**中转网关 + 模型/积分控制台**。单端口 3100 同时提供前端与 API，数据落 SQLite（`data/atlas.sqlite`），**无 MySQL、无 Python、无 MCP、无 Ollama**。
 
 ## 快速开始
 
 ```bash
-git clone https://github.com/yfireabyss/credit-atlas.git
-cd credit-atlas
-./scripts/install.sh          # 校验源码指纹 → 生成 .env → 构建启动 → 核对 /health 版本
+npm install            # 可选：装 @deepseek-ai/dsh 才启用内嵌 DSH 运行时（npm i @deepseek-ai/dsh）
+npm run build
+node dist/cli.js install      # 初始化 SQLite、种子管理员、内置 Wiki
+node dist/cli.js start        # 监听 127.0.0.1:3100（HOST/PORT 可配）
 ```
 
-安装完成后访问 `http://127.0.0.1:18080`（或 `.env` 中 `PUBLIC_BASE_URL`），用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS` 登录。
+首次登录用环境变量 `ADMIN_USER` / `ADMIN_PASS`（默认 admin / change-me-please，请立刻改）。
 
-## 文档导航
+## 功能总览
 
-| 文档 | 内容 |
-|---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | **最新架构权威文档**：核心/插件边界、调度、数据归属、失败粒度、出站身份归属、热加载机制 |
-| [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) | **插件开发规范**：生命周期、钩子矩阵、四平台统一身份服务、失败粒度口径 |
-| [API_CONTRACT.md](API_CONTRACT.md) | **前后端 API 契约**：核心接口 vs 插件接口逐条划清、健康字段契约 |
-| [docs/API_SPEC.md](docs/API_SPEC.md) | 接口规范与字段定义 |
-| [docs/API.md](docs/API.md) | 管理 REST API、OpenAI/Anthropic 网关、错误码与失败粒度 |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 端口、目录、定时任务、可用性数据速查、备份恢复与排障 |
-| [docs/UPDATE.md](docs/UPDATE.md) | 部署、手动更新、**按需重建/免重启热更新**、发布流程 |
-| [docs/ADMIN.md](docs/ADMIN.md) | 控制台各页面操作手册、接入方式与常见问题 |
-| [docs/TESTING.md](docs/TESTING.md) | 测试范围、约定与调试方式 |
-| [DEPLOY.md](DEPLOY.md) | 部署与配置步骤 |
-| [AGENTS.md](AGENTS.md) | 项目规约：版本号、分支、守卫与提交、部署通道 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发与提交规范 |
-| [SECURITY.md](SECURITY.md) | 凭据/密钥处理与部署安全边界 |
-| [CHANGELOG.md](CHANGELOG.md) | 变更记录 |
+- **控制台页面**（左侧导航）：监控大屏、封堵管理、模型管理、用户与积分、Wiki 文档、接入点、DSH 插件管理、自研插件管理。
+- **三级用户**：`superadmin` / `admin` / `user`；admin 只管理 `parent_admin` 名下的 user。
+- **积分**：`credits_detail` 流水，管理员充值/扣减；网关按 `(输入+输出 tokens)/1000 × 倍率` 扣费，不足返回 `402 insufficient_credits`。
+- **封堵**：`user` / `user_model` / `user_provider` 三种粒度，命中 403，`until_ms=0` 永久，到期自动失效。
+- **模型管理**：
+  - DSH 上游模型默认不对外声明，管理员逐个放行（`dsh_model_exposure`）；
+  - **对外声明模型**（`public_models` + `public_model_routes`）：对外 ID/显示名可自定义，可挂 1..N 个内部上游候选并排序；**自动挡**一键声明全部上游模型；调用按候选顺序故障转移，全失败返回 `503 model_unavailable`（「模型暂时无法使用」）；
+  - 倍率：`model_rates` 支持全局与按用户覆盖，`/v1/models` 返回 `credit_multiplier`；用户侧响应不含上游供应商字段。
+- **网关 `/v1`**：`/v1`、`/v1/health`、`/v1/models`、`/v1/chat/completions`（OpenAI 协议，SSE 流式；优先直连内嵌 DSH `llm.stream`，否则回退 `settings.upstreamBaseUrl` 转发；`/v1/responses`、`/v1/messages`、`/v1/search` 经 `upstreamBaseUrl` 转发）。
+- **内嵌 DSH 运行时**：可选依赖 `@deepseek-ai/dsh`（peer，可选），同进程 `profile-boot` 启动 `dsh-base` + 已登记 bundle，**不监听额外端口**；提供 `ctx.llm` 等服务与 `/api/dsh-host/{status,start,providers,models}`。`/api/dsh-host/start` 可启动运行时。
+- **两套并行的插件管理器**：
+  - **DSH 兼容插件管理**（`/api/dsh-market`、`/api/dsh-host/*`，页面「DSH 插件管理」）：上游 = DSH 官方插件市场，只放行模型接入类（`dsh-connect-*`、category∈{model,connector} 等）。
+  - **自研插件管理**（`/api/inhouse-market`、`/api/inhouse-plugins/*`，页面「自研插件管理」）：上游 = 本仓库 `plugins/` 目录（`plugins/<id>/plugin.json`，每个插件独立版本号/开发线）；支持扫描/安装/启停/更新/卸载。见 [docs/PLUGIN_DEV.md](docs/PLUGIN_DEV.md)。
+- **Wiki**：`wiki_pages.visibility` ∈ `public` / `admin` / `superadmin`，越级 403。
+- **监控**：`GET /api/monitor/summary`（在线用户、在途并发、24h/累计请求、qps、tokens/s、按用户/模型/供应商分布）。
 
-## 开发验证
+## 认证与网关
 
-```bash
-python3 scripts/gen_manifest.py   # 重建源码指纹（改代码后必做）
-bash scripts/guard.sh              # 部署守卫：语法/import/OpenAPI/硬编码 IP/单测/前端接口覆盖
+- 管理面：`POST /api/login` → JWT（`Authorization: Bearer`）+ HttpOnly 刷新 Cookie `ct_refresh`（`auth_sessions`）。
+- 网关：虚拟 Key `cp_...`（`Authorization: Bearer` 或 `x-api-key`，只存 SHA-256）；无效返回 401 `invalid_api_key`。
+- 网关错误码：`402 insufficient_credits`、`403 user_suspended` / `model_forbidden_for_user` / `provider_forbidden_for_user`、`404 model_not_found`、`503 model_unavailable` / `upstream_not_configured`。
+
+## CLI（替代旧 .sh 脚本）
+
+```text
+credit-atlas install | start | stop | status | doctor
+credit-atlas update | upgrade | gen-manifest | guard
+credit-atlas migrate [--from-mysql]
+credit-atlas dsh-host list | install <pkg> [--spec ...] | remove <pkg>
 ```
 
-守卫全绿（当前 396 passed / 2 skipped）后才允许提交。
+## 文档
 
-## 架构要点（30 秒版）
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：架构（Node 单栈、SQLite、用户体系、封堵、倍率、网关、DSH 运行时、两套插件管理器）
+- [docs/API.md](docs/API.md)：HTTP API（含模型管理、对外模型、插件管理）
+- [docs/PLUGIN_DEV.md](docs/PLUGIN_DEV.md)：自研插件开发与发布文档（目录规范、说明书要求、当前插件清单）
+- [docs/UPDATE.md](docs/UPDATE.md)：安装与更新
+- [docs/OPERATIONS.md](docs/OPERATIONS.md)：运维与排障
+- [docs/TESTING.md](docs/TESTING.md)：测试
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)：0.3.0 验收对照与已知未完成
+- [AGENTS.md](AGENTS.md)：项目规约（含自研插件开发发布规约）
 
-- **核心**（`backend_py/app`）负责决策、调度、存储、协议转换、通用转发引擎。
-- **插件**（`plugins/py`）负责平台协议、平台凭据，以及**向上游发请求时的全部身份赋予**。
-- 核心**没有** `device.py`、没有通用设备身份派生、没有 `core("device")` 入口。
-- 每个平台插件有且只有一个统一身份服务：`workbuddy_impl/headers.py`、`trae_impl/identity.py`、`minimax_impl/identity.py`、`deepseek_web_impl/direct.py`。
-- 插件变更自动热加载；部署脚本据此免重启。
+## 版本
 
-## 开源来源与许可说明
-
-本仓库是独立实现的 Python 版本（FastAPI + PyMySQL），**不是任何上游仓库的 fork**。设计阶段参考了以下开源项目的
-公开思路与协议行为，未从 GPL/AGPL 项目复制代码：
-
-| 项目 | 许可 | 参考内容 | 是否复制代码 |
-|---|---|---|---|
-| [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | AGPL-3.0 | OpenAI 兼容接口规范、错误码约定 | 仅对照接口规范，**无代码引入** |
-| [songquanpeng/one-api](https://github.com/songquanpeng/one-api) | MIT | 优先级分层 + 同层轮换思路 | 无代码引入 |
-| [North-web-dev/poolctl](https://github.com/North-web-dev/poolctl) | MIT | 账号池轮换策略命名（lru / round_robin / random / weighted） | 无代码引入 |
-| [tggo/cerber](https://github.com/tggo/cerber) | MIT | 轮换策略命名（round-robin / fill-first） | 无代码引入 |
-| [BorisSun0424-boop/zaoba](https://github.com/BorisSun0424-boop/zaoba) | MIT | WorkBuddy / Trae 客户端接口行为参考 | Python 独立实现 |
-| [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) | MIT | WorkBuddy 签到接口行为参考 | Python 独立实现 |
-| [piyush-tyagi-13/llm-keypool](https://github.com/piyush-tyagi-13/llm-keypool) | MIT | 免费额度 key 池轮换 / 冷却思路 | 无代码引入 |
-| [kmmuntasir/nano-llm-proxy](https://github.com/kmmuntasir/nano-llm-proxy) | GPL-3.0 | 上下文长度模型后缀思路 | 仅思路参考，**无代码引入** |
-
-协议适配（WorkBuddy / Trae / MiniMax / DeepSeek web）是对各平台公开客户端接口的独立逆向与实现，不包含上述项目的源码。
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。使用前请阅读 [SECURITY.md](SECURITY.md)。
+- `VERSION` = `0.3.0`；发布版本号只在此文件。
+- 数据库：`data/atlas.sqlite`；备份直接复制该文件（WAL 下建议先 `PRAGMA wal_checkpoint`）。
+- **旧 0.2.x 的 Python 后端、MySQL 依赖、MCP（`ak_` 管理 Key）与旧前端已于 0.3.0 移除**；旧站未重建功能（账号池 CRUD/轮换/签到等）不在 0.3.0。

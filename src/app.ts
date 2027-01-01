@@ -1,0 +1,784 @@
+/**
+ * Credit Atlas 0.3.0 HTTP 应用（Fastify）：控制面 /api/*、兼容网关 /v1/*、静态前端。
+ * 单端口（默认 3100）同时提供前端与 API。
+ */
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
+import fastifyStatic from '@fastify/static'
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { settings } from './config.js'
+import { db, initSchema, nowIso } from './db.js'
+import {
+  ACCESS_TTL_SECONDS, REFRESH_COOKIE, createSession, findSessionByRefresh, getUser, hashPassword,
+  identify, issueToken, listUsers, refreshCookieHeader, revokeByRefresh, revokeSession, setPassword, verifyPassword,
+} from './security.js'
+import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
+import { addCredits, chargeUser, creditsLedger } from './credits.js'
+import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
+import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
+import { relayViaDsh } from './dsh-relay.js'
+import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
+import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
+import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+interface Block {
+  id: number
+  scope: string
+  user_id: string
+  model_id: string
+  provider_id: string
+  until_ms: number
+  reason: string
+}
+
+function isAdmin(role: string): boolean {
+  return role === 'superadmin' || role === 'admin'
+}
+
+function canManage(actor: { username: string; role: string }, target: { username: string; role: string; parent_admin?: string }): boolean {
+  if (actor.role === 'superadmin') return true
+  if (actor.role !== 'admin') return false
+  if (target.role !== 'user') return false
+  return String(target.parent_admin || '') === actor.username
+}
+
+export function blockCheck(username: string, modelId: string, provider: string): string | null {
+  const now = Date.now()
+  const rows = (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[])
+  for (const b of rows) {
+    if (b.scope === 'user' && b.user_id === username) return 'user_suspended'
+    if (b.scope === 'user_model' && b.user_id === username && (b.model_id === modelId || b.model_id === '*')) return 'model_forbidden_for_user'
+    if (b.scope === 'user_provider' && b.user_id === username && b.provider_id === provider) return 'provider_forbidden_for_user'
+  }
+  return null
+}
+
+export function buildApp(): FastifyInstance {
+  initSchema()
+  const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
+
+  // ---- 健康检查 ----
+  app.get('/health', async () => ({
+    ok: true,
+    version: readVersion(),
+    build: readVersion(),
+    db: 'sqlite',
+    users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
+  }))
+
+  // ---- 鉴权辅助 ----
+  const authOf = (req: FastifyRequest) => identify(req.headers as any)
+  const requireAuth = (req: FastifyRequest, reply: FastifyReply) => {
+    const id = authOf(req)
+    if (!id) { reply.code(401).send({ error: '未登录或登录已过期' }); return null }
+    return id
+  }
+  const requireAdmin = (req: FastifyRequest, reply: FastifyReply) => {
+    const id = requireAuth(req, reply)
+    if (!id) return null
+    if (!isAdmin(id.role)) { reply.code(403).send({ error: '需要管理员权限' }); return null }
+    return id
+  }
+
+  // ---- 登录 / 会话 ----
+  app.post('/api/login', async (req, reply) => {
+    const b = (req.body || {}) as any
+    const username = String(b.username || b.user || b.u || '').trim()
+    const password = String(b.password || b.pass || b.p || '')
+    if (!username || !password) { reply.code(401); return { error: '用户名或密码错误' } }
+    const u = getUser(username)
+    if (!u || Number(u.disabled) || !verifyPassword(password, u as any)) { reply.code(401); return { error: '用户名或密码错误' } }
+    const { session, refreshToken } = createSession(username, String((req as any).ip || ''), String(req.headers['user-agent'] || ''))
+    reply.header('set-cookie', refreshCookieHeader(refreshToken))
+    return { ok: true, token: issueToken(u), access_token: issueToken(u), session: { id: session.id, username } }
+  })
+
+  app.post('/api/auth/refresh', async (req, reply) => {
+    const raw = extractCookie(req.headers.cookie, REFRESH_COOKIE) || ''
+    const s = findSessionByRefresh(raw)
+    if (!s) { reply.code(401); return { error: '刷新令牌无效' } }
+    const u = getUser(s.username)
+    if (!u || Number(u.disabled)) { reply.code(401); return { error: '账号不可用' } }
+    const { refreshToken } = createSession(u.username)
+    reply.header('set-cookie', refreshCookieHeader(refreshToken))
+    return { ok: true, token: issueToken(u), access_token: issueToken(u) }
+  })
+
+  app.post('/api/auth/logout', async (req, reply) => {
+    const raw = extractCookie(req.headers.cookie, REFRESH_COOKIE) || ''
+    if (raw) revokeByRefresh(raw)
+    reply.header('set-cookie', 'ct_refresh=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
+    return { ok: true }
+  })
+
+  app.get('/api/me', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const u = getUser(id.username) as any
+    const usage = db().prepare('SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE owner = ?').get(id.username) as any
+    return { user: { name: id.username, username: id.username, role: id.role, credits: Number(u?.credits || 0) }, usage, credits: Number(u?.credits || 0) }
+  })
+
+  // ---- 用户与积分（三级：superadmin / admin / user） ----
+  app.get('/api/users', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    let rows = listUsers()
+    if (id.role === 'admin') rows = rows.filter((u) => u.role === 'user' && u.parent_admin === id.username)
+    if (id.role === 'user') rows = rows.filter((u) => u.username === id.username)
+    return { data: rows.map((u) => ({ username: u.username, role: u.role, parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at })) }
+  })
+
+  app.post('/api/users', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const username = String(b.username || '').trim()
+    const password = String(b.password || '')
+    const role = String(b.role || 'user')
+    if (!username || !password) { reply.code(400); return { error: '缺少用户名或密码' } }
+    if (getUser(username)) { reply.code(409); return { error: '用户已存在' } }
+    if (id.role !== 'superadmin' && role !== 'user') { reply.code(403); return { error: '只有超级管理员可以创建管理员' } }
+    const parent = id.role === 'admin' ? id.username : String(b.parent_admin || '')
+    const salt = (await import('node:crypto')).randomBytes(16).toString('hex')
+    const hash = (await import('node:crypto')).pbkdf2Sync(password, salt, 120000, 32, 'sha256').toString('hex')
+    db().prepare(`INSERT INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(username, salt, hash, 120000, role, parent, 0, 1, Number(b.credits || 0), Number(b.credits || 0), 0, nowIso(), nowIso())
+    return { ok: true, user: { username, role, parent_admin: parent } }
+  })
+
+  app.patch('/api/users/:name', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target)) { reply.code(403); return { error: '无权管理该用户' } }
+    const b = (req.body || {}) as any
+    if (typeof b.disabled === 'boolean') db().prepare('UPDATE users SET disabled=? WHERE username=?').run(b.disabled ? 1 : 0, target.username)
+    if (typeof b.role === 'string' && id.role === 'superadmin' && ['user', 'admin', 'superadmin'].includes(b.role)) db().prepare('UPDATE users SET role=? WHERE username=?').run(b.role, target.username)
+    if (typeof b.parent_admin === 'string') db().prepare('UPDATE users SET parent_admin=? WHERE username=?').run(b.parent_admin, target.username)
+    if (typeof b.password === 'string' && b.password) setPassword(target.username, b.password)
+    return { ok: true }
+  })
+
+  app.delete('/api/users/:name', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target) || target.role === 'superadmin') { reply.code(403); return { error: '无权删除该用户' } }
+    db().prepare('DELETE FROM users WHERE username=?').run(target.username)
+    return { ok: true }
+  })
+
+  app.post('/api/users/:name/credits', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target)) { reply.code(403); return { error: '无权管理该用户积分' } }
+    const b = (req.body || {}) as any
+    const delta = Number(b.delta ?? b.amount ?? 0)
+    try { const balance = addCredits(target.username, delta, String(b.reason || '管理员调整'), id.username); return { ok: true, credits: balance } } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+
+  app.get('/api/users/:name/credits', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (id.username !== target.username && !canManage(id, target)) { reply.code(403); return { error: '无权查看' } }
+    return { data: creditsLedger(target.username) }
+  })
+
+  app.get('/api/me/credits', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    return { data: creditsLedger(id.username) }
+  })
+
+  // ---- 封堵（traffic_blocks） ----
+  const activeBlocks = (now = Date.now()): Block[] =>
+    (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[]) as Block[]
+
+
+  app.get('/api/blocks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: activeBlocks() }
+  })
+
+  app.post('/api/blocks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const scope = String(b.scope || (b.model_id ? 'user_model' : 'user'))
+    if (!['user', 'user_model', 'user_provider'].includes(scope)) { reply.code(400); return { error: 'scope 非法' } }
+    const untilMs = b.until_ms ? Number(b.until_ms) : (b.minutes ? Date.now() + Number(b.minutes) * 60000 : 0)
+    db().prepare('INSERT INTO traffic_blocks (scope, user_id, model_id, provider_id, until_ms, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)').run(scope, String(b.user_id || ''), String(b.model_id || ''), String(b.provider_id || ''), untilMs, String(b.reason || ''), id.username, nowIso())
+    return { ok: true }
+  })
+
+  app.delete('/api/blocks/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    db().prepare('DELETE FROM traffic_blocks WHERE id = ?').run(Number((req.params as any).id))
+    return { ok: true }
+  })
+
+  // ---- Wiki（按角色分级可见） ----
+  const visRank: Record<string, number> = { public: 0, user: 0, admin: 1, superadmin: 2 }
+  const roleRank = (r: string) => (r === 'superadmin' ? 2 : r === 'admin' ? 1 : 0)
+  const canSee = (vis: string, role: string) => roleRank(role) >= (visRank[vis] ?? 0)
+
+  app.get('/api/wiki', async (req, reply) => {
+    const id = authOf(req)
+    const rows = db().prepare('SELECT slug, title, visibility, ord, updated_at FROM wiki_pages ORDER BY ord ASC').all() as any[]
+    return { data: rows.filter((r) => canSee(r.visibility, id?.role || 'user')) }
+  })
+
+  app.get('/api/wiki/:slug', async (req, reply) => {
+    const id = authOf(req)
+    const row = db().prepare('SELECT * FROM wiki_pages WHERE slug = ?').get((req.params as any).slug) as any
+    if (!row) { reply.code(404); return { error: '页面不存在' } }
+    if (!canSee(row.visibility, id?.role || 'user')) { reply.code(403); return { error: '无权查看' } }
+    return { page: row }
+  })
+
+  app.post('/api/wiki', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const visibility = String(b.visibility || 'public')
+    if (id.role !== 'superadmin' && visibility !== 'admin') { reply.code(403); return { error: '只有超级管理员可编辑该级别页面' } }
+    db().prepare(`INSERT INTO wiki_pages (slug, title, content, visibility, ord, updated_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(slug) DO UPDATE SET title=excluded.title, content=excluded.content, visibility=excluded.visibility, ord=excluded.ord, updated_at=excluded.updated_at`)
+      .run(String(b.slug || ''), String(b.title || ''), String(b.content || ''), visibility, Number(b.ord || 0), nowIso())
+    return { ok: true }
+  })
+
+  // ---- 模型目录与倍率 ----
+  app.get('/api/models', async (req, reply) => {
+    const id = authOf(req)
+    const doc = getPlatform()
+    return { data: exposedCatalog(doc).map((m) => ({ id: m.id, name: m.name, displayName: m.displayName, exposed: m.exposed, multiplier: m.multiplier, effectiveMultiplier: effectiveMultiplier(m.id, id?.username, doc), contextWindow: m.contextWindow, maxTokens: m.maxTokens, tools: m.tools, input: m.input, output: m.output })) }
+  })
+
+  app.patch('/api/models/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const mid = String((req.params as any).id)
+    updatePlatform((doc) => {
+      const e = (doc.models as any).entries.find((x: any) => x.id === mid || x.alias === mid)
+      if (e) {
+        if (typeof b.exposed === 'boolean') e.exposed = b.exposed
+        if (typeof b.alias === 'string') e.alias = b.alias || undefined
+        if (typeof b.multiplier === 'number') e.multiplier = b.multiplier
+        if (typeof b.displayName === 'string') e.customName = b.displayName
+      }
+      return doc
+    })
+    if (typeof b.multiplier === 'number') setModelRate(mid, b.multiplier, String(b.username || ''), id.username)
+    return { ok: true }
+  })
+
+  app.get('/api/rates', async () => ({ data: db().prepare('SELECT * FROM model_rates ORDER BY model_id ASC').all() }))
+  app.post('/api/rates', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    setModelRate(String(b.model_id || ''), Number(b.multiplier ?? 1), String(b.username || ''), id.username)
+    return { ok: true }
+  })
+
+  // ---- 虚拟 Key ----
+  app.get('/api/platform/virtual-keys', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const keys = (getPlatform().virtualKeys || []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, enabled: k.enabled !== false, revokedAt: k.revokedAt || null, owner: k.owner || '', createdAt: k.createdAt }))
+    return { data: keys, keys }
+  })
+
+  app.post('/api/platform/virtual-keys', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const secret = 'cp_' + (await import('node:crypto')).randomBytes(24).toString('hex')
+    const digest = (await import('./security.js')).sha256Hex(secret)
+    const key = { id: 'key_' + (await import('node:crypto')).randomBytes(10).toString('hex'), name: String(b.name || '默认'), prefix: secret.slice(0, 10), hash: digest, enabled: true, revokedAt: null, owner: id.username, createdAt: nowIso() }
+    updatePlatform((doc) => { doc.virtualKeys = [...(doc.virtualKeys || []), key]; return doc })
+    return { ok: true, secret, key: { ...key, hash: undefined } }
+  })
+
+  // ---- 监控 ----
+  app.get('/api/monitor/summary', async () => {
+    const d = db()
+    const requests24h = (d.prepare("SELECT COUNT(*) AS n FROM requests WHERE created_at >= ?").get(new Date(Date.now() - 86400e3).toISOString()) as any).n
+    const perUser = d.prepare('SELECT owner AS user, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ? GROUP BY owner ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const perModel = d.prepare('SELECT model, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ? GROUP BY model ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const perProvider = d.prepare('SELECT provider, COUNT(*) AS n FROM requests WHERE created_at >= ? GROUP BY provider ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const usersTotal = (d.prepare('SELECT COUNT(*) AS n FROM users').get() as any).n
+    const usersWithKey = (d.prepare('SELECT COUNT(DISTINCT owner) AS n FROM requests WHERE owner != ?').get('') as any).n
+    const totalRequests = (d.prepare('SELECT COUNT(*) AS n FROM requests').get() as any).n
+    const since = new Date(Date.now() - 60000).toISOString()
+    const recent = d.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ?').get(since) as any
+    const qps = Math.round(Number(recent.n || 0) / 60 * 100) / 100
+    const tokensPerSec = Math.round(Number(recent.tokens || 0) / 60 * 100) / 100
+    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlight(), requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider }
+  })
+
+  // ---- DSH 宿主与插件市场 ----
+  // ---- 模型对外声明（模型管理） ----
+  app.get('/api/models/available', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const doc = getPlatform()
+    const platform = entriesOf(doc).map((e: any) => {
+      const bindings = e.bindings || {}
+      const p = Object.keys(bindings).find((k) => bindings[k] && bindings[k].enabled !== false) || Object.keys(bindings)[0] || ''
+      return { kind: 'platform', id: String(e.id), name: String(e.customName || e.name || e.id), provider: p, exposed: e.exposed !== false, multiplier: Number(e.multiplier ?? bindings[p]?.creditMultiplier ?? 1), contextWindow: bindings[p]?.contextWindow, maxTokens: bindings[p]?.maxTokens }
+    })
+    let dsh: any[] = []
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      if (st.status === 'ready' && Array.isArray(st.models)) {
+        dsh = st.models.map((m: any) => ({ kind: 'dsh', id: String(m.id || m.model || ''), name: String(m.name || m.title || m.id), provider: String(m.provider || ''), exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')), multiplier: 1, contextWindow: Number(m.contextWindow || m.context_length || 128000), maxTokens: Number(m.maxTokens || 8192) }))
+      }
+    } catch { /* ignore */ }
+    return { platform, dsh }
+  })
+
+  app.post('/api/models/exposure', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const kind = String(b.kind || 'dsh')
+    const exposed = b.exposed === true
+    if (kind === 'platform') {
+      const mid = String(b.id || '')
+      let found = false
+      updatePlatform((doc) => {
+        const e = (doc.models as any).entries.find((x: any) => x.id === mid || x.alias === mid)
+        if (e) { e.exposed = exposed; found = true }
+        return doc
+      })
+      if (!found) { reply.code(404); return { error: '模型不存在' } }
+      return { ok: true }
+    }
+    const provider = String(b.provider || '')
+    const model = String(b.id || '')
+    if (!provider || !model) { reply.code(400); return { error: '缺少 provider 或模型 id' } }
+    setDshModelExposed(provider, model, exposed, id.username)
+    return { ok: true }
+  })
+
+  // ---- 对外声明模型（可自定义名、映射多候选并按序故障转移） ----
+  app.get('/api/public-models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listPublicModels() }
+  })
+  app.post('/api/public-models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    try {
+      const routes = Array.isArray(b.routes) ? b.routes.map((r: any) => ({ provider: String(r.provider || ''), model_id: String(r.model_id || '') })) : undefined
+      const model = savePublicModel({ id: String(b.id || ''), name: b.name !== undefined ? String(b.name) : undefined, exposed: b.exposed !== undefined ? b.exposed === true : undefined, routes }, id.username)
+      return { ok: true, model }
+    } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+  app.delete('/api/public-models/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const ok = deletePublicModel(String((req.params as any).id))
+    if (!ok) { reply.code(404); return { error: '对外模型不存在' } }
+    return { ok: true }
+  })
+  app.post('/api/public-models/auto', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    if (st.status !== 'ready') { reply.code(503); return { error: 'DSH 运行时未就绪' } }
+    const r = autoDeclareDshModels(st.models || [], id.username)
+    return { ok: true, ...r }
+  })
+
+  app.get('/api/dsh-host/bundles', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { listBundles } = await import('./dsh-host.js')
+    return { bundles: listBundles() }
+  })
+  app.get('/api/dsh-host/plugins', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { listBundles } = await import('./dsh-host.js')
+    return { plugins: listBundles(), bundles: listBundles() }
+  })
+  app.post('/api/dsh-host/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { installBundle } = await import('./dsh-host.js')
+    const r = installBundle(String(b.name || ''), b.spec ? String(b.spec) : undefined)
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true }
+  })
+  app.post('/api/dsh-host/plugins/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const name = String(b.name || '')
+    const { isModelProviderPlugin } = await import('./dsh-market.js')
+    if (!isModelProviderPlugin({ name, metadata: b.metadata, description: b.description })) {
+      reply.code(400); return { error: 'not_a_model_provider_plugin' }
+    }
+    const { installBundle } = await import('./dsh-host.js')
+    const r = installBundle(name, b.spec ? String(b.spec) : undefined)
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true }
+  })
+  app.post('/api/dsh-host/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { removeBundle } = await import('./dsh-host.js')
+    return removeBundle(String(b.name || ''))
+  })
+  app.post('/api/dsh-host/plugins/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { removeBundle } = await import('./dsh-host.js')
+    return removeBundle(String(b.name || ''))
+  })
+  app.get('/api/dsh-host/status', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    return dshRuntimeStatus()
+  })
+  app.post('/api/dsh-host/start', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { startDshRuntime } = await import('./dsh-runtime.js')
+    return startDshRuntime()
+  })
+  app.get('/api/dsh-host/providers', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    return { status: st.status, providers: st.providers || [] }
+  })
+  app.get('/api/dsh-host/models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    return { status: st.status, models: (st.models || []).map((m: any) => ({ ...m, exposed: isDshModelExposed(String(m.provider || ''), String(m.id || m.model || '')) })) }
+  })
+  app.get('/api/dsh-market', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    try {
+      const url = 'https://fastly.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
+      const r = await fetch(url, { signal: AbortSignal.timeout(15000) })
+      const doc = await r.json()
+      const { filterMarketPlugins } = await import('./dsh-market.js')
+      return { total: (doc.plugins || []).length, data: filterMarketPlugins(doc.plugins || []).map((p: any) => ({ name: p.name, title: p.title, description: p.description, metadata: p.metadata })) }
+    } catch (e: any) {
+      reply.code(502); return { error: '插件市场索引不可达: ' + e.message }
+    }
+  })
+
+  // ---- 自研插件管理器（上游 = 仓库 plugins/ 目录） ----
+  app.get('/api/inhouse-market', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: inhouseMarketView() }
+  })
+  app.get('/api/inhouse-plugins', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: listInstalledInhouse() }
+  })
+  app.post('/api/inhouse-plugins/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = installInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true, version: r.version }
+  })
+  app.post('/api/inhouse-plugins/update', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = updateInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '更新失败' } }
+    return { ok: true, version: r.version }
+  })
+  app.post('/api/inhouse-plugins/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = removeInhousePlugin(String(b.id || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '卸载失败' } }
+    return { ok: true }
+  })
+  app.post('/api/inhouse-plugins/toggle', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const r = toggleInhousePlugin(String(b.id || ''), b.enabled === true)
+    if (!r.ok) { reply.code(400); return { error: r.error || '操作失败' } }
+    return { ok: true }
+  })
+
+  // ---- /v1 网关 ----
+  app.get('/v1', async () => ({
+    service: settings.brandName,
+    tagline: settings.brandTagline,
+    protocols: ['openai-chat', 'openai-responses', 'openai-models', 'anthropic-messages', 'openai-search', 'openai-audio'],
+  }))
+  app.get('/v1/health', async () => ({ ok: true, service: settings.brandName }))
+
+  app.get('/v1/models', async (req, reply) => {
+    const key = virtualKeyFrom(req)
+    const vkey = key ? findVirtualKey(key) : null
+    if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+    const owner = String(vkey.owner || '')
+    const doc = getPlatform()
+    const data: any[] = []
+    const seenIds = new Set<string>()
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      const runtimeModels: any[] = st.status === 'ready' && Array.isArray(st.models) ? st.models : []
+      for (const pm of listPublicModels()) {
+        if (!pm.exposed || !pm.routes.length) continue
+        const first = pm.routes[0]
+        if (blockCheck(owner, pm.id, first.provider)) continue
+        const rt = runtimeModels.find((m: any) => String(m.provider || '') === first.provider && String(m.id || '') === first.model_id)
+        seenIds.add(pm.id)
+        data.push({ id: pm.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: pm.name || pm.id, credit_multiplier: effectiveMultiplier(pm.id, owner, doc), context_length: Number(rt?.contextWindow || 128000), max_output_tokens: Number(rt?.maxTokens || 8192) })
+      }
+    } catch { /* ignore */ }
+    for (const m of exposedCatalog(doc)) {
+      if (seenIds.has(m.id)) continue
+      if (blockCheck(owner, m.id, m.provider)) continue
+      data.push({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 })
+    }
+    // 合并内嵌 DSH 运行时已注册的模型（只暴露模型名与倍率，不带供应商字段）
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      if (st.status === 'ready' && Array.isArray(st.models)) {
+        const seen = new Set(data.map((x: any) => x.id))
+        for (const m of st.models) {
+          const id = String(m.id || m.model || '')
+          const provider = String(m.provider || '')
+          if (!id || seen.has(id)) continue
+          if (!isDshModelExposed(provider, id)) continue
+          seen.add(id)
+          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: effectiveMultiplier(id, owner, doc), context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192) })
+        }
+      }
+    } catch { /* DSH 运行时不可用不影响 */ }
+    return { object: 'list', data }
+  })
+
+  app.post('/v1/chat/completions', async (req, reply) => {
+    const key = virtualKeyFrom(req)
+    const vkey = key ? findVirtualKey(key) : null
+    if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+    const owner = String(vkey.owner || '')
+    const body = (req.body || {}) as any
+    const model = String(body.model || '')
+    const doc = getPlatform()
+    // 1) 对外声明模型（可对应多个内部候选，按顺序故障转移）
+    const pub = getPublicModel(model)
+    if (pub && pub.exposed) {
+      if (!pub.routes.length) { reply.code(503); return { error: { message: '模型暂时无法使用', type: 'server_error', code: 'model_unavailable' } } }
+      const multPub = effectiveMultiplier(model, owner, doc)
+      if (owner) {
+        const u0 = getUser(owner)
+        if (u0 && Number((u0 as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+      }
+      const { dshRuntimeStatus, getDshLlm } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      const llm = getDshLlm()
+      const registered = new Set((st.providers || []).map((p: any) => String(p.id || p.provider || '')))
+      let blockCode: string | null = null
+      for (const cand of pub.routes) {
+        const blockCand = blockCheck(owner, model, cand.provider) || blockCheck(owner, cand.model_id, cand.provider)
+        if (blockCand) { blockCode = blockCand; continue }
+        if (st.status !== 'ready' || !llm || !registered.has(cand.provider)) continue
+        const res = await relayViaDsh({ req, reply, llm, route: { provider: cand.provider, model: cand.model_id, platform: cand.provider }, model, body, mult: multPub, owner, vkey, pathname: '/v1/chat/completions', soft: true })
+        if (res && res.ok === false) continue
+        return res
+      }
+      if (blockCode) { reply.code(403); return { error: { message: `访问被禁止: ${blockCode}`, type: 'permission_error', code: blockCode } } }
+      reply.code(503)
+      return { error: { message: '模型暂时无法使用', type: 'server_error', code: 'model_unavailable' } }
+    }
+    // 2) 旧式：平台绑定 / 单模型 DSH
+    let item: any = findCatalogItem(model, doc)
+    const { resolveDshRoute, getDshLlm } = await import('./dsh-runtime.js')
+    let dshRoute: any = null
+    if (item) dshRoute = resolveDshRoute(model, item)
+    else {
+      dshRoute = resolveDshRoute(model, undefined)
+      if (dshRoute && !isDshModelExposed(dshRoute.provider, dshRoute.model)) dshRoute = null
+      if (dshRoute) item = { id: model, name: model, displayName: model, provider: dshRoute.platform || dshRoute.provider, upstreamModel: dshRoute.model, multiplier: 1 }
+    }
+    if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
+    const block = blockCheck(owner, model, item.provider) || (dshRoute ? blockCheck(owner, model, dshRoute.provider) : null)
+    if (block) { reply.code(403); return { error: { message: `访问被禁止: ${block}`, type: 'permission_error', code: block } } }
+    const mult = effectiveMultiplier(model, owner, doc)
+    if (owner) {
+      const u = getUser(owner)
+      if (u && Number((u as any).credits ?? 0) <= 0) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+    }
+    if (dshRoute) {
+      const llm = getDshLlm()
+      if (llm) return relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions' })
+    }
+    return relayToUpstream(req as any, reply, doc, item, model, body, mult, owner, vkey, '/v1/chat/completions', 'chat')
+  })
+
+  app.post('/v1/responses', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'responses')
+  })
+  app.post('/v1/messages', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'messages')
+  })
+  app.post('/v1/search', async (req, reply) => {
+    return relayByProtocol(req as any, reply, 'search')
+  })
+
+  // ---- 静态前端（0.3.0 新前端） ----
+  const feDir = path.join(ROOT, 'frontend')
+  if (fs.existsSync(feDir)) {
+    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
+  }
+
+  // API 404
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({ error: 'not_found', path: req.url })
+  })
+
+  return app
+}
+
+function readVersion(): string {
+  try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim() || '0.3.0' } catch { return '0.3.0' }
+}
+
+function extractCookie(cookie: string | undefined, name: string): string | null {
+  if (!cookie) return null
+  const m = cookie.match(new RegExp(`${name}=([^;]+)`))
+  return m ? m[1] : null
+}
+
+function virtualKeyFrom(req: FastifyRequest): string {
+  const auth = String(req.headers['authorization'] || '')
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim()
+  const x = req.headers['x-api-key']
+  return x ? String(x) : ''
+}
+
+function upstreamOf(doc: PlatformDoc): string {
+  return String((doc.settings && (doc.settings as any).upstreamBaseUrl) || process.env.UPSTREAM_BASE_URL || '')
+}
+
+async function relayByProtocol(req: any, reply: FastifyReply, proto: 'responses' | 'messages' | 'search') {
+  const key = virtualKeyFrom(req)
+  const vkey = key ? findVirtualKey(key) : null
+  if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+  const owner = String(vkey.owner || '')
+  const body = (req.body || {}) as any
+  const model = String(body.model || '')
+  const doc = getPlatform()
+  const item = findCatalogItem(model, doc)
+  if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
+  const blocked = blockCheck(owner, model, item.provider)
+  if (blocked) { reply.code(403); return { error: { message: `访问被禁止: ${blocked}`, type: 'permission_error', code: blocked } } }
+  const mult = effectiveMultiplier(model, owner, doc)
+  return relayToUpstream(req, reply, doc, item, model, body, mult, owner, vkey, `/v1/${proto}`, proto)
+}
+
+async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, item: any, model: string, body: any, mult: number, owner: string, vkey: any, pathname: string, proto: string) {
+  const upstream = upstreamOf(doc)
+  const d = db()
+  const started = Date.now()
+  const logRow = (status: number, inputTokens: number, outputTokens: number, err: string, credit: number) => {
+    try {
+      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(String(vkey.id || ''), item.provider, model, status, Date.now() - started, inputTokens, outputTokens, pathname, err, owner, credit, nowIso())
+    } catch { /* ignore */ }
+  }
+  if (!upstream) {
+    logRow(503, 0, 0, 'upstream_not_configured', 0)
+    reply.code(503)
+    return { error: { message: '上游模型供应商未就绪（尚未配置上游转发）', type: 'server_error', code: 'upstream_not_configured' } }
+  }
+  const base = upstream.replace(/\/$/, '')
+  const url = proto === 'chat' ? `${base}/chat/completions` : proto === 'responses' ? `${base}/responses` : proto === 'messages' ? `${base}/messages` : `${base}/search`
+  const streaming = body.stream === true
+  enterInFlight()
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    if (!res.ok) {
+      const text = await res.text()
+      logRow(res.status, 0, 0, text.slice(0, 300), 0)
+      reply.code(res.status).type('application/json').send(text)
+      return
+    }
+    if (streaming && res.body) {
+      reply.hijack()
+      reply.raw.writeHead(200, { 'content-type': res.headers.get('content-type') || 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+      const reader = (res.body as any).getReader()
+      let usageIn = 0, usageOut = 0, buf = ''
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = Buffer.from(value)
+        reply.raw.write(chunk)
+        try {
+          buf += chunk.toString('utf8')
+          const m = buf.match(/"prompt_tokens"\s*:\s*(\d+)[\s\S]*?"completion_tokens"\s*:\s*(\d+)/)
+          if (m) { usageIn = Number(m[1]); usageOut = Number(m[2]) }
+        } catch { /* ignore */ }
+      }
+      reply.raw.end()
+      const credit = ((usageIn + usageOut) / 1000) * mult
+      if (owner && credit > 0) { try { chargeUser(owner, credit, model) } catch { /* ignore */ } }
+      logRow(200, usageIn, usageOut, '', credit)
+      return
+    }
+    const text = await res.text()
+    let usageIn = 0, usageOut = 0
+    try {
+      const j = JSON.parse(text)
+      usageIn = Number(j.usage?.prompt_tokens || j.usage?.input_tokens || 0)
+      usageOut = Number(j.usage?.completion_tokens || j.usage?.output_tokens || 0)
+    } catch { /* ignore */ }
+    const credit = ((usageIn + usageOut) / 1000) * mult
+    if (owner && credit > 0) { try { chargeUser(owner, credit, model) } catch { /* ignore */ } }
+    logRow(200, usageIn, usageOut, '', credit)
+    reply.code(200).type('application/json').send(text)
+  } catch (e: any) {
+    logRow(502, 0, 0, e.message, 0)
+    reply.code(502).send({ error: { message: `上游请求失败: ${e.message}`, type: 'server_error', code: 'upstream_failed' } })
+  } finally {
+    leaveInFlight()
+  }
+}

@@ -32,3 +32,6 @@ node_modules/
 .update-backups/
 .update-new-*/
 *.new
+mysql-data/
+dist/
+.credit-atlas.pid
