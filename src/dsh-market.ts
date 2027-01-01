@@ -15,11 +15,13 @@ export function isModelProviderPlugin(p: any): boolean {
   const text = `${name} ${String(desc.zh || '')} ${String(desc.en || '')}`.toLowerCase()
   if (name.startsWith('dsh-connect')) return true
   if (cat === 'model' || cat === 'connector') return true
-  const brand = MODEL_BRANDS.some((b) => name.includes(b) || text.includes(b))
+  const brandInName = MODEL_BRANDS.some((b) => name.includes(b))
+  const brand = brandInName || MODEL_BRANDS.some((b) => text.includes(b))
   const kw = MODEL_KEYWORDS.some((k) => text.includes(k))
+  for (const ex of EXCLUDE_WORDS) if (name.includes(ex) || text.includes(ex)) return false
+  if (brandInName) return true
   if (brand && kw) return true
   if (kw && text.includes('上游')) return true
-  for (const ex of EXCLUDE_WORDS) if (name.includes(ex) || text.includes(ex)) return false
   return brand && kw
 }
 

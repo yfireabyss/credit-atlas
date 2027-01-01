@@ -40,6 +40,7 @@ function canManage(actor: { username: string; role: string }, target: { username
   return String(target.parent_admin || '') === actor.username
 }
 
+let inFlightCount = 0
 export function blockCheck(username: string, modelId: string, provider: string): string | null {
   const now = Date.now()
   const rows = (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[])
@@ -319,7 +320,11 @@ export function buildApp(): FastifyInstance {
     const usersTotal = (d.prepare('SELECT COUNT(*) AS n FROM users').get() as any).n
     const usersWithKey = (d.prepare('SELECT COUNT(DISTINCT owner) AS n FROM requests WHERE owner != ?').get('') as any).n
     const totalRequests = (d.prepare('SELECT COUNT(*) AS n FROM requests').get() as any).n
-    return { onlineUsers: usersWithKey, usersTotal, inFlight, requests24h, totalRequests, qps: 0, tokensPerSec: 0, perUser, perModel, perProvider }
+    const since = new Date(Date.now() - 60000).toISOString()
+    const recent = d.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ?').get(since) as any
+    const qps = Math.round(Number(recent.n || 0) / 60 * 100) / 100
+    const tokensPerSec = Math.round(Number(recent.tokens || 0) / 60 * 100) / 100
+    return { onlineUsers: usersWithKey, usersTotal, inFlight: inFlightCount, requests24h, totalRequests, qps, tokensPerSec, perUser, perModel, perProvider }
   })
 
   // ---- DSH 宿主与插件市场 ----
@@ -348,8 +353,13 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
+    const name = String(b.name || '')
+    const { isModelProviderPlugin } = await import('./dsh-market.js')
+    if (!isModelProviderPlugin({ name, metadata: b.metadata, description: b.description })) {
+      reply.code(400); return { error: 'not_a_model_provider_plugin' }
+    }
     const { installBundle } = await import('./dsh-host.js')
-    const r = installBundle(String(b.name || ''))
+    const r = installBundle(name)
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
   })
@@ -498,6 +508,7 @@ async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, 
   const base = upstream.replace(/\/$/, '')
   const url = proto === 'chat' ? `${base}/chat/completions` : proto === 'responses' ? `${base}/responses` : proto === 'messages' ? `${base}/messages` : `${base}/search`
   const streaming = body.stream === true
+  inFlightCount++
   try {
     const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     if (!res.ok) {
@@ -542,5 +553,7 @@ async function relayToUpstream(req: any, reply: FastifyReply, doc: PlatformDoc, 
   } catch (e: any) {
     logRow(502, 0, 0, e.message, 0)
     reply.code(502).send({ error: { message: `上游请求失败: ${e.message}`, type: 'server_error', code: 'upstream_failed' } })
+  } finally {
+    inFlightCount = Math.max(0, inFlightCount - 1)
   }
 }

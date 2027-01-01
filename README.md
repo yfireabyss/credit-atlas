@@ -79,6 +79,7 @@ credit-atlas dsh-host     DSH 插件宿主管理
 - [docs/UPDATE.md](docs/UPDATE.md)：安装与更新
 - [docs/OPERATIONS.md](docs/OPERATIONS.md)：运维与排障
 - [docs/TESTING.md](docs/TESTING.md)：测试
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)：0.3.0 迁移验收对照（逐项结果与已知未完成）
 
 ## 版本
 
