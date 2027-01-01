@@ -45,14 +45,14 @@ RUN set -eux; \
 
 # 镜像内置一份源码（自包含可运行；挂载宿主目录时会被 /workspace 覆盖）
 WORKDIR /opt/credit-atlas
-COPY package.json package-lock.json* tsconfig.json ./
+COPY --chown=node:node package.json package-lock.json* tsconfig.json ./
 RUN npm ci --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund
-COPY src ./src
-COPY frontend ./frontend
-COPY wiki ./wiki
-COPY plugins ./plugins
-COPY docs ./docs
-COPY VERSION CHANGELOG.md README.md ./
+COPY --chown=node:node src ./src
+COPY --chown=node:node frontend ./frontend
+COPY --chown=node:node wiki ./wiki
+COPY --chown=node:node plugins ./plugins
+COPY --chown=node:node docs ./docs
+COPY --chown=node:node VERSION CHANGELOG.md README.md ./
 RUN npm run build \
  && npm install "@deepseek-ai/dsh@${DSH_VERSION}" --save-optional --no-audit --no-fund --force \
  && test -d node_modules/@deepseek-ai/dsh \
@@ -61,8 +61,7 @@ RUN npm run build \
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
  && mkdir -p ${WORKSPACE} /home/node \
- && chown node:node ${WORKSPACE} /home/node \
- && chmod -R a+rX /opt/credit-atlas
+ && chown node:node ${WORKSPACE} /home/node
 WORKDIR ${WORKSPACE}
 # 容器以非 root 运行（node 用户 uid=1000 gid=1000，与宿主 fireabyss 一致）：
 # 固化目录里的源码/依赖/数据都归宿主普通用户所有，不再产生 root 属主文件。
