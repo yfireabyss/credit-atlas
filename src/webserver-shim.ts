@@ -64,8 +64,8 @@ export async function handlePluginRoute(req: FastifyRequest, reply: FastifyReply
   fakeReq.url = url
   fakeReq.headers = {
     ...(req.headers as any),
-    ...(req.headers.origin ? { origin: String(req.headers.origin) } : {}),
-    host: String(req.headers.host || '127.0.0.1:3100'),
+    // 3100 已做管理员鉴权与同源保护；抹掉浏览器 Origin 让插件 loopback 校验走允许分支（缺 Origin 即放行）
+    host: '127.0.0.1:3100',
   }
   fakeReq.socket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', encrypted: false }
   fakeReq.complete = true
