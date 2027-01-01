@@ -1531,18 +1531,14 @@ export function buildApp(): FastifyInstance {
       if (/\.(html|js|css)$/.test(u)) reply.header('cache-control', 'no-cache, must-revalidate')
       return payload
     })
-    // 动态构建号：用 app.js 的 mtime 作为静态资源版本号，部署后 URL 必变，
-    // 杜绝浏览器对 ES module 的长期内存缓存导致「改了前端却看到旧页面」。
-    app.addHook('onSend', async (req, reply, payload) => {
-      if (String(req.url || '').split('?')[0] === '/' || String(req.url || '').startsWith('/index.html')) {
-        let build = String(Date.now())
-        try { build = String(Math.floor(fs.statSync(path.join(feDir, 'app.js')).mtimeMs)) } catch { /* ignore */ }
-        if (typeof payload === 'string' || Buffer.isBuffer(payload)) {
-          return String(payload).replaceAll('__BUILD__', build)
-        }
-      }
-      return payload
-    })
+    // 动态构建号：启动时把 app.js 的 mtime 写入 index.html，部署后 URL 必变
+    try {
+      const idx = path.join(feDir, 'index.html'), js = path.join(feDir, 'app.js')
+      const build = String(Math.floor(fs.statSync(js).mtimeMs))
+      const raw = fs.readFileSync(idx, 'utf8')
+      const next = raw.replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + build)
+      if (next !== raw) fs.writeFileSync(idx, next)
+    } catch { /* ignore */ }
     app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
   }
 
