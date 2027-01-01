@@ -1,0 +1,40 @@
+{
+  "name": "credit-atlas",
+  "version": "0.3.0",
+  "description": "Credit Atlas 统一账号与模型控制台（Node.js 单栈；0.3.0）",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "credit-atlas": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js start",
+    "dev": "node dist/cli.js start",
+    "test": "node --test dist/tests/*.test.js",
+    "guard": "node dist/cli.js guard"
+  },
+  "files": [
+    "dist/",
+    "frontend/",
+    "wiki/",
+    "VERSION",
+    "CHANGELOG.md",
+    "docs/",
+    "README.md"
+  ],
+  "dependencies": {
+    "commander": "^15.1.0",
+    "fastify": "^5.12.10",
+    "@fastify/static": "^8.0.0",
+    "js-yaml": "^5.6.2",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

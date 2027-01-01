@@ -1,0 +1,415 @@
+/**
+ * Credit Atlas 0.3.0 HTTP 应用（Fastify）：控制面 /api/*、兼容网关 /v1/*、静态前端。
+ * 单端口（默认 3100）同时提供前端与 API。
+ */
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
+import fastifyStatic from '@fastify/static'
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { settings } from './config.js'
+import { db, initSchema, nowIso } from './db.js'
+import {
+  ACCESS_TTL_SECONDS, REFRESH_COOKIE, createSession, findSessionByRefresh, getUser, hashPassword,
+  identify, issueToken, listUsers, refreshCookieHeader, revokeByRefresh, revokeSession, setPassword, verifyPassword,
+} from './security.js'
+import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
+import { addCredits, chargeUser, creditsLedger } from './credits.js'
+import { effectiveMultiplier, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+interface Block {
+  id: number
+  scope: string
+  user_id: string
+  model_id: string
+  provider_id: string
+  until_ms: number
+  reason: string
+}
+
+function isAdmin(role: string): boolean {
+  return role === 'superadmin' || role === 'admin'
+}
+
+function canManage(actor: { username: string; role: string }, target: { username: string; role: string; parent_admin?: string }): boolean {
+  if (actor.role === 'superadmin') return true
+  if (actor.role !== 'admin') return false
+  if (target.role !== 'user') return false
+  return String(target.parent_admin || '') === actor.username
+}
+
+export function buildApp(): FastifyInstance {
+  initSchema()
+  const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
+
+  // ---- 健康检查 ----
+  app.get('/health', async () => ({
+    ok: true,
+    version: readVersion(),
+    build: readVersion(),
+    db: 'sqlite',
+    users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
+  }))
+
+  // ---- 鉴权辅助 ----
+  const authOf = (req: FastifyRequest) => identify(req.headers as any)
+  const requireAuth = (req: FastifyRequest, reply: FastifyReply) => {
+    const id = authOf(req)
+    if (!id) { reply.code(401).send({ error: '未登录或登录已过期' }); return null }
+    return id
+  }
+  const requireAdmin = (req: FastifyRequest, reply: FastifyReply) => {
+    const id = requireAuth(req, reply)
+    if (!id) return null
+    if (!isAdmin(id.role)) { reply.code(403).send({ error: '需要管理员权限' }); return null }
+    return id
+  }
+
+  // ---- 登录 / 会话 ----
+  app.post('/api/login', async (req, reply) => {
+    const b = (req.body || {}) as any
+    const username = String(b.username || b.user || b.u || '').trim()
+    const password = String(b.password || b.pass || b.p || '')
+    if (!username || !password) { reply.code(401); return { error: '用户名或密码错误' } }
+    const u = getUser(username)
+    if (!u || Number(u.disabled) || !verifyPassword(password, u as any)) { reply.code(401); return { error: '用户名或密码错误' } }
+    const { session, refreshToken } = createSession(username, String((req as any).ip || ''), String(req.headers['user-agent'] || ''))
+    reply.header('set-cookie', refreshCookieHeader(refreshToken))
+    return { ok: true, token: issueToken(u), access_token: issueToken(u), session: { id: session.id, username } }
+  })
+
+  app.post('/api/auth/refresh', async (req, reply) => {
+    const raw = extractCookie(req.headers.cookie, REFRESH_COOKIE) || ''
+    const s = findSessionByRefresh(raw)
+    if (!s) { reply.code(401); return { error: '刷新令牌无效' } }
+    const u = getUser(s.username)
+    if (!u || Number(u.disabled)) { reply.code(401); return { error: '账号不可用' } }
+    const { refreshToken } = createSession(u.username)
+    reply.header('set-cookie', refreshCookieHeader(refreshToken))
+    return { ok: true, token: issueToken(u), access_token: issueToken(u) }
+  })
+
+  app.post('/api/auth/logout', async (req, reply) => {
+    const raw = extractCookie(req.headers.cookie, REFRESH_COOKIE) || ''
+    if (raw) revokeByRefresh(raw)
+    reply.header('set-cookie', 'ct_refresh=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
+    return { ok: true }
+  })
+
+  app.get('/api/me', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const u = getUser(id.username) as any
+    const usage = db().prepare('SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS inputTokens, COALESCE(SUM(output_tokens),0) AS outputTokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE owner = ?').get(id.username) as any
+    return { user: { name: id.username, username: id.username, role: id.role, credits: Number(u?.credits || 0) }, usage, credits: Number(u?.credits || 0) }
+  })
+
+  // ---- 用户与积分（三级：superadmin / admin / user） ----
+  app.get('/api/users', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    let rows = listUsers()
+    if (id.role === 'admin') rows = rows.filter((u) => u.role === 'user' && u.parent_admin === id.username)
+    if (id.role === 'user') rows = rows.filter((u) => u.username === id.username)
+    return { data: rows.map((u) => ({ username: u.username, role: u.role, parent_admin: u.parent_admin, disabled: !!u.disabled, credits: Number(u.credits || 0), total_credits: Number(u.total_credits || 0), used_credits: Number(u.used_credits || 0), created_at: u.created_at })) }
+  })
+
+  app.post('/api/users', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const username = String(b.username || '').trim()
+    const password = String(b.password || '')
+    const role = String(b.role || 'user')
+    if (!username || !password) { reply.code(400); return { error: '缺少用户名或密码' } }
+    if (getUser(username)) { reply.code(409); return { error: '用户已存在' } }
+    if (id.role !== 'superadmin' && role !== 'user') { reply.code(403); return { error: '只有超级管理员可以创建管理员' } }
+    const parent = id.role === 'admin' ? id.username : String(b.parent_admin || '')
+    const salt = (await import('node:crypto')).randomBytes(16).toString('hex')
+    const hash = (await import('node:crypto')).pbkdf2Sync(password, salt, 120000, 32, 'sha256').toString('hex')
+    db().prepare(`INSERT INTO users (username, salt, hash, pbkdf2_iterations, role, parent_admin, disabled, allow_web_login, credits, total_credits, used_credits, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(username, salt, hash, 120000, role, parent, 0, 1, Number(b.credits || 0), Number(b.credits || 0), 0, nowIso(), nowIso())
+    return { ok: true, user: { username, role, parent_admin: parent } }
+  })
+
+  app.patch('/api/users/:name', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target)) { reply.code(403); return { error: '无权管理该用户' } }
+    const b = (req.body || {}) as any
+    if (typeof b.disabled === 'boolean') db().prepare('UPDATE users SET disabled=? WHERE username=?').run(b.disabled ? 1 : 0, target.username)
+    if (typeof b.role === 'string' && id.role === 'superadmin' && ['user', 'admin', 'superadmin'].includes(b.role)) db().prepare('UPDATE users SET role=? WHERE username=?').run(b.role, target.username)
+    if (typeof b.parent_admin === 'string') db().prepare('UPDATE users SET parent_admin=? WHERE username=?').run(b.parent_admin, target.username)
+    if (typeof b.password === 'string' && b.password) setPassword(target.username, b.password)
+    return { ok: true }
+  })
+
+  app.delete('/api/users/:name', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target) || target.role === 'superadmin') { reply.code(403); return { error: '无权删除该用户' } }
+    db().prepare('DELETE FROM users WHERE username=?').run(target.username)
+    return { ok: true }
+  })
+
+  app.post('/api/users/:name/credits', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (!canManage(id, target)) { reply.code(403); return { error: '无权管理该用户积分' } }
+    const b = (req.body || {}) as any
+    const delta = Number(b.delta ?? b.amount ?? 0)
+    try { const balance = addCredits(target.username, delta, String(b.reason || '管理员调整'), id.username); return { ok: true, credits: balance } } catch (e: any) { reply.code(400); return { error: e.message } }
+  })
+
+  app.get('/api/users/:name/credits', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const target = getUser((req.params as any).name)
+    if (!target) { reply.code(404); return { error: '用户不存在' } }
+    if (id.username !== target.username && !canManage(id, target)) { reply.code(403); return { error: '无权查看' } }
+    return { data: creditsLedger(target.username) }
+  })
+
+  app.get('/api/me/credits', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    return { data: creditsLedger(id.username) }
+  })
+
+  // ---- 封堵（traffic_blocks） ----
+  const activeBlocks = (now = Date.now()): Block[] =>
+    (db().prepare('SELECT * FROM traffic_blocks WHERE until_ms = 0 OR until_ms > ?').all(now) as any[]) as Block[]
+
+  const blockCheck = (username: string, modelId: string, provider: string): string | null => {
+    const now = Date.now()
+    for (const b of activeBlocks(now)) {
+      if (b.scope === 'user' && b.user_id === username) return 'user_suspended'
+      if (b.scope === 'user_model' && b.user_id === username && (b.model_id === modelId || b.model_id === '*')) return 'model_forbidden_for_user'
+      if (b.scope === 'user_provider' && b.user_id === username && b.provider_id === provider) return 'provider_forbidden_for_user'
+    }
+    return null
+  }
+
+  app.get('/api/blocks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: activeBlocks() }
+  })
+
+  app.post('/api/blocks', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const scope = String(b.scope || (b.model_id ? 'user_model' : 'user'))
+    if (!['user', 'user_model', 'user_provider'].includes(scope)) { reply.code(400); return { error: 'scope 非法' } }
+    const untilMs = b.until_ms ? Number(b.until_ms) : (b.minutes ? Date.now() + Number(b.minutes) * 60000 : 0)
+    db().prepare('INSERT INTO traffic_blocks (scope, user_id, model_id, provider_id, until_ms, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)').run(scope, String(b.user_id || ''), String(b.model_id || ''), String(b.provider_id || ''), untilMs, String(b.reason || ''), id.username, nowIso())
+    return { ok: true }
+  })
+
+  app.delete('/api/blocks/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    db().prepare('DELETE FROM traffic_blocks WHERE id = ?').run(Number((req.params as any).id))
+    return { ok: true }
+  })
+
+  // ---- Wiki（按角色分级可见） ----
+  const visRank: Record<string, number> = { public: 0, user: 0, admin: 1, superadmin: 2 }
+  const roleRank = (r: string) => (r === 'superadmin' ? 2 : r === 'admin' ? 1 : 0)
+  const canSee = (vis: string, role: string) => roleRank(role) >= (visRank[vis] ?? 0)
+
+  app.get('/api/wiki', async (req, reply) => {
+    const id = authOf(req)
+    const rows = db().prepare('SELECT slug, title, visibility, ord, updated_at FROM wiki_pages ORDER BY ord ASC').all() as any[]
+    return { data: rows.filter((r) => canSee(r.visibility, id?.role || 'user')) }
+  })
+
+  app.get('/api/wiki/:slug', async (req, reply) => {
+    const id = authOf(req)
+    const row = db().prepare('SELECT * FROM wiki_pages WHERE slug = ?').get((req.params as any).slug) as any
+    if (!row) { reply.code(404); return { error: '页面不存在' } }
+    if (!canSee(row.visibility, id?.role || 'user')) { reply.code(403); return { error: '无权查看' } }
+    return { page: row }
+  })
+
+  app.post('/api/wiki', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const visibility = String(b.visibility || 'public')
+    if (id.role !== 'superadmin' && visibility !== 'admin') { reply.code(403); return { error: '只有超级管理员可编辑该级别页面' } }
+    db().prepare(`INSERT INTO wiki_pages (slug, title, content, visibility, ord, updated_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(slug) DO UPDATE SET title=excluded.title, content=excluded.content, visibility=excluded.visibility, ord=excluded.ord, updated_at=excluded.updated_at`)
+      .run(String(b.slug || ''), String(b.title || ''), String(b.content || ''), visibility, Number(b.ord || 0), nowIso())
+    return { ok: true }
+  })
+
+  // ---- 模型目录与倍率 ----
+  app.get('/api/models', async (req, reply) => {
+    const id = authOf(req)
+    const doc = getPlatform()
+    return { data: exposedCatalog(doc).map((m) => ({ ...m, maskProvider: true, effectiveMultiplier: effectiveMultiplier(m.id, id?.username, doc) })) }
+  })
+
+  app.patch('/api/models/:id', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const mid = String((req.params as any).id)
+    updatePlatform((doc) => {
+      const e = (doc.models as any).entries.find((x: any) => x.id === mid || x.alias === mid)
+      if (e) {
+        if (typeof b.exposed === 'boolean') e.exposed = b.exposed
+        if (typeof b.alias === 'string') e.alias = b.alias || undefined
+        if (typeof b.multiplier === 'number') e.multiplier = b.multiplier
+        if (typeof b.displayName === 'string') e.customName = b.displayName
+      }
+      return doc
+    })
+    if (typeof b.multiplier === 'number') setModelRate(mid, b.multiplier, String(b.username || ''), id.username)
+    return { ok: true }
+  })
+
+  app.get('/api/rates', async () => ({ data: db().prepare('SELECT * FROM model_rates ORDER BY model_id ASC').all() }))
+  app.post('/api/rates', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    setModelRate(String(b.model_id || ''), Number(b.multiplier ?? 1), String(b.username || ''), id.username)
+    return { ok: true }
+  })
+
+  // ---- 虚拟 Key ----
+  app.get('/api/platform/virtual-keys', async (req, reply) => {
+    const id = requireAuth(req, reply) as any
+    if (!id) return
+    const keys = (getPlatform().virtualKeys || []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, enabled: k.enabled !== false, revokedAt: k.revokedAt || null, owner: k.owner || '', createdAt: k.createdAt }))
+    return { data: keys, keys }
+  })
+
+  app.post('/api/platform/virtual-keys', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const secret = 'cp_' + (await import('node:crypto')).randomBytes(24).toString('hex')
+    const digest = (await import('./security.js')).sha256Hex(secret)
+    const key = { id: 'key_' + (await import('node:crypto')).randomBytes(10).toString('hex'), name: String(b.name || '默认'), prefix: secret.slice(0, 10), hash: digest, enabled: true, revokedAt: null, owner: id.username, createdAt: nowIso() }
+    updatePlatform((doc) => { doc.virtualKeys = [...(doc.virtualKeys || []), key]; return doc })
+    return { ok: true, secret, key: { ...key, hash: undefined } }
+  })
+
+  // ---- 监控 ----
+  app.get('/api/monitor/summary', async () => {
+    const d = db()
+    const requests24h = (d.prepare("SELECT COUNT(*) AS n FROM requests WHERE created_at >= ?").get(new Date(Date.now() - 86400e3).toISOString()) as any).n
+    const inFlight = 0
+    const perUser = d.prepare('SELECT owner AS user, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens FROM requests WHERE created_at >= ? GROUP BY owner ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const perModel = d.prepare('SELECT model, COUNT(*) AS n, COALESCE(SUM(input_tokens+output_tokens),0) AS tokens, COALESCE(SUM(credit),0) AS credit FROM requests WHERE created_at >= ? GROUP BY model ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const perProvider = d.prepare('SELECT provider, COUNT(*) AS n FROM requests WHERE created_at >= ? GROUP BY provider ORDER BY n DESC LIMIT 10').all(new Date(Date.now() - 86400e3).toISOString())
+    const usersTotal = (d.prepare('SELECT COUNT(*) AS n FROM users').get() as any).n
+    const usersWithKey = (d.prepare('SELECT COUNT(DISTINCT owner) AS n FROM requests WHERE owner != ?').get('') as any).n
+    const totalRequests = (d.prepare('SELECT COUNT(*) AS n FROM requests').get() as any).n
+    return { onlineUsers: usersWithKey, usersTotal, inFlight, requests24h, totalRequests, qps: 0, tokensPerSec: 0, perUser, perModel, perProvider }
+  })
+
+  // ---- /v1 网关 ----
+  app.get('/v1', async () => ({
+    service: settings.brandName,
+    tagline: settings.brandTagline,
+    protocols: ['openai-chat', 'openai-responses', 'openai-models', 'anthropic-messages', 'openai-search', 'openai-audio'],
+  }))
+  app.get('/v1/health', async () => ({ ok: true, service: settings.brandName }))
+
+  app.get('/v1/models', async (req, reply) => {
+    const key = virtualKeyFrom(req)
+    const vkey = key ? findVirtualKey(key) : null
+    if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+    const owner = String(vkey.owner || '')
+    const doc = getPlatform()
+    const data = exposedCatalog(doc)
+      .filter((m) => !blockCheck(owner, m.id, m.provider))
+      .map((m) => ({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 }))
+    return { object: 'list', data }
+  })
+
+  app.post('/v1/chat/completions', async (req, reply) => {
+    const key = virtualKeyFrom(req)
+    const vkey = key ? findVirtualKey(key) : null
+    if (!vkey) { reply.code(401); return { error: { message: '虚拟 Key 无效或已冻结', type: 'invalid_request_error', code: 'invalid_api_key' } } }
+    const owner = String(vkey.owner || '')
+    const body = (req.body || {}) as any
+    const model = String(body.model || '')
+    const doc = getPlatform()
+    const item = findCatalogItem(model, doc)
+    if (!item) { reply.code(404); return { error: { message: `模型不存在: ${model}`, type: 'invalid_request_error', code: 'model_not_found' } } }
+    const block = blockCheck(owner, model, item.provider)
+    if (block) { reply.code(403); return { error: { message: `访问被禁止: ${block}`, type: 'permission_error', code: block } } }
+    const mult = effectiveMultiplier(model, owner, doc)
+    const estimated = 0
+    if (owner && !chargeUser(owner, estimated, model)) { reply.code(402); return { error: { message: '积分不足', type: 'insufficient_quota', code: 'insufficient_credits' } } }
+    // 上游转发：未配置上游时给出明确错误（DSH 宿主插件就绪后在此转发）
+    const upstream = String((doc.settings && (doc.settings as any).upstreamBaseUrl) || process.env.UPSTREAM_BASE_URL || '')
+    if (!upstream) {
+      const d = db()
+      d.prepare('INSERT INTO requests (key_id, provider, model, status, latency_ms, input_tokens, output_tokens, path, error, owner, credit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(String(vkey.id || ''), item.provider, model, 503, 0, 0, 0, '/v1/chat/completions', 'upstream_not_configured', owner, 0, nowIso())
+      reply.code(503)
+      return { error: { message: '上游模型供应商未就绪（尚未配置上游转发）', type: 'server_error', code: 'upstream_not_configured' } }
+    }
+    return forwardOpenAI(upstream, body, mult, owner, vkey, reply)
+  })
+
+  app.post('/v1/responses', async (req, reply) => reply.code(501).send({ error: { message: 'responses 协议在 0.3.0 由统一网关转发（待接入）', type: 'not_implemented' } }))
+
+  // ---- 静态前端（0.3.0 新前端） ----
+  const feDir = path.join(ROOT, 'frontend')
+  if (fs.existsSync(feDir)) {
+    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
+  }
+
+  // API 404
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({ error: 'not_found', path: req.url })
+  })
+
+  return app
+}
+
+function readVersion(): string {
+  try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim() || '0.3.0' } catch { return '0.3.0' }
+}
+
+function extractCookie(cookie: string | undefined, name: string): string | null {
+  if (!cookie) return null
+  const m = cookie.match(new RegExp(`${name}=([^;]+)`))
+  return m ? m[1] : null
+}
+
+function virtualKeyFrom(req: FastifyRequest): string {
+  const auth = String(req.headers['authorization'] || '')
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim()
+  const x = req.headers['x-api-key']
+  return x ? String(x) : ''
+}
+
+async function forwardOpenAI(upstream: string, body: any, mult: number, owner: string, vkey: any, reply: FastifyReply) {
+  try {
+    const res = await fetch(`${upstream.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const text = await res.text()
+    reply.code(res.status).type('application/json').send(text)
+  } catch (e: any) {
+    reply.code(502).send({ error: { message: `上游请求失败: ${e.message}`, type: 'server_error', code: 'upstream_failed' } })
+  }
+}

@@ -2,7 +2,8 @@
 
 ## 技术栈
 
-- 后端：Python 3.12 + FastAPI + PyMySQL，入口 `backend_py/app/main.py`。
+- 后端：Node.js 24 + TypeScript + Fastify + SQLite（node:sqlite），入口 `src/app.ts` / CLI `src/cli.ts`。
+- 0.3.0 起为单栈：无 Python、无 MySQL、无 MCP、无 Ollama；单端口 3100。
 - 容器：`backend_py/Dockerfile`（`python:3.12-slim`），Compose 服务名 `credit-atlas-mcp`。
 - 前端静态容器 `credit-atlas-mcp（3100 单端口统一提供前端与 API）`（Python 标准库静态服务 + 反向代理，`API_TARGET=http://credit-atlas-mcp:3100`）。
 - 数据库容器 `credit-atlas-mysql`（MySQL，`credit_mcp` 库）。

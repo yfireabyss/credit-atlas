@@ -1,9 +1,26 @@
-# 基于 Python 3.12：Credit Atlas 后端（FastAPI + Uvicorn）
-FROM python:3.12-slim
+# Credit Atlas 0.3.0 单镜像（Node 24 + SQLite，单端口 3100）
+FROM node:24-slim AS build
 WORKDIR /app
-COPY backend_py/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
-COPY backend_py/app ./app
-ENV PORT=3100 DATA_DIR=/app/data PLUGIN_DIR=/app/plugins USER_PLUGIN_DIR=/app/data/plugins MYSQL_HOST=mysql
+COPY package.json package-lock.json* tsconfig.json ./
+RUN npm ci --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund
+COPY src ./src
+RUN npm run build
+
+FROM node:24-slim
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=3100 \
+    HOST=0.0.0.0 \
+    DATA_DIR=/app/data \
+    CRED_DIR=/app/data/credentials
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
+COPY --from=build /app/dist ./dist
+COPY frontend ./frontend
+COPY wiki ./wiki
+COPY VERSION CHANGELOG.md README.md ./
+COPY docs ./docs
 EXPOSE 3100
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "3100"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "dist/cli.js", "start"]

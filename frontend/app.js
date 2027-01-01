@@ -1,0 +1,209 @@
+// Credit Atlas 0.3.0 新前端（原生 ES module）：监控大屏 / 封堵 / 模型倍率 / 用户积分 / Wiki / 接入点
+const state = { token: localStorage.getItem('ca_token') || '', user: null }
+const $ = (s, r = document) => r.querySelector(s)
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const fmt = (n) => Number(n || 0).toLocaleString('zh-CN')
+
+function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) }
+  if (state.token) headers.authorization = `Bearer ${state.token}`
+  if (opts.body && !(opts.body instanceof FormData)) headers['content-type'] = 'application/json'
+  return fetch(path, { ...opts, headers, body: opts.body && !(opts.body instanceof FormData) ? JSON.stringify(opts.body) : opts.body }).then(async (r) => {
+    const text = await r.text(); let data = null
+    try { data = text ? JSON.parse(text) : null } catch { data = text }
+    if (!r.ok) throw Object.assign(new Error((data && (data.error?.message || data.error || data.message)) || r.statusText), { status: r.status, data })
+    return data
+  })
+}
+function toast(msg) { const t = el(`<div class="toast">${esc(msg)}</div>`); document.body.appendChild(t); setTimeout(() => t.remove(), 2400) }
+
+// ---------------- 登录 ----------------
+function renderLogin() {
+  $('#app').innerHTML = ''
+  const box = el(`<div class="card login">
+    <h1>Credit Atlas</h1>
+    <p class="sub">Atlas Gateway · 统一账号与模型控制台（0.3.0）</p>
+    <div class="field"><label>用户名</label><input id="lg-u" autocomplete="username"></div>
+    <div class="field"><label>密码</label><input id="lg-p" type="password" autocomplete="current-password"></div>
+    <div class="row"><button class="btn primary" id="lg-btn">登录</button><span class="muted" id="lg-msg"></span></div></div>`)
+  $('#app').appendChild(box)
+  $('#lg-btn').onclick = async () => {
+    try {
+      const r = await api('/api/login', { method: 'POST', body: { username: $('#lg-u').value.trim(), password: $('#lg-p').value } })
+      state.token = r.token; localStorage.setItem('ca_token', r.token)
+      await boot()
+    } catch (e) { $('#lg-msg').textContent = e.message || '登录失败' }
+  }
+}
+
+// ---------------- 外壳 ----------------
+const PAGES = []
+function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { PAGES.push({ id, title, render, roles }) }
+
+function shell(active) {
+  const root = $('#app'); root.innerHTML = ''
+  const u = state.user || {}
+  root.appendChild(el(`<div class="top"><div class="brand">Atlas Gateway <span class="muted">· Credit Atlas 0.3.0</span></div>
+    <div class="who">${esc(u.username || '')} · ${esc(u.role || '')} <button class="btn link" id="btn-logout" style="margin-left:8px">退出</button></div></div>`))
+  $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); renderLogin() }
+  const layout = el('<div class="layout"></div>')
+  const side = el('<nav class="side"></nav>')
+  const main = el('<main class="main"></main>')
+  layout.appendChild(side); layout.appendChild(main); root.appendChild(layout)
+  for (const p of PAGES) {
+    if (!p.roles.includes(u.role || 'user')) continue
+    const b = el(`<button class="${p.id === active ? 'on' : ''}">${esc(p.title)}</button>`)
+    b.onclick = () => { location.hash = '#/' + p.id }
+    side.appendChild(b)
+  }
+  return main
+}
+
+// ---------------- 监控大屏 ----------------
+addPage('dashboard', '监控大屏', async (main) => {
+  main.innerHTML = `<h1>监控大屏</h1><div class="sub">实时流量、并发、用户与模型分布（每 5 秒刷新）</div>
+    <div class="grid g4" id="dash-kpi"></div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:14px">
+      <div class="card"><h2>按用户</h2><div id="dash-users"></div></div>
+      <div class="card"><h2>按模型</h2><div id="dash-models"></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h2>按上游供应商</h2><div id="dash-providers"></div></div>`
+  const table = (rows, cols) => rows.length
+    ? `<table><thead><tr>${cols.map((c) => `<th>${esc(c.t)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${esc(c.f(r))}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    : '<div class="muted">暂无数据</div>'
+  async function refresh() {
+    let s
+    try { s = await api('/api/monitor/summary') } catch { return }
+    $('#dash-kpi') && ($('#dash-kpi').innerHTML = `
+      <div class="card kpi"><div class="lab">持有账户（活跃用户）</div><div class="val">${fmt(s.onlineUsers)}</div></div>
+      <div class="card kpi"><div class="lab">注册用户</div><div class="val">${fmt(s.usersTotal)}</div></div>
+      <div class="card kpi"><div class="lab">实时并发在途</div><div class="val">${fmt(s.inFlight)}</div></div>
+      <div class="card kpi"><div class="lab">24h 请求</div><div class="val">${fmt(s.requests24h)}</div></div>
+      <div class="card kpi"><div class="lab">累计请求</div><div class="val">${fmt(s.totalRequests)}</div></div>`)
+    $('#dash-users') && ($('#dash-users').innerHTML = table(s.perUser || [], [{ t: '用户', f: (r) => r.user || '匿名' }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }]))
+    $('#dash-models') && ($('#dash-models').innerHTML = table(s.perModel || [], [{ t: '模型', f: (r) => r.model }, { t: '请求', f: (r) => fmt(r.n) }, { t: 'tokens', f: (r) => fmt(r.tokens) }, { t: '积分', f: (r) => fmt(r.credit) }]))
+    $('#dash-providers') && ($('#dash-providers').innerHTML = table(s.perProvider || [], [{ t: '供应商', f: (r) => r.provider }, { t: '请求', f: (r) => fmt(r.n) }]))
+  }
+  await refresh(); window.__dashTimer && clearInterval(window.__dashTimer)
+  window.__dashTimer = setInterval(() => { if (location.hash === '#/dashboard') refresh() }, 5000)
+})
+
+// ---------------- 封堵管理 ----------------
+addPage('blocks', '封堵管理', async (main) => {
+  main.innerHTML = `<h1>封堵管理</h1><div class="sub">按 用户 / 用户×模型 / 用户×供应商 临时禁用；到期自动恢复</div>
+    <div class="card"><h2>新增封堵</h2>
+      <div class="row">
+        <select id="bk-scope"><option value="user">用户</option><option value="user_model">用户 × 模型</option><option value="user_provider">用户 × 供应商</option></select>
+        <input id="bk-user" placeholder="用户名">
+        <input id="bk-model" placeholder="模型 ID（按需）">
+        <input id="bk-provider" placeholder="供应商（按需）">
+        <input id="bk-min" type="number" placeholder="时长(分钟, 0=永久)" style="width:130px">
+        <input id="bk-reason" placeholder="原因">
+        <button class="btn primary" id="bk-add">添加封堵</button>
+      </div></div>
+    <div class="card" style="margin-top:14px"><h2>当前生效</h2><div id="bk-list"></div></div>`
+  async function refresh() {
+    const r = await api('/api/blocks'); const rows = r.data || []
+    $('#bk-list').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>范围</th><th>用户</th><th>模型/供应商</th><th>到期</th><th>原因</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr>
+      <td>${b.id}</td><td>${esc(b.scope)}</td><td>${esc(b.user_id)}</td><td>${esc(b.model_id || b.provider_id || '')}</td>
+      <td>${b.until_ms ? new Date(b.until_ms).toLocaleString() : '永久'}</td><td>${esc(b.reason)}</td>
+      <td><button class="btn danger" data-del="${b.id}">解封</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无生效封堵</div>'
+    $('#bk-list').querySelectorAll('[data-del]').forEach((btn) => btn.onclick = async () => { await api('/api/blocks/' + btn.dataset.del, { method: 'DELETE' }); refresh() })
+  }
+  $('#bk-add').onclick = async () => {
+    try {
+      await api('/api/blocks', { method: 'POST', body: { scope: $('#bk-scope').value, user_id: $('#bk-user').value.trim(), model_id: $('#bk-model').value.trim(), provider_id: $('#bk-provider').value.trim(), minutes: Number($('#bk-min').value || 0), reason: $('#bk-reason').value.trim() } })
+      toast('已添加封堵'); refresh()
+    } catch (e) { toast(e.message) }
+  }
+  await refresh()
+})
+
+// ---------------- 模型管理（暴露/倍率/别名） ----------------
+addPage('models', '模型管理', async (main) => {
+  main.innerHTML = `<h1>模型管理</h1><div class="sub">对外只暴露模型名与倍率，不暴露上游供应商；后台映射可自由配置</div>
+    <div class="card"><h2>模型目录</h2><div id="md-list"></div></div>`
+  const r = await api('/api/models'); const rows = r.data || []
+  $('#md-list').innerHTML = rows.length ? `<table><thead><tr><th>对外模型 ID</th><th>名称</th><th>倍率</th><th>上下文</th><th>操作</th></tr></thead><tbody>${rows.map((m) => `<tr>
+    <td><code>${esc(m.id)}</code></td><td>${esc(m.displayName)}</td>
+    <td>x${esc(m.effectiveMultiplier)}</td><td>${esc(m.contextWindow || '')}</td>
+    <td><button class="btn" data-rate="${esc(m.id)}">改倍率</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">暂无已暴露模型（在 platform.json 的 models.entries 中设置 exposed）</div>'
+  $('#md-list').querySelectorAll('[data-rate]').forEach((b) => b.onclick = async () => {
+    const v = prompt('新的倍率（数字）：', '1'); if (v === null) return
+    try { await api('/api/rates', { method: 'POST', body: { model_id: b.dataset.rate, multiplier: Number(v) } }); toast('已更新倍率'); loadView() } catch (e) { toast(e.message) }
+  })
+})
+
+// ---------------- 用户与积分 ----------------
+addPage('users', '用户与积分', async (main) => {
+  main.innerHTML = `<h1>用户与积分</h1><div class="sub">超级管理员管全部；管理员只管理自己名下用户</div>
+    <div class="card"><div class="row"><input id="nu-name" placeholder="新用户名"><input id="nu-pass" type="password" placeholder="密码"><button class="btn primary" id="nu-add">新建用户</button></div></div>
+    <div class="card" style="margin-top:14px"><div id="us-list"></div></div>`
+  async function refresh() {
+    const r = await api('/api/users'); const rows = r.data || []
+    $('#us-list').innerHTML = `<table><thead><tr><th>用户名</th><th>角色</th><th>归属管理员</th><th>余额</th><th>已用</th><th>操作</th></tr></thead><tbody>${rows.map((u) => `<tr>
+      <td>${esc(u.username)}</td><td><span class="badge">${esc(u.role)}</span></td><td>${esc(u.parent_admin || '')}</td>
+      <td>${fmt(u.credits)}</td><td>${fmt(u.used_credits)}</td>
+      <td><button class="btn" data-credit="${esc(u.username)}">充值/扣减</button> <button class="btn" data-ledger="${esc(u.username)}">流水</button></td></tr>`).join('')}</tbody></table>`
+    $('#us-list').querySelectorAll('[data-credit]').forEach((b) => b.onclick = async () => {
+      const v = prompt('积分变动（正数充值，负数扣减）：', '100'); if (v === null) return
+      const reason = prompt('原因：', '管理员调整') || ''
+      try { await api('/api/users/' + encodeURIComponent(b.dataset.credit) + '/credits', { method: 'POST', body: { delta: Number(v), reason } }); toast('已调整'); refresh() } catch (e) { toast(e.message) }
+    })
+    $('#us-list').querySelectorAll('[data-ledger]').forEach((b) => b.onclick = async () => {
+      const r2 = await api('/api/users/' + encodeURIComponent(b.dataset.ledger) + '/credits')
+      const rows2 = r2.data || []
+      alert(rows2.map((x) => `${x.created_at}  ${x.delta >= 0 ? '+' : ''}${x.delta}  余额 ${x.balance_after}  ${x.reason}`).join('\n') || '暂无流水')
+    })
+  }
+  $('#nu-add').onclick = async () => {
+    try { await api('/api/users', { method: 'POST', body: { username: $('#nu-name').value.trim(), password: $('#nu-pass').value } }); toast('已创建'); refresh() } catch (e) { toast(e.message) }
+  }
+  await refresh()
+})
+
+// ---------------- Wiki ----------------
+addPage('wiki', 'Wiki 文档', async (main) => {
+  main.innerHTML = `<h1>Wiki 文档</h1><div class="sub">不同角色看到不同级别的文档</div><div class="row"><div id="wk-list" style="min-width:180px"></div><div class="card" style="flex:1"><div id="wk-body"></div></div></div>`
+  const r = await api('/api/wiki'); const pages = r.data || []
+  $('#wk-list').innerHTML = pages.map((p) => `<button class="btn" style="display:block;margin-bottom:6px;width:100%;text-align:left" data-slug="${esc(p.slug)}">${esc(p.title)} <span class="badge">${esc(p.visibility)}</span></button>`).join('') || '<span class="muted">暂无文档</span>'
+  const show = async (slug) => {
+    const r2 = await api('/api/wiki/' + encodeURIComponent(slug)); const pg = r2.page
+    $('#wk-body').innerHTML = `<h2>${esc(pg.title)}</h2><div class="wiki-body">${esc(pg.content)}</div>`
+  }
+  $('#wk-list').querySelectorAll('[data-slug]').forEach((b) => b.onclick = () => show(b.dataset.slug))
+  if (pages.length) show(pages[0].slug)
+})
+
+// ---------------- 接入点 ----------------
+addPage('access', '接入点', async (main) => {
+  const base = location.origin
+  const info = await api('/v1').catch(() => ({}))
+  main.innerHTML = `<h1>接入点</h1><div class="sub">${esc(info.tagline || '')} · 支持协议：${esc((info.protocols || []).join(', '))}</div>
+    <div class="card"><h2>OpenAI SDK / curl（Chat Completions）</h2>
+      <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">curl ${esc(base)}/v1/chat/completions \\
+  -H "Authorization: Bearer cp_你的虚拟Key" \\
+  -H "content-type: application/json" \\
+  -d '{"model":"你的模型ID","messages":[{"role":"user","content":"你好"}]}'</pre></div>
+    <div class="card" style="margin-top:14px"><h2>Anthropic Messages</h2>
+      <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">POST ${esc(base)}/v1/messages</pre></div>
+    <div class="card" style="margin-top:14px"><h2>模型列表</h2><pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">GET ${esc(base)}/v1/models  ·  Authorization: Bearer cp_...</pre></div>`
+})
+
+// ---------------- 路由 ----------------
+async function boot() {
+  try {
+    const me = await api('/api/me')
+    state.user = me.user
+  } catch { return renderLogin() }
+  loadView()
+}
+async function loadView() {
+  const id = (location.hash || '#/dashboard').replace(/^#\//, '') || 'dashboard'
+  const page = PAGES.find((p) => p.id === id) || PAGES[0]
+  const main = shell(page.id)
+  try { await page.render(main) } catch (e) { main.innerHTML = `<div class="card">加载失败：${esc(e.message)}</div>` }
+}
+window.addEventListener('hashchange', () => { if (state.token) loadView() })
+boot()
