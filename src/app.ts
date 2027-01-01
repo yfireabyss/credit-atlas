@@ -434,6 +434,20 @@ export function buildApp(): FastifyInstance {
     const data = exposedCatalog(doc)
       .filter((m) => !blockCheck(owner, m.id, m.provider))
       .map((m) => ({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 }))
+    // 合并内嵌 DSH 运行时已注册的模型（只暴露模型名与倍率，不带供应商字段）
+    try {
+      const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+      const st = dshRuntimeStatus()
+      if (st.status === 'ready' && Array.isArray(st.models)) {
+        const seen = new Set(data.map((x: any) => x.id))
+        for (const m of st.models) {
+          const id = String(m.id || m.model || '')
+          if (!id || seen.has(id)) continue
+          seen.add(id)
+          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: 1, context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192) })
+        }
+      }
+    } catch { /* DSH 运行时不可用不影响 */ }
     return { object: 'list', data }
   })
 

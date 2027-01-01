@@ -27,5 +27,5 @@
 
 - **内嵌 DSH 宿主**：✅ 已实现——`src/dsh-runtime.ts` 用 `@deepseek-ai/dsh/profile-boot` 在**同进程内**启动 `dsh-base` profile，提供 `ctx.get('llm')`（`listProviders()`）、`pluginManager`、`settings`；实测启动日志 `[credit-atlas] DSH 运行时就绪：2 个供应商`，仅监听 3128 一个端口（无额外端口）。`@deepseek-ai/dsh` 作为可选 peer 依赖（未安装时状态 `unavailable`，主服务照常）。
 - **tag `v0.3.0` 未推送**：工作分支为 `dsh-plugin-compat`（远端无 `release` 分支），按分支规约未在非 release 分支打 tag。
-- **仍未接入**：DSH 模型插件（workbuddy/trae/minimax-connect 等）的模型目录与转发尚未合并进 `/v1/models` 与 `/v1/chat/completions`；当前 `/v1/models` 依赖 `platform.json.models.entries`，上游转发依赖 `settings.upstreamBaseUrl`。
+- **部分接入**：`/v1/models` 已合并内嵌 DSH 运行时 `listModels()` 的模型（合并时去重、不带供应商字段）；`/v1/chat/completions` 仍走 `settings.upstreamBaseUrl` 转发，未直接调用 DSH `llm.stream`。
 - 旧站 0.2.x 中未重建到 Node 的功能（账号池 CRUD/轮换/签到、DSH 兼容层等）不包含在 0.3.0；供应商协议适配方向为交给 DSH 插件生态。
