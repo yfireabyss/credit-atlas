@@ -65,8 +65,12 @@ program.command('guard').description('运行守卫').action(() => {
   console.log('[credit-atlas] guard 检查通过（Node 版）')
 })
 
-program.command('migrate').description('MySQL → SQLite 迁移').option('--from-mysql', '从 MySQL 导入').action(() => {
-  initSchema(); console.log('[credit-atlas] 迁移入口（mysql→sqlite）已就绪')
+program.command('migrate').description('MySQL → SQLite 迁移').option('--from-mysql', '从 MySQL 导入').action(async () => {
+  initSchema()
+  const { migrateFromMysql } = await import('./migrate.js')
+  const r = await migrateFromMysql()
+  console.log(JSON.stringify(r))
+  if (!r.ok) process.exit(1)
 })
 
 const dsh = program.command('dsh-host').description('DSH 插件宿主管理')
