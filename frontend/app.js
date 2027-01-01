@@ -1073,6 +1073,12 @@ async function openPluginConfig(name) {
         <div class="muted">该插件未注册 Cordis settings 命名空间（<code>settings.describe()</code> 无对应条目），内嵌运行时没有可编辑的配置节。如需查看该插件的 Web 卡片，请使用完整 DSH Web 界面。</div></div>`
       return
     }
+    const capBlock = isTrae ? `<div class="card" style="margin-bottom:10px"><h3 style="margin:0 0 8px">能力开关（点击立即生效，对齐 DSH Web）</h3>
+      <div class="row" style="gap:14px;flex-wrap:wrap">${[['showPointsInMainUi','在输入框工具栏显示积分读数'],['cacheUsageBackfill','缓存用量回填']].map(([k, label]) => `<label class="row" style="gap:6px"><input type="checkbox" data-cap="${k}" ${val[k] ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+      <div class="row" style="gap:14px;margin-top:8px;flex-wrap:wrap">
+        <label>自动刷新 <select id="cap-poll">${[1, 5, 10, 30, 60].map((n) => `<option value="${n}" ${Number(val.refreshIntervalMinutes ?? 5) === n ? 'selected' : ''}>${n} 分钟</option>`).join('')}</select></label>
+        <label class="row" style="gap:6px"><input type="checkbox" data-cap="sidebarPanel" ${val.sidebarPanel ? 'checked' : ''}> 在侧边栏显示 Trae</label>
+      </div></div>` : ''
     const fields = (rootSpec?.fields || []).filter((f) => f.key !== 'sidebarPanel' && !/^(accounts|regions)$/.test(f.key))
     const q = abilityFilter.trim().toLowerCase()
     const list = fields.filter((f) => (!catOnly || CFG_CATEGORY(f.key) === catOnly) &&
@@ -1082,7 +1088,15 @@ async function openPluginConfig(name) {
         <div class="row" style="gap:6px">${cats.map((c) => `<button class="btn ${catOnly === c ? 'primary' : ''}" data-pmcat="${c}">${c}</button>`).join('')}
         <span class="muted">共 ${list.length} 项 · Cordis uid=${cfg.schema?.uid || '—'} refs=${Object.keys(cfg.schema?.refs || {}).length}</span></div>
         <input id="pm-cfg-filter" placeholder="搜索配置项…" value="${esc(abilityFilter)}" style="width:220px"></div>
+      ${catOnly === null || catOnly === '常用' ? capBlock : ''}
       <div>${list.map((f) => cordisControl(f, readPath(f.key), f.key)).join('') || '<div class="muted">没有匹配的配置项</div>'}</div>`
+    body.querySelectorAll('[data-cap]').forEach((inp) => inp.onchange = async () => {
+      try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { [inp.dataset.cap]: inp.checked === true } } }); val[inp.dataset.cap] = inp.checked === true; toast('已生效') } catch (e) { toast(e.message); inp.checked = !inp.checked }
+    })
+    const pollSel = body.querySelector('#cap-poll')
+    if (pollSel) pollSel.onchange = async () => {
+      try { await api('/api/dsh-host/config', { method: 'POST', body: { ns: name, patch: { refreshIntervalMinutes: Number(pollSel.value) } } }); val.refreshIntervalMinutes = Number(pollSel.value); toast('已生效') } catch (e) { toast(e.message) }
+    }
     body.querySelectorAll('[data-pmcat]').forEach((b) => b.onclick = () => { catOnly = b.dataset.pmcat; drawAbility(catOnly) })
     const apply = () => {
       body.querySelectorAll('[data-cfgpath]').forEach((inp) => {
