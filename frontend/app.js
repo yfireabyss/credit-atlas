@@ -343,7 +343,37 @@ addPage('access', '接入点', async (main) => {
   -d '{"model":"你的模型ID","messages":[{"role":"user","content":"你好"}]}'</pre></div>
     <div class="card" style="margin-top:14px"><h2>Anthropic Messages</h2>
       <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">POST ${esc(base)}/v1/messages</pre></div>
-    <div class="card" style="margin-top:14px"><h2>模型列表</h2><pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">GET ${esc(base)}/v1/models  ·  Authorization: Bearer cp_...</pre></div>`
+    <div class="card" style="margin-top:14px"><h2>模型列表</h2><pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">GET ${esc(base)}/v1/models  ·  Authorization: Bearer cp_...</pre></div>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">虚拟 Key（调用凭证）</h2>
+        <div class="row"><input id="ak-name" placeholder="用途名称，如 手机端" style="width:200px"><button class="btn primary" id="ak-new">生成新 Key</button></div></div>
+      <div class="muted" style="margin:6px 0">secret 只在生成时显示一次；调用时填 <code>Authorization: Bearer cp_...</code></div>
+      <div id="ak-list"></div>
+    </div>`
+  // ---- 虚拟 Key ----
+  const renderKeys = async () => {
+    try {
+      const r = await api('/api/platform/virtual-keys')
+      const rows = r.data || []
+      $('#ak-list').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>创建时间</th></tr></thead><tbody>${rows.map((k) => `<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '-')}</td><td>${k.enabled && !k.revokedAt ? '<span class="badge ok">可用</span>' : '<span class="badge">已停用</span>'}</td><td>${esc(k.createdAt || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">还没有虚拟 Key</div>'
+    } catch (e) { $('#ak-list').innerHTML = `<div class="muted">读取失败：${esc(e.message)}</div>` }
+  }
+  const akNew = $('#ak-new')
+  if (akNew) akNew.onclick = async () => {
+    try {
+      const name = $('#ak-name').value.trim() || '默认'
+      const r = await api('/api/platform/virtual-keys', { method: 'POST', body: { name } })
+      await renderKeys()
+      const box = el(`<div class="card" style="margin-top:10px"><h3 style="margin:0 0 6px;font-size:14px">新 Key 已生成（secret 只显示这一次）</h3>
+        <pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px;overflow:auto">${esc(r.secret)}</pre>
+        <div class="row" style="margin-top:6px"><button class="btn" id="ak-copy">复制</button><span class="muted" id="ak-copied"></span></div></div>`)
+      main.appendChild(box)
+      $('#ak-copy').onclick = async () => { try { await navigator.clipboard.writeText(r.secret); $('#ak-copied').textContent = '已复制' } catch { $('#ak-copied').textContent = '请手动复制' } }
+      $('#ak-name').value = ''
+      toast('已生成虚拟 Key')
+    } catch (e) { toast(e.message) }
+  }
+  await renderKeys()
 })
 
 // ---------------- DSH 兼容插件管理器 ----------------
