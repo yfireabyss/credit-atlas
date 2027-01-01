@@ -130,3 +130,25 @@ test('freePublicId：已带 -free 后缀的 ID 不重复叠加', () => {
   assert.equal(pm.freePublicId('glm-4.7-free'), 'glm-4.7-free')
   assert.equal(pm.freePublicId('glm-4.7'), 'glm-4.7-free')
 })
+
+test('freeModelInputs：从插件 settings 的 lastCatalog 读取 creditMultiplier=0 并映射到 provider', async () => {
+  const dr = await import('../dsh-runtime.js')
+  dr.__setDshSettingsForTest({
+    describe: () => ([
+      { ns: 'dsh-connect-workbuddy', value: { regions: {
+        cn: { lastCatalog: [{ id: 'hy4.1-flash', name: 'Hy4.1 Flash', creditMultiplier: 0 }, { id: 'hy4std', creditMultiplier: 0.29 }] },
+        global: { lastCatalog: [{ id: 'hy4flash-free', name: 'Hy4 flash', creditMultiplier: 0 }] },
+      } } },
+      { ns: 'other-plugin', value: { foo: 1 } },
+    ]),
+  })
+  dr.__setDshLlmForTest(null, { models: [] })
+  const inputs = dr.freeModelInputs()
+  const ids = inputs.map((x: any) => `${x.provider}/${x.id}`).sort()
+  assert.deepEqual(ids, ['workbuddy-global/hy4flash-free', 'workbuddy/hy4.1-flash'])
+  const r = pm.syncFreeModels(inputs, 'test')
+  assert.equal(r.freeCount, 2)
+  assert.ok(pm.getPublicModel('hy4.1-flash-free'))
+  assert.ok(pm.getPublicModel('hy4flash-free'), '已带 -free 后缀的模型不应重复叠加')
+  dr.__resetDshForTest()
+})

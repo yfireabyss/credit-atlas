@@ -146,12 +146,68 @@ export async function refreshDshModels(): Promise<DshState> {
   return state
 }
 
+
+/** 从 DSH settings 的插件目录（lastCatalog）收集免费模型：WB 每 6 小时刷新把 creditMultiplier 写在这里。 */
+export function freeModelsFromSettings(): Array<{ provider: string; id: string; name: string; creditMultiplier: number }> {
+  const out: Array<{ provider: string; id: string; name: string; creditMultiplier: number }> = []
+  try {
+    const st: any = settingsRef
+    if (!st || typeof st.describe !== 'function') return out
+    const list: any[] = st.describe() || []
+    for (const d of list) {
+      const ns = String(d?.ns || '')
+      const val = d?.value || {}
+      const regions = val.regions
+      if (!regions || typeof regions !== 'object') continue
+      // region → provider
+      const providerOf = (rk: string): string => {
+        if (ns === 'dsh-connect-workbuddy') return rk === 'global' ? 'workbuddy-global' : 'workbuddy'
+        if (ns === 'dsh-connect-trae') return rk === 'global' ? 'trae-global' : 'trae'
+        return rk === 'global' ? ns + '-global' : ns
+      }
+      for (const rk of Object.keys(regions)) {
+        const cat = regions[rk] && Array.isArray(regions[rk].lastCatalog) ? regions[rk].lastCatalog : []
+        for (const m of cat) {
+          if (!m || m.creditMultiplier === undefined || m.creditMultiplier === null) continue
+          if (Number(m.creditMultiplier) !== 0) continue
+          const id = String(m.id || '')
+          if (!id) continue
+          out.push({ provider: providerOf(rk), id, name: String(m.name || id), creditMultiplier: 0 })
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  return out
+}
+
+/** 运行时模型 + 插件设置目录 → 免费模型集合（转成 syncFreeModels 需要的 runtime 形状）。 */
+export function freeModelInputs(): any[] {
+  const out: any[] = []
+  const seen = new Set<string>()
+  for (const f of freeModelsFromSettings()) {
+    const k = f.provider + '\u0000' + f.id
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push({ provider: f.provider, id: f.id, name: f.name, creditMultiplier: 0 })
+  }
+  for (const m of (state.models || [])) {
+    if (!m) continue
+    const cm = (m as any).creditMultiplier !== undefined ? (m as any).creditMultiplier : (m as any).credit_multiplier
+    if (cm === undefined || cm === null || Number(cm) !== 0) continue
+    const k = String((m as any).provider || '') + '\u0000' + String((m as any).id || '')
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push({ provider: String((m as any).provider || ''), id: String((m as any).id || ''), name: String((m as any).name || (m as any).id || ''), creditMultiplier: 0 })
+  }
+  return out
+}
+
 /** 刷新运行时模型并同步免费模型自动声明（供定时任务与手动刷新共用）。 */
 export async function refreshAndSyncFree(by = 'scheduler'): Promise<{ freeCount: number; created: number; updated: number; revoked: number; skipped: number; models: number }> {
   const st = await refreshDshModels()
   try {
     const { syncFreeModels } = await import('./public-models.js')
-    const r = syncFreeModels(st.models || [], by)
+    const r = syncFreeModels(freeModelInputs(), by)
     return { ...r, models: (st.models || []).length }
   } catch (e: any) {
     return { freeCount: 0, created: 0, updated: 0, revoked: 0, skipped: 0, models: (st.models || []).length }
@@ -162,8 +218,15 @@ let modelRefreshTimer: any = null
 /** 免费模型周期刷新（默认 6 小时，可在 state_entries 用 model_refresh_hours 覆盖）。 */
 export function startModelRefreshScheduler(hours = 6): void {
   if (modelRefreshTimer) return
-  const ms = Math.max(30 * 60 * 1000, Number(hours) * 3600 * 1000)
-  modelRefreshTimer = setInterval(() => { refreshAndSyncFree('scheduler').catch(() => {}) }, ms)
+  const syncMs = 10 * 60 * 1000 // 每 10 分钟从插件目录同步免费模型（跟随 WB 6h 刷新）
+  const fullMs = Math.max(30 * 60 * 1000, Number(hours) * 3600 * 1000)
+  let tick = 0
+  modelRefreshTimer = setInterval(() => {
+    tick++
+    const full = (tick * syncMs) % fullMs === 0
+    if (full) refreshAndSyncFree('scheduler').catch(() => {})
+    else { try { import('./public-models.js').then((m) => m.syncFreeModels(freeModelInputs(), 'scheduler')).catch(() => {}) } catch { /* ignore */ } }
+  }, syncMs)
   if (typeof modelRefreshTimer.unref === 'function') modelRefreshTimer.unref()
 }
 export function stopModelRefreshScheduler(): void {
@@ -217,15 +280,37 @@ async function seedPluginCatalogs(ctx: any, log: string[]): Promise<void> {
     const toModel = (m: any) => ({
       id: String(m.id), name: String(m.name || m.id),
       contextWindow: Number(m.contextWindow || 128000), maxTokens: Number(m.maxTokens || 8192),
+      ...(m.creditMultiplier === undefined ? {} : { creditMultiplier: Number(m.creditMultiplier) }),
+      ...(m.promos === undefined ? {} : { promos: m.promos }),
     })
+    // 保留已有 lastCatalog 里的倍率/促销字段（插件每 6 小时刷新写入），种子不得把它们抹掉
+    try {
+      const list0: any[] = (typeof settings.describe === 'function' ? settings.describe() : []) || []
+      const hit0 = list0.find((d: any) => String(d.ns) === 'dsh-connect-workbuddy')
+      const oldRegions = (hit0 && hit0.value && hit0.value.regions) || {}
+      const keepByRegion: Record<string, Map<string, any>> = {}
+      for (const rk of Object.keys(oldRegions)) {
+        const cat = oldRegions[rk] && Array.isArray(oldRegions[rk].lastCatalog) ? oldRegions[rk].lastCatalog : []
+        const mp = new Map<string, any>()
+        for (const mm of cat) if (mm && mm.id && mm.creditMultiplier !== undefined) mp.set(String(mm.id), { creditMultiplier: mm.creditMultiplier, ...(mm.promos === undefined ? {} : { promos: mm.promos }) })
+        keepByRegion[rk] = mp
+      }
+      ;(globalThis as any).__wbKeep = keepByRegion
+    } catch { /* ignore */ }
     // workbuddy：两个 region 共用 settings ns dsh-connect-workbuddy
     if (has('dsh-connect-workbuddy')) {
       try {
         const cn: any[] = (await llmRef.listModels?.('workbuddy').catch(() => [])) || []
         const glob: any[] = (await llmRef.listModels?.('workbuddy-global').catch(() => [])) || []
         const regions: any = {}
-        if (cn.length) regions.cn = { lastCatalog: cn.map(toModel) }
-        if (glob.length) regions.global = { lastCatalog: glob.map(toModel) }
+        const keep: Record<string, Map<string, any>> = (globalThis as any).__wbKeep || {}
+        const merge = (rk: string, arr: any[]) => arr.map((m: any) => {
+          const base = toModel(m)
+          const k = keep[rk] && keep[rk].get(String(base.id))
+          return k ? { ...base, ...k } : base
+        })
+        if (cn.length) regions.cn = { lastCatalog: merge('cn', cn) }
+        if (glob.length) regions.global = { lastCatalog: merge('global', glob) }
         if (Object.keys(regions).length) {
           await settings.update('dsh-connect-workbuddy', { regions })
           log.push(`已播种 workbuddy 模型目录：${cn.length + glob.length} 个`)

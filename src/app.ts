@@ -69,6 +69,8 @@ export function buildApp(): FastifyInstance {
   initSchema()
   // 并行恢复线：每 30s 把「恢复时间已到」的不可用模型自动放回可用清单
   try { reapExpired(); startRecoveryScheduler(30_000) } catch { /* ignore */ }
+  // 启动时同步一次免费模型（插件设置目录里 creditMultiplier=0 的模型 → 自动声明 <id>-free）
+  try { import('./dsh-runtime.js').then((m) => { const f = m.freeModelInputs(); if (f.length) syncFreeModels(f, 'startup') }).catch(() => {}) } catch { /* ignore */ }
   const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
   // 自研插件：异步注册（Fastify 在 ready 前完成），从 DATA_DIR/plugins 加载已启用的插件
   app.register(async (instance: any) => {
@@ -567,9 +569,9 @@ export function buildApp(): FastifyInstance {
   app.get('/api/models/free', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
-    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const { dshRuntimeStatus, freeModelInputs } = await import('./dsh-runtime.js')
     const st = dshRuntimeStatus()
-    const free = freeModelsOf(st.models || [])
+    const free = freeModelsOf(freeModelInputs())
     return { free, count: free.length, refreshedAt: (st as any).refreshedAt || '', models: (st.models || []).length }
   })
   app.post('/api/public-models/sync-free', async (req, reply) => {
@@ -580,8 +582,8 @@ export function buildApp(): FastifyInstance {
     let r: any
     try { r = await refreshAndSyncFree(id.username) } catch { r = null }
     if (!r) {
-      const st = dshRuntimeStatus()
-      r = syncFreeModels(st.models || [], id.username)
+      const { freeModelInputs } = await import('./dsh-runtime.js')
+      r = syncFreeModels(freeModelInputs(), id.username)
     }
     auditWrite(id.username, 'models.sync_free', '', JSON.stringify({ freeCount: r.freeCount, created: r.created, revoked: r.revoked }))
     return { ok: true, ...r }
