@@ -25,6 +25,6 @@
 
 ## 已知未完成（如实标注）
 
-- **内嵌 DSH 宿主**：`src/dsh-host.ts` 提供 profile/bundle 清单管理与 `credit-atlas dsh-host {list,install,remove}`、`/api/dsh-host/*` 路由，并做模型接入类二次校验；**尚未在 3100 进程内用 `runProfile` 启动真 DSH 宿主**（需安装 `@deepseek-ai/dsh` 约 842MB，且单端口下与 Fastify 共存方案未定）。
-- 因此 DSH 模型插件（workbuddy/trae/minimax-connect 等）的模型目录与转发**尚未接入 `/v1` 网关**；当前 `/v1/models` 依赖 `platform.json.models.entries`，上游转发依赖 `settings.upstreamBaseUrl`。
+- **内嵌 DSH 宿主**：✅ 已实现——`src/dsh-runtime.ts` 用 `@deepseek-ai/dsh/profile-boot` 在**同进程内**启动 `dsh-base` profile，提供 `ctx.get('llm')`（`listProviders()`）、`pluginManager`、`settings`；实测启动日志 `[credit-atlas] DSH 运行时就绪：2 个供应商`，仅监听 3128 一个端口（无额外端口）。`@deepseek-ai/dsh` 作为可选 peer 依赖（未安装时状态 `unavailable`，主服务照常）。
+- **仍未接入**：DSH 模型插件（workbuddy/trae/minimax-connect 等）的模型目录与转发尚未合并进 `/v1/models` 与 `/v1/chat/completions`；当前 `/v1/models` 依赖 `platform.json.models.entries`，上游转发依赖 `settings.upstreamBaseUrl`。
 - 旧站 0.2.x 中未重建到 Node 的功能（账号池 CRUD/轮换/签到、DSH 兼容层等）不包含在 0.3.0；供应商协议适配方向为交给 DSH 插件生态。

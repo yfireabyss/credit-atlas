@@ -39,6 +39,8 @@
 `frontend/index.html + app.js + style.css`（原生 ES module，无构建）。
 页面：监控大屏（实时指标 + 按用户/模型/供应商）、封堵管理、模型管理（改倍率）、用户与积分、Wiki、接入点。
 
-## DSH
-- 0.3.0 预留 `credit-atlas dsh-host` 管理入口（`data/dsh-host` profile 目录）。
-- **不装 `dsh-base`、不启 Agent**（无 tools/session/subagent 面）；仅保留模型插件宿主方向。
+## DSH 内嵌运行时
+- `src/dsh-runtime.ts`：通过可选依赖 `@deepseek-ai/dsh`（peerDependencies，可选）的 `profile-boot` 在**同一进程内**启动 profile（`data/dsh-host/profiles/atlas`），**不监听额外端口**（仅加载 `@deepseek-ai/dsh-base` 与已登记 bundle，无 webServer）。
+- 可用时提供 `ctx.get('llm')` 服务（`listProviders()` / `listModels()`）与 `pluginManager` / `settings`；路由 `/api/dsh-host/{status,start,providers,models}`。
+- 未安装 `@deepseek-ai/dsh` 时状态为 `unavailable`，主服务不受影响。
+- 管理：`credit-atlas dsh-host {list,install,remove}` 与 `/api/dsh-host/{bundles,plugins,install,remove}`；市场筛选只放行模型接入类。

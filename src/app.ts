@@ -377,6 +377,32 @@ export function buildApp(): FastifyInstance {
     const { removeBundle } = await import('./dsh-host.js')
     return removeBundle(String(b.name || ''))
   })
+  app.get('/api/dsh-host/status', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    return dshRuntimeStatus()
+  })
+  app.post('/api/dsh-host/start', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { startDshRuntime } = await import('./dsh-runtime.js')
+    return startDshRuntime()
+  })
+  app.get('/api/dsh-host/providers', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    return { status: st.status, providers: st.providers || [] }
+  })
+  app.get('/api/dsh-host/models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const st = dshRuntimeStatus()
+    return { status: st.status, models: st.models || [] }
+  })
   app.get('/api/dsh-market', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return

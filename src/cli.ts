@@ -21,6 +21,12 @@ program.command('start').description('启动服务（前台）').option('-p, --p
   const app = buildApp()
   await app.listen({ port: Number(o.port), host: o.host })
   console.log(`[credit-atlas] listening on http://${o.host}:${o.port}`)
+  try {
+    const { startDshRuntime } = await import('./dsh-runtime.js')
+    const st = await startDshRuntime()
+    if (st.status === 'ready') console.log(`[credit-atlas] DSH 运行时就绪：${(st.providers || []).length} 个供应商`)
+    else console.log(`[credit-atlas] DSH 运行时未就绪：${st.error || st.status}`)
+  } catch (e: any) { console.log('[credit-atlas] DSH 运行时加载失败（忽略）:', String(e.message).slice(0, 120)) }
 })
 
 program.command('install').description('首次安装：建目录、初始化 SQLite、种子管理员').action(() => {
