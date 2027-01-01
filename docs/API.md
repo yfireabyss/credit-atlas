@@ -12,6 +12,7 @@
 | POST | `/api/auth/logout` | — | 撤销当前会话 |
 | GET | `/api/me` | 登录 | 当前用户、用量、积分（含 `mustChangePassword`、`bootstrapDone`） |
 | GET | `/api/bootstrap/status` | public | 初始引导状态 `{done, adminUsername, completedAt}` |
+| GET | `/api/system/info` | public | `{publicBaseUrl, publicHost, publicPort, listenHost, listenPort, configuredBaseUrl, brandName, version, bootstrapDone}` —— 前端显示地址以它为准（按部署实际地址/端口/反代推导） |
 | POST | `/api/auth/change-password` | 登录（仅强制改密账号） | `{newPassword}`（≥8 位且不得为 `admin@123`）；成功后旧 token 立即失效、`admin@123` 失效、引导完成 |
 | GET | `/api/me/credits` | 登录 | 自己的积分流水 |
 
@@ -71,8 +72,10 @@
 ## DSH 兼容插件管理（upstream = DSH 官方插件市场）
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/dsh-market` | admin+ | 拉取官方市场索引并筛出模型接入类 |
-| GET | `/api/dsh-host/bundles` / `plugins` | admin+ | 已装 bundle 清单 |
+| GET | `/api/dsh-market?q=&page=&pageSize=&refresh=1` | admin+ | 模型接入类插件市场：搜索 + 分页；索引多源（npmmirror → jsdelivr → dshopen.org）+ 落盘缓存 6h |
+| GET | `/api/dsh-market/status` | admin+ | 索引源/缓存时间/条数/上次错误 |
+| GET | `/api/dsh-host/bundles` / `plugins` | admin+ | 已装列表（`plugins:[{name,version,core,enabled,description}]`，`coreBundles:['@deepseek-ai/dsh-base']`） |
+| POST | `/api/dsh-host/plugins/toggle` | admin+ | `{name, enabled}` 停用/启用普通插件；核心组件返回 400 `core_plugin_protected` |
 | POST | `/api/dsh-host/install` / `/plugins/install` | admin+ | `{name, spec?}` 安装（二次校验模型接入类） |
 | POST | `/api/dsh-host/remove` / `/plugins/remove` | admin+ | `{name}` 卸载 |
 | GET | `/api/dsh-host/status` / `providers` / `models` | admin+ | 内嵌 DSH 运行时状态、供应商、模型（含 exposed） |

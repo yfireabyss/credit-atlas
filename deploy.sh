@@ -18,6 +18,16 @@
 #   bash deploy.sh --update                 # 拉取 GitHub 最新代码并重启（走镜像内加速源）
 set -euo pipefail
 
+# 探测本机第一个非回环 IPv4（部署地址自适应：未显式指定 --public-url / PUBLIC_BASE_URL 时用它）
+detect_lan_ip() {
+  local ip=""
+  if command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.' | head -1 || true)"
+  fi
+  [ -n "$ip" ] || ip="127.0.0.1"
+  echo "$ip"
+}
+
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
@@ -40,6 +50,7 @@ while [ $# -gt 0 ]; do
     --name)    NAME="$2"; shift 2 ;;
     --port)    PORT="$2"; shift 2 ;;
     --bind)    BIND_ADDR="$2"; shift 2 ;;
+    --public-url) PUBLIC_BASE_URL="$2"; PUBLIC_URL_OVERRIDE="$2"; shift 2 ;;
     --image)   IMAGE="$2"; shift 2 ;;
     --ref)     REF="$2"; shift 2 ;;
     --repo)    REPO="$2"; shift 2 ;;
@@ -82,7 +93,7 @@ if [ ! -f "$ENV_FILE" ]; then
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$(detect_lan_ip):${PORT}}"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
 BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
 NPM_REGISTRY="${NPM_REGISTRY}"
@@ -96,7 +107,10 @@ set -a; . "$ENV_FILE"; set +a
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-please-change-this-secret}"
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
+# 未显式配置时自动用本机内网 IP + 端口（部署地址自适应）
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$(detect_lan_ip):${PORT}}"
+# 允许命令行 --public-url 覆盖 .env 里的值
+[ -n "${PUBLIC_URL_OVERRIDE:-}" ] && PUBLIC_BASE_URL="$PUBLIC_URL_OVERRIDE"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
 BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
 
@@ -124,7 +138,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASS: ${ADMIN_PASS:-admin@123}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
       BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}
     volumes:

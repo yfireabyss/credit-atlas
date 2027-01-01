@@ -79,3 +79,14 @@
 ## 两套插件管理器
 - **DSH 兼容插件管理器**（`/api/dsh-market` + `/api/dsh-host/*`）：上游 DSH 官方插件市场，安装到嵌入 DSH profile。
 - **自研插件管理器**（`/api/inhouse-market` + `/api/inhouse-plugins/*`）：上游为本仓库 `plugins/` 目录（`plugins/<id>/plugin.json` 清单，独立版本线）；支持市场扫描、安装、启用/停用、更新（对比版本）、卸载；安装副本落 `DATA_DIR/plugins/<id>/`，状态表 `inhouse_plugins`。前端顶级栏目「DSH 插件管理」「自研插件管理」并列。
+
+## 部署地址自适应（0.3.0）
+- `GET /api/system/info`（public）按请求的 `X-Forwarded-Host`/`Host` 头推导 `publicBaseUrl`；优先 `PUBLIC_BASE_URL`，其次 `PUBLIC_HOST`/`PUBLIC_PORT`，都没有就用请求 Host。`/v1` 也返回 `baseUrl`。前端「接入点」等页面展示的地址均取自该接口（不再写死 IP/端口）。
+- `deploy.sh --public-url <url>` 或 `.env` 的 `PUBLIC_BASE_URL` 可显式指定对外地址；未指定时自动探测本机第一个内网 IPv4:PORT 写入实例 `.env`。
+
+## DSH 插件市场与核心保护（0.3.0）
+- 市场索引 `src/dsh-market-index.ts`：`npmmirror`（tarball 取 index.json，国内最快，9581 条）→ `jsdelivr` → `dshopen.org` 多源兜底；结果落盘 `DATA_DIR/cache/dsh-market-index.json`（TTL 6h）；`?refresh=1` 强制刷新。
+- 模型接入类筛选（`src/dsh-market.ts`）：`dsh-connect-*`、`dsh-*-connect`、`category ∈ {model,connector}` 或（无分类时）品牌+关键词；其余类别（ui/usage/theme/...）一律排除（实测 9581 → ~520）。
+- 核心保护：`DSH_CORE_BUNDLES = ['@deepseek-ai/dsh-base']` 为内嵌运行时核心，`removeBundle`/`toggleBundle`/`installBundle` 一律拒绝（`core_plugin_protected`）；已装列表返回 `core/enabled/version`。
+- 普通插件支持停用/启用：`POST /api/dsh-host/plugins/toggle` 写入 `profile.dsh.profile.disabledBundles` 并从 `bundles` 移出/恢复，重启运行时生效。
+- 自研插件：新增远程源（`INHOUSE_PLUGINS_REPO`，默认本仓库）——`GET /api/inhouse-market/remote` 用 `git clone --depth 1 --filter=blob:none --sparse` + `sparse-checkout plugins` 拉取 `plugins/`，缓存 `DATA_DIR/cache/inhouse-remote`（TTL 10min，`?refresh=1`）；安装/更新传 `fromRemote: true` 从远程缓存取源。

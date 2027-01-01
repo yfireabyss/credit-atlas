@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { settings } from './config.js'
+import { derivePublicBaseUrl, settings } from './config.js'
 import { db, initSchema, nowIso } from './db.js'
 import {
   ACCESS_TTL_SECONDS, REFRESH_COOKIE, createSession, findSessionByRefresh, getUser, hashPassword,
@@ -72,10 +72,30 @@ export function buildApp(): FastifyInstance {
     bootstrapDone: isBootstrapDone(),
   }))
 
+  // ---- 系统信息（地址自适应：前端显示的对外地址/端口以此为准） ----
+  app.get('/api/system/info', async (req) => {
+    const headers = req.headers as any
+    const pub = derivePublicBaseUrl(headers)
+    let needBootstrap = false
+    try { needBootstrap = !isBootstrapDone() } catch { /* ignore */ }
+    return {
+      version: readVersion(),
+      brandName: settings.brandName,
+      brandTagline: settings.brandTagline,
+      publicBaseUrl: pub,
+      publicHost: (() => { try { const u = new URL(pub); return u.hostname } catch { return '' } })(),
+      publicPort: (() => { try { const u = new URL(pub); return Number(u.port || (u.protocol === 'https:' ? 443 : 80)) } catch { return settings.port } })(),
+      listenHost: settings.host,
+      listenPort: settings.port,
+      configuredBaseUrl: settings.publicBaseUrl || '',
+      bootstrapDone: !needBootstrap,
+    }
+  })
+
   // ---- 鉴权辅助 ----
   const authOf = (req: FastifyRequest) => identify(req.headers as any)
   // 初始引导门禁：引导完成前只放行登录、改密、引导状态查询
-  const BOOTSTRAP_ALLOW = new Set(['/api/login', '/api/auth/refresh', '/api/auth/logout', '/api/auth/change-password', '/api/bootstrap/status'])
+  const BOOTSTRAP_ALLOW = new Set(['/api/login', '/api/auth/refresh', '/api/auth/logout', '/api/auth/change-password', '/api/bootstrap/status', '/api/system/info'])
   const isBootstrapAllowed = (url: string) => BOOTSTRAP_ALLOW.has(String(url || '').split('?')[0])
 
   const requireAuth = (req: FastifyRequest, reply: FastifyReply) => {
@@ -454,8 +474,8 @@ export function buildApp(): FastifyInstance {
   app.get('/api/dsh-host/bundles', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
-    const { listBundles } = await import('./dsh-host.js')
-    return { bundles: listBundles() }
+    const { listBundles, listBundleInfos, DSH_CORE_BUNDLES } = await import('./dsh-host.js')
+    return { bundles: listBundles(), plugins: listBundleInfos(), coreBundles: [...DSH_CORE_BUNDLES] }
   })
   app.get('/api/dsh-host/plugins', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -486,19 +506,25 @@ export function buildApp(): FastifyInstance {
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
   })
-  app.post('/api/dsh-host/remove', async (req, reply) => {
+  const removeDshBundle = async (req: any, reply: any) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
     const { removeBundle } = await import('./dsh-host.js')
-    return removeBundle(String(b.name || ''))
-  })
-  app.post('/api/dsh-host/plugins/remove', async (req, reply) => {
+    const r: any = removeBundle(String(b.name || ''))
+    if (!r.ok) { reply.code(r.code === 'core_plugin_protected' ? 400 : 400); return { error: r.error || '卸载失败', code: r.code || 'remove_failed' } }
+    return { ok: true }
+  }
+  app.post('/api/dsh-host/remove', removeDshBundle)
+  app.post('/api/dsh-host/plugins/remove', removeDshBundle)
+  app.post('/api/dsh-host/plugins/toggle', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
-    const { removeBundle } = await import('./dsh-host.js')
-    return removeBundle(String(b.name || ''))
+    const { toggleBundle } = await import('./dsh-host.js')
+    const r: any = toggleBundle(String(b.name || ''), b.enabled === true)
+    if (!r.ok) { reply.code(400); return { error: r.error || '操作失败', code: r.code || 'toggle_failed' } }
+    return { ok: true }
   })
   app.get('/api/dsh-host/status', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -529,15 +555,19 @@ export function buildApp(): FastifyInstance {
   app.get('/api/dsh-market', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
+    const q = req.query as any
     try {
-      const url = 'https://fastly.jsdelivr.net/npm/dsh-plugin-catalog/index.json'
-      const r = await fetch(url, { signal: AbortSignal.timeout(15000) })
-      const doc = await r.json()
-      const { filterMarketPlugins } = await import('./dsh-market.js')
-      return { total: (doc.plugins || []).length, data: filterMarketPlugins(doc.plugins || []).map((p: any) => ({ name: p.name, title: p.title, description: p.description, metadata: p.metadata })) }
+      const { searchMarket } = await import('./dsh-market-index.js')
+      return await searchMarket({ q: q.q ? String(q.q) : '', page: Number(q.page || 1), pageSize: Number(q.pageSize || 50), refresh: String(q.refresh || '') === '1' })
     } catch (e: any) {
       reply.code(502); return { error: '插件市场索引不可达: ' + e.message }
     }
+  })
+  app.get('/api/dsh-market/status', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { marketIndexStatus } = await import('./dsh-market-index.js')
+    return marketIndexStatus()
   })
 
   // ---- 自研插件管理器（上游 = 仓库 plugins/ 目录） ----
@@ -545,6 +575,20 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     return { data: inhouseMarketView() }
+  })
+  app.get('/api/inhouse-market/remote', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { listRemoteInhouse } = await import('./inhouse-plugins.js')
+    const q = req.query as any
+    const r = listRemoteInhouse(String(q.refresh || '') === '1')
+    const installed = new Map(listInstalledInhouse().map((p) => [p.id, p]))
+    const data = r.data.map((p) => {
+      const inst = installed.get(p.id)
+      return { ...p, installed: !!inst, installedVersion: inst?.version, updatable: !!inst && inst.version !== p.version }
+    })
+    if (!r.ok) { reply.code(502); return { error: r.error, data: [], repo: 'https://github.com/yfireabyss/credit-atlas' } }
+    return { ok: true, data, fetchedAt: r.fetchedAt, repo: 'https://github.com/yfireabyss/credit-atlas' }
   })
   app.get('/api/inhouse-plugins', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
@@ -555,7 +599,7 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
-    const r = installInhousePlugin(String(b.id || ''))
+    const r = installInhousePlugin(String(b.id || ''), b.fromRemote === true)
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true, version: r.version }
   })
@@ -563,7 +607,7 @@ export function buildApp(): FastifyInstance {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any
-    const r = updateInhousePlugin(String(b.id || ''))
+    const r = updateInhousePlugin(String(b.id || ''), b.fromRemote === true)
     if (!r.ok) { reply.code(400); return { error: r.error || '更新失败' } }
     return { ok: true, version: r.version }
   })
@@ -585,9 +629,10 @@ export function buildApp(): FastifyInstance {
   })
 
   // ---- /v1 网关 ----
-  app.get('/v1', async () => ({
+  app.get('/v1', async (req) => ({
     service: settings.brandName,
     tagline: settings.brandTagline,
+    baseUrl: derivePublicBaseUrl(req.headers as any),
     protocols: ['openai-chat', 'openai-responses', 'openai-models', 'anthropic-messages', 'openai-search', 'openai-audio'],
   }))
   app.get('/v1/health', async () => ({ ok: true, service: settings.brandName }))

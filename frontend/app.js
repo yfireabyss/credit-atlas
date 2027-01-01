@@ -326,9 +326,12 @@ addPage('wiki', 'Wiki 文档', async (main) => {
 
 // ---------------- 接入点 ----------------
 addPage('access', '接入点', async (main) => {
-  const base = location.origin
+  // 地址以服务端 /api/system/info 推导的对外地址为准（跟随实际部署的 IP/端口/反代域名）
+  const sys = await api('/api/system/info').catch(() => ({}))
+  const base = sys.publicBaseUrl || location.origin
   const info = await api('/v1').catch(() => ({}))
   main.innerHTML = `<h1>接入点</h1><div class="sub">${esc(info.tagline || '')} · 支持协议：${esc((info.protocols || []).join(', '))}</div>
+    <div class="card" style="margin-bottom:14px"><div class="row"><span class="muted">当前对外地址</span><code>${esc(base)}</code><span class="muted">（由服务端按部署地址自动推导；可用 <code>PUBLIC_BASE_URL</code> 覆盖）</span></div></div>
     <div class="card"><h2>OpenAI SDK / curl（Chat Completions）</h2>
       <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">curl ${esc(base)}/v1/chat/completions \\
   -H "Authorization: Bearer cp_你的虚拟Key" \\
@@ -341,57 +344,117 @@ addPage('access', '接入点', async (main) => {
 
 // ---------------- DSH 兼容插件管理器 ----------------
 addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
-  main.innerHTML = `<h1>DSH 兼容插件管理</h1><div class="sub">上游 = DSH 官方插件市场（只显示模型接入类插件）；已装 bundle 列表来自内嵌 DSH profile</div>
+  main.innerHTML = `<h1>DSH 兼容插件管理</h1><div class="sub">上游 = DSH 官方插件市场（只显示模型接入类插件，可搜索）；已装列表来自内嵌 DSH profile；<code>@deepseek-ai/dsh-base</code> 是系统核心，不可停用/卸载</div>
     <div class="card"><h2>已安装</h2><div id="ds-installed"></div></div>
-    <div class="card" style="margin-top:14px"><h2>插件市场（模型接入类）</h2><div id="ds-market"></div></div>`
-  let bundles = []
-  try { bundles = (await api('/api/dsh-host/bundles')).bundles || [] } catch {}
-  $('#ds-installed').innerHTML = bundles.length ? `<table><thead><tr><th>插件包</th><th>操作</th></tr></thead><tbody>${bundles.map((b) => `<tr><td><code>${esc(b)}</code></td><td><button class="btn danger" data-ds-remove="${esc(b)}">卸载</button></td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未安装插件</div>'
-  $('#ds-installed').querySelectorAll('[data-ds-remove]').forEach((b) => b.onclick = async () => {
-    try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: b.dataset.dsRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
-  })
-  try {
-    const m = await api('/api/dsh-market')
-    const rows = m.data || []
-    $('#ds-market').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>说明</th><th>已装</th><th>操作</th></tr></thead><tbody>${rows.map((p) => `<tr>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h2 style="margin:0">插件市场（模型接入类）</h2>
+        <div class="row"><input id="ds-q" placeholder="搜索插件名/描述..." style="width:240px"><button class="btn primary" id="ds-search">搜索</button><button class="btn" id="ds-refresh">刷新索引</button></div>
+      </div>
+      <div class="muted" id="ds-market-meta" style="margin:6px 0"></div>
+      <div id="ds-market"></div>
+      <div class="row" id="ds-pager" style="margin-top:8px"></div>
+    </div>`
+  let plugins = []
+  let coreBundles = ['@deepseek-ai/dsh-base']
+  try { const b = await api('/api/dsh-host/bundles'); plugins = b.plugins || (b.bundles || []).map((x) => ({ name: x, enabled: true, core: b.coreBundles && b.coreBundles.includes(x) })); coreBundles = b.coreBundles || coreBundles } catch {}
+  const bundleNames = plugins.map((p) => p.name)
+  const renderInstalled = () => {
+    $('#ds-installed').innerHTML = plugins.length ? `<table><thead><tr><th>插件包</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>${plugins.map((p) => {
+      const core = p.core || coreBundles.includes(p.name)
+      return `<tr><td><code>${esc(p.name)}</code>${core ? ' <span class="badge ok">系统核心</span>' : ''}</td><td>${esc(p.version || '')}</td>
+        <td>${core ? '<span class="badge ok">运行中</span>' : (p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>')}</td>
+        <td>${core
+          ? `<button class="btn" disabled title="核心组件不可停用">停用</button> <button class="btn" disabled title="核心组件不可卸载">卸载</button> <span class="muted">核心组件受保护</span>`
+          : `<button class="btn" data-ds-toggle="${esc(p.name)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-ds-remove="${esc(p.name)}">卸载</button>`}</td></tr>`
+    }).join('')}</tbody></table>` : '<div class="muted">尚未安装插件</div>'
+    $('#ds-installed').querySelectorAll('[data-ds-toggle]').forEach((b) => b.onclick = async () => {
+      try { await api('/api/dsh-host/plugins/toggle', { method: 'POST', body: { name: b.dataset.dsToggle, enabled: b.dataset.enabled !== '1' } }); toast('已切换（重启运行时后生效）'); loadView() } catch (e) { toast(e.message) }
+    })
+    $('#ds-installed').querySelectorAll('[data-ds-remove]').forEach((b) => b.onclick = async () => {
+      if (!confirm(`卸载 ${b.dataset.dsRemove}？`)) return
+      try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: b.dataset.dsRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+    })
+  }
+  renderInstalled()
+
+  let page = 1
+  const pageSize = 50
+  let total = 0, q = ''
+  const renderMarket = (r) => {
+    total = r.total || 0
+    const rows = r.data || []
+    const srcLabel = r.source === 'npmmirror-tarball' ? 'npmmirror 镜像' : (r.source === 'jsdelivr' ? 'jsdelivr' : (r.source === 'dshopen' ? 'dshopen.org' : (r.source || '')))
+    const cachedAt = r.fetchedAt ? new Date(r.fetchedAt).toLocaleString() : ''
+    $('#ds-market-meta').textContent = `命中 ${total} 个模型接入类插件（总索引 ${r.totalAll ?? '-'} 条） · 源：${srcLabel} · 缓存于 ${cachedAt}`
+    $('#ds-market').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>说明</th><th>类别</th><th>版本</th><th>已装</th><th>操作</th></tr></thead><tbody>${rows.map((p) => `<tr>
       <td><code>${esc(p.name)}</code><div class="muted">${esc(p.title || '')}</div></td>
       <td>${esc((p.description && (p.description.zh || p.description.en)) || '')}</td>
-      <td>${bundles.includes(p.name) ? '<span class="badge ok">已安装</span>' : '<span class="badge">未安装</span>'}</td>
-      <td>${bundles.includes(p.name) ? '' : `<button class="btn primary" data-ds-install="${esc(p.name)}">安装</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">市场暂无模型接入类插件</div>'
+      <td>${esc(p.category || '')}</td><td>${esc(p.version || '')}</td>
+      <td>${bundleNames.includes(p.name) ? '<span class="badge ok">已安装</span>' : '<span class="badge">未安装</span>'}</td>
+      <td>${bundleNames.includes(p.name) ? '' : `<button class="btn primary" data-ds-install="${esc(p.name)}">安装</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">没有匹配的模型接入类插件</div>'
     $('#ds-market').querySelectorAll('[data-ds-install]').forEach((b) => b.onclick = async () => {
-      try { await api('/api/dsh-host/plugins/install', { method: 'POST', body: { name: b.dataset.dsInstall } }); toast('安装成功'); loadView() } catch (e) { toast(e.message) }
+      b.disabled = true; b.textContent = '安装中…'
+      try { await api('/api/dsh-host/plugins/install', { method: 'POST', body: { name: b.dataset.dsInstall } }); toast('安装成功'); loadView() } catch (e) { toast(e.message); b.disabled = false; b.textContent = '安装' }
     })
-  } catch (e) {
-    $('#ds-market').innerHTML = `<div class="muted">插件市场索引不可达：${esc(e.message)}</div>`
+    const pages = Math.max(1, Math.ceil(total / pageSize))
+    $('#ds-pager').innerHTML = `<button class="btn" id="ds-prev" ${page <= 1 ? 'disabled' : ''}>上一页</button><span class="muted">第 ${page} / ${pages} 页</span><button class="btn" id="ds-next" ${page >= pages ? 'disabled' : ''}>下一页</button>`
+    const prev = $('#ds-prev'), next = $('#ds-next')
+    if (prev) prev.onclick = () => { if (page > 1) { page--; loadMarket(false) } }
+    if (next) next.onclick = () => { if (page < pages) { page++; loadMarket(false) } }
   }
+  const loadMarket = async (refresh) => {
+    $('#ds-market-meta').textContent = '加载插件市场索引…'
+    try {
+      const r = await api(`/api/dsh-market?q=${encodeURIComponent(q)}&page=${page}&pageSize=${pageSize}${refresh ? '&refresh=1' : ''}`)
+      renderMarket(r)
+    } catch (e) {
+      $('#ds-market').innerHTML = `<div class="muted">插件市场索引不可达：${esc(e.message)}（可点「刷新索引」重试；索引走 jsdelivr / dshopen.org / npmmirror 三源兜底）</div>`
+      $('#ds-pager').innerHTML = ''
+    }
+  }
+  $('#ds-search').onclick = () => { q = $('#ds-q').value.trim(); page = 1; loadMarket(false) }
+  $('#ds-q').onkeydown = (e) => { if (e.key === 'Enter') { q = $('#ds-q').value.trim(); page = 1; loadMarket(false) } }
+  $('#ds-refresh').onclick = () => loadMarket(true)
+  await loadMarket(false)
 })
 
 // ---------------- 自研插件管理器 ----------------
 addPage('inhouse-plugins', '自研插件管理', async (main) => {
-  main.innerHTML = `<h1>自研插件管理</h1><div class="sub">上游 = 本仓库的 <code>plugins/</code> 自研插件目录；与 DSH 兼容插件管理器并行、互不影响</div>
+  main.innerHTML = `<h1>自研插件管理</h1><div class="sub">上游 = 本仓库 <code>plugins/</code> 自研插件目录 + 远程 GitHub 仓库 <code>plugins/</code>（同源仓库）；与 DSH 兼容插件管理器并行、互不影响</div>
     <div class="card"><h2>已安装自研插件</h2><div id="ih-installed"></div></div>
-    <div class="card" style="margin-top:14px"><h2>自研插件市场（仓库 plugins/ 目录）</h2><div id="ih-market"></div></div>`
+    <div class="card" style="margin-top:14px"><h2>自研插件市场（本机仓库 plugins/）</h2><div id="ih-market"></div></div>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h2 style="margin:0">远程仓库自研插件</h2>
+        <div class="row"><button class="btn" id="ih-remote-refresh">刷新远程仓库</button><span class="muted" id="ih-remote-meta"></span></div>
+      </div>
+      <div id="ih-remote" style="margin-top:10px"></div>
+    </div>`
   let installed = []
   try { installed = (await api('/api/inhouse-plugins')).data || [] } catch {}
   const instMap = new Map(installed.map((p) => [p.id, p]))
-  $('#ih-installed').innerHTML = installed.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>${installed.map((p) => `<tr>
-    <td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td>
-    <td>${p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>'}</td>
-    <td>
-      <button class="btn" data-ih-toggle="${esc(p.id)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '停用' : '启用'}</button>
-      <button class="btn" data-ih-update="${esc(p.id)}">更新</button>
-      <button class="btn danger" data-ih-remove="${esc(p.id)}">卸载</button>
-    </td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未安装自研插件</div>'
-  $('#ih-installed').querySelectorAll('[data-ih-toggle]').forEach((b) => b.onclick = async () => {
-    try { await api('/api/inhouse-plugins/toggle', { method: 'POST', body: { id: b.dataset.ihToggle, enabled: b.dataset.enabled !== '1' } }); toast('已切换'); loadView() } catch (e) { toast(e.message) }
-  })
-  $('#ih-installed').querySelectorAll('[data-ih-update]').forEach((b) => b.onclick = async () => {
-    try { const r = await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.ihUpdate } }); toast('已更新到 ' + (r.version || '')); loadView() } catch (e) { toast(e.message) }
-  })
-  $('#ih-installed').querySelectorAll('[data-ih-remove]').forEach((b) => b.onclick = async () => {
-    if (!confirm(`卸载自研插件 ${b.dataset.ihRemove}？`)) return
-    try { await api('/api/inhouse-plugins/remove', { method: 'POST', body: { id: b.dataset.ihRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
-  })
+  const renderInstalled = () => {
+    $('#ih-installed').innerHTML = installed.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>${installed.map((p) => `<tr>
+      <td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td>
+      <td>${p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>'}</td>
+      <td>
+        <button class="btn" data-ih-toggle="${esc(p.id)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '停用' : '启用'}</button>
+        <button class="btn" data-ih-update="${esc(p.id)}">更新</button>
+        <button class="btn danger" data-ih-remove="${esc(p.id)}">卸载</button>
+      </td></tr>`).join('')}</tbody></table>` : '<div class="muted">尚未安装自研插件</div>'
+    $('#ih-installed').querySelectorAll('[data-ih-toggle]').forEach((b) => b.onclick = async () => {
+      try { await api('/api/inhouse-plugins/toggle', { method: 'POST', body: { id: b.dataset.ihToggle, enabled: b.dataset.enabled !== '1' } }); toast('已切换'); loadView() } catch (e) { toast(e.message) }
+    })
+    $('#ih-installed').querySelectorAll('[data-ih-update]').forEach((b) => b.onclick = async () => {
+      try { const r = await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.ihUpdate } }); toast('已更新到 ' + (r.version || '')); loadView() } catch (e) { toast(e.message) }
+    })
+    $('#ih-installed').querySelectorAll('[data-ih-remove]').forEach((b) => b.onclick = async () => {
+      if (!confirm(`卸载自研插件 ${b.dataset.ihRemove}？`)) return
+      try { await api('/api/inhouse-plugins/remove', { method: 'POST', body: { id: b.dataset.ihRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
+    })
+  }
+  renderInstalled()
   try {
     const m = await api('/api/inhouse-market')
     const rows = m.data || []
@@ -400,7 +463,7 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
       const status = inst ? (p.updatable ? '<span class="badge ok">可更新</span>' : '<span class="badge ok">已安装</span>') : '<span class="badge">未安装</span>'
       return `<tr><td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td><td>${esc(p.description || '')}</td><td>${status}</td>
         <td>${inst ? `<button class="btn primary" data-ih-update2="${esc(p.id)}">${p.updatable ? '更新' : '重装'}</button>` : `<button class="btn primary" data-ih-install="${esc(p.id)}">安装</button>`}</td></tr>`
-    }).join('')}</tbody></table>` : '<div class="muted">仓库 plugins/ 目录下暂无自研插件（放 <code>plugins/&lt;id&gt;/plugin.json</code>）</div>'
+    }).join('')}</tbody></table>` : '<div class="muted">本机仓库 plugins/ 目录下暂无自研插件（放 <code>plugins/&lt;id&gt;/plugin.json</code>）</div>'
     $('#ih-market').querySelectorAll('[data-ih-install]').forEach((b) => b.onclick = async () => {
       try { await api('/api/inhouse-plugins/install', { method: 'POST', body: { id: b.dataset.ihInstall } }); toast('已安装'); loadView() } catch (e) { toast(e.message) }
     })
@@ -410,6 +473,33 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
   } catch (e) {
     $('#ih-market').innerHTML = `<div class="muted">自研插件市场扫描失败：${esc(e.message)}</div>`
   }
+
+  // ---- 远程仓库自研插件 ----
+  const loadRemote = async (refresh) => {
+    $('#ih-remote-meta').textContent = '加载中…'
+    try {
+      const r = await api('/api/inhouse-market/remote' + (refresh ? '?refresh=1' : ''))
+      const rows = r.data || []
+      $('#ih-remote-meta').textContent = r.fetchedAt ? `已同步 ${r.fetchedAt ? new Date(r.fetchedAt).toLocaleString() : ''} · ${rows.length} 个插件` : ''
+      $('#ih-remote').innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map((p) => {
+        const inst = instMap.get(p.id)
+        const status = inst ? (p.updatable ? '<span class="badge ok">可更新（远程 ' + esc(p.version) + '）</span>' : '<span class="badge ok">已安装</span>') : '<span class="badge">未安装</span>'
+        return `<tr><td><code>${esc(p.id)}</code></td><td>${esc(p.name)}</td><td>${esc(p.version)}</td><td>${esc(p.description || '')}</td><td>${status}</td>
+          <td>${inst ? `<button class="btn primary" data-ih-rupdate="${esc(p.id)}">${p.updatable ? '更新' : '重装'}</button>` : `<button class="btn primary" data-ih-rinstall="${esc(p.id)}">安装</button>`}</td></tr>`
+      }).join('')}</tbody></table>` : `<div class="muted">远程仓库（${esc(r.repo || '')}）的 plugins/ 目录暂无可安装的自研插件</div>`
+      $('#ih-remote').querySelectorAll('[data-ih-rinstall]').forEach((b) => b.onclick = async () => {
+        try { await api('/api/inhouse-plugins/install', { method: 'POST', body: { id: b.dataset.ihRinstall, fromRemote: true } }); toast('已安装'); loadView() } catch (e) { toast(e.message) }
+      })
+      $('#ih-remote').querySelectorAll('[data-ih-rupdate]').forEach((b) => b.onclick = async () => {
+        try { await api('/api/inhouse-plugins/update', { method: 'POST', body: { id: b.dataset.ihRupdate, fromRemote: true } }); toast('已更新'); loadView() } catch (e) { toast(e.message) }
+      })
+    } catch (e) {
+      $('#ih-remote-meta').textContent = ''
+      $('#ih-remote').innerHTML = `<div class="muted">远程仓库不可达：${esc(e.message)}（镜像可用 GITHUB_MIRROR 调整）</div>`
+    }
+  }
+  $('#ih-remote-refresh').onclick = () => loadRemote(true)
+  await loadRemote(false)
 })
 
 // ---------------- 路由 ----------------

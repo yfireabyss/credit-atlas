@@ -26,7 +26,7 @@ export function ensureSeed(): void {
 function seedWiki(): void {
   const d = db()
   const pages: Array<[string, string, string, string, number]> = [
-    ['quickstart', '快速开始', 'public', '## 快速开始\n\n在 **设置 → API Key** 生成 `cp_` 开头的虚拟 Key，Base URL 填 `http://<host>:3100/v1`，在客户端里选择模型即可。\n', 1],
+    ['quickstart', '快速开始', 'public', '## 快速开始\n\n在「模型管理」或「接入点」页生成 `cp_` 开头的虚拟 Key，Base URL 以「接入点」页显示的地址为准（形如 `http://<部署地址>:<端口>/v1`），在客户端里选择模型即可。\n', 1],
     ['models-rates', '模型与倍率', 'public', '## 模型与倍率\n\n模型列表来自「模型管理」中对外暴露的模型；每个模型按**倍率**扣积分：请求消耗 = token 用量 × 倍率。\n', 2],
     ['credits', '积分规则', 'public', '## 积分规则\n\n调用 `/v1/*` 会按倍率从你的账户余额扣积分；余额不足返回 `402 insufficient_credits`。管理员可在「用户与积分」为你充值。\n', 3],
     ['faq', '常见问题', 'public', '## 常见问题\n\n- 403 `user_suspended`：账号被临时禁用\n- 403 `model_forbidden_for_user`：模型被禁止\n- 402：积分不足\n', 4],

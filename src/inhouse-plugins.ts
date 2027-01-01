@@ -7,12 +7,14 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { db, nowIso } from './db.js'
 import { settings } from './config.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
+const REMOTE_TTL_MS = 10 * 60 * 1000
 
 export function inhouseSourceDir(): string {
   return process.env.INHOUSE_PLUGINS_DIR || path.join(ROOT, 'plugins')
@@ -84,8 +86,20 @@ function marketEntry(id: string): InhousePluginMeta | null {
 }
 
 /** 安装或更新（从 repo plugins/ 复制到 DATA_DIR/plugins/）。 */
-export function installInhousePlugin(id: string): { ok: boolean; error?: string; version?: string } {
-  const m = marketEntry(String(id || ''))
+export function installInhousePlugin(id: string, fromRemote = false): { ok: boolean; error?: string; version?: string } {
+  let m: any = fromRemote ? null : marketEntry(String(id || ''))
+  let remoteDir = ''
+  if (fromRemote) {
+    // 远程仓库已 sparse-clone 到 DATA_DIR/cache/inhouse-remote/plugins
+    const cachePlugins = path.join(remoteCacheDir(), 'plugins')
+    const r = listRemoteInhouse(false)
+    if (!r.ok) return { ok: false, error: r.error || '远程仓库不可达' }
+    const hit = r.data.find((p) => p.id === String(id || ''))
+    if (!hit) return { ok: false, error: '远程仓库中不存在该插件' }
+    m = { ...hit, dir: path.join(cachePlugins, hit.id) }
+    remoteDir = String(m.dir || '')
+    if (!fs.existsSync(path.join(remoteDir, 'plugin.json'))) return { ok: false, error: '远程插件目录缺少 plugin.json' }
+  }
   if (!m) return { ok: false, error: '自研插件市场中不存在该插件' }
   try {
     const dest = path.join(inhouseInstallDir(), m.id)
@@ -103,10 +117,10 @@ export function installInhousePlugin(id: string): { ok: boolean; error?: string;
   }
 }
 
-export function updateInhousePlugin(id: string): { ok: boolean; error?: string; version?: string } {
+export function updateInhousePlugin(id: string, fromRemote = false): { ok: boolean; error?: string; version?: string } {
   const inst = db().prepare('SELECT id FROM inhouse_plugins WHERE id = ?').get(String(id || ''))
   if (!inst) return { ok: false, error: '未安装该自研插件' }
-  return installInhousePlugin(id)
+  return installInhousePlugin(id, fromRemote)
 }
 
 export function removeInhousePlugin(id: string): { ok: boolean; error?: string } {
@@ -122,6 +136,79 @@ export function toggleInhousePlugin(id: string, enabled: boolean): { ok: boolean
   if (!inst) return { ok: false, error: '未安装该自研插件' }
   db().prepare('UPDATE inhouse_plugins SET enabled=?, updated_at=? WHERE id=?').run(enabled ? 1 : 0, nowIso(), String(id))
   return { ok: true }
+}
+
+/** 远程自研插件仓库（GitHub 同源仓库，含 plugins/ 目录）。 */
+export function inhouseRemoteRepo(): string {
+  return process.env.INHOUSE_PLUGINS_REPO || 'https://github.com/yfireabyss/credit-atlas'
+}
+
+/** 远程仓库镜像（GitHub 加速，可用 GITHUB_MIRROR 覆盖）。 */
+function remoteMirror(repo: string): string {
+  const mirror = process.env.GITHUB_MIRROR || 'https://gh-proxy.com/https://github.com/'
+  if (repo.startsWith('https://github.com/')) return mirror + repo.slice('https://github.com/'.length)
+  return repo
+}
+
+export interface RemoteInhouseEntry { id: string; name: string; version: string; description: string; entry?: string; remote: true }
+
+function remoteCacheDir(): string {
+  return path.join(settings.dataDir, 'cache', 'inhouse-remote')
+}
+
+/**
+ * 从远程 GitHub 仓库拉取 plugins/ 目录（稀疏克隆，缓存 10 分钟）。
+ * 返回远程仓库中已存在的自研插件清单。
+ */
+export function listRemoteInhouse(refresh = false): { ok: boolean; data: RemoteInhouseEntry[]; error?: string; fetchedAt?: number } {
+  const dir = remoteCacheDir()
+  const marker = path.join(dir, '.fetched-at')
+  try {
+    const age = fs.existsSync(marker) ? Date.now() - Number(fs.readFileSync(marker, 'utf8').trim() || 0) : Infinity
+    if (!refresh && age < REMOTE_TTL_MS && fs.existsSync(dir)) {
+      return { ok: true, data: scanPluginsDir(path.join(dir, 'plugins')), fetchedAt: Number(fs.readFileSync(marker, 'utf8').trim() || 0) }
+    }
+    const repo = inhouseRemoteRepo()
+    const src = remoteMirror(repo)
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true })
+    const runGit = (args: string[]) => spawnSync('git', args, { cwd: dir, timeout: 90000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+    let r = runGit(['clone', '--depth', '1', '--filter=blob:none', '--sparse', src, '.'])
+    if (r.status !== 0) {
+      // 回退直连
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
+      r = runGit(['clone', '--depth', '1', '--filter=blob:none', '--sparse', repo, '.'])
+    }
+    if (r.status !== 0) {
+      return { ok: false, data: [], error: '远程仓库不可达: ' + String((r.stderr || r.stdout || '').toString().trim().split('\n').slice(-2).join(' | ')).slice(0, 200) }
+    }
+    const sp = runGit(['sparse-checkout', 'set', 'plugins'])
+    if (sp.status !== 0) return { ok: false, data: [], error: 'sparse-checkout 失败' }
+    const now = String(Date.now())
+    fs.writeFileSync(marker, now, 'utf8')
+    return { ok: true, data: scanPluginsDir(path.join(dir, 'plugins')), fetchedAt: Number(now) }
+  } catch (e: any) {
+    return { ok: false, data: [], error: String(e?.message || e).slice(0, 200) }
+  }
+}
+
+function scanPluginsDir(src: string): RemoteInhouseEntry[] {
+  const out: RemoteInhouseEntry[] = []
+  let entries: string[] = []
+  try { entries = fs.readdirSync(src) } catch { return out }
+  for (const name of entries) {
+    const dir = path.join(src, name)
+    try {
+      if (!fs.statSync(dir).isDirectory()) continue
+      const mf = path.join(dir, 'plugin.json')
+      if (!fs.existsSync(mf)) continue
+      const meta = JSON.parse(fs.readFileSync(mf, 'utf8')) as any
+      const id = String(meta.id || name)
+      if (!ID_RE.test(id)) continue
+      out.push({ id, name: String(meta.name || id), version: String(meta.version || '0.0.0'), description: String(meta.description || ''), entry: meta.entry ? String(meta.entry) : undefined, remote: true })
+    } catch { /* skip */ }
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id))
 }
 
 /** 市场列表 + 安装状态（供前端）。 */
