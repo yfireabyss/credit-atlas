@@ -18,10 +18,14 @@
 #   bash deploy.sh --update                 # 拉取 GitHub 最新代码并重启（走镜像内加速源）
 set -euo pipefail
 
-# 探测本机第一个非回环 IPv4（部署地址自适应：未显式指定 --public-url / PUBLIC_BASE_URL 时用它）
+# 探测本机对外 IPv4（部署地址自适应）：
+# 优先取默认路由所用地址（最接近「实际对外 IP」），回退到 hostname -I 里第一个非回环地址。
 detect_lan_ip() {
   local ip=""
-  if command -v hostname >/dev/null 2>&1; then
+  if command -v ip >/dev/null 2>&1; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$ip" ] && command -v hostname >/dev/null 2>&1; then
     ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.' | head -1 || true)"
   fi
   [ -n "$ip" ] || ip="127.0.0.1"
@@ -93,7 +97,7 @@ if [ ! -f "$ENV_FILE" ]; then
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$(detect_lan_ip):${PORT}}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
 BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
 NPM_REGISTRY="${NPM_REGISTRY}"
@@ -107,10 +111,13 @@ set -a; . "$ENV_FILE"; set +a
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-admin@123}"
 JWT_SECRET="${JWT_SECRET:-please-change-this-secret}"
-# 未显式配置时自动用本机内网 IP + 端口（部署地址自适应）
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$(detect_lan_ip):${PORT}}"
-# 允许命令行 --public-url 覆盖 .env 里的值
-[ -n "${PUBLIC_URL_OVERRIDE:-}" ] && PUBLIC_BASE_URL="$PUBLIC_URL_OVERRIDE"
+# 未显式配置时留空：服务端按访问方 Host 头推导对外地址（部署地址自适应，
+# 从 192.168.188.11:3100 打开就显示 192.168.188.11:3100，从别的地址打开就显示那个地址）。
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
+# 允许命令行 --public-url 覆盖 .env 里的值（反代 / 固定域名场景）
+if [ -n "${PUBLIC_URL_OVERRIDE:-}" ]; then PUBLIC_BASE_URL="$PUBLIC_URL_OVERRIDE"; fi
+# 本机对外 IP（仅打印便于运维核对，不写死进 .env）
+DETECTED_LAN_IP="$(detect_lan_ip)"
 BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
 BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
 
