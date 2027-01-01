@@ -1,0 +1,34 @@
+name: ${COMPOSE_PROJECT_NAME:-credit-atlas}
+services:
+  credit-atlas:
+    image: ${IMAGE:-credit-atlas:0.3.0}
+    container_name: ${CONTAINER_NAME:-credit-atlas}
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${PORT:-3100}:3100"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PORT: "3100"
+      HOST: "0.0.0.0"
+      WORKSPACE: /workspace
+      DATA_DIR: /workspace/data
+      CRED_DIR: /workspace/data/credentials
+      DSH_RUNTIME_HOME: /workspace/data/dsh-host
+      NPM_CONFIG_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+      DSH_VERSION: ${DSH_VERSION:-0.3.0-rc.3}
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
+      BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
+      BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}
+    volumes:
+      # 固化目录：源码 / node_modules / dist / 运行数据 全在宿主，容器重建与换镜像都不丢
+      - ${WORKSPACE_DIR:-.}:/workspace
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 20s

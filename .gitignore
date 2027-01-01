@@ -1,5 +1,6 @@
 # 运行数据与日志
 data/
+deploys/
 *.log
 *.sqlite
 *.sqlite-*
@@ -33,5 +34,7 @@ node_modules/
 .update-new-*/
 *.new
 mysql-data/
+
+# 构建产物
 dist/
 .credit-atlas.pid

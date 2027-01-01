@@ -1,37 +1,177 @@
 #!/usr/bin/env bash
-# Credit Atlas 0.3.0 一键 Docker 部署
+# Credit Atlas 0.3.0 — Docker 一键部署 / 多实例编排
+#
+# 设计：
+#   * 每个实例一个独立「固化目录」 deploys/<实例名>/workspace —— 源码、node_modules、dist、运行数据(data) 全在里面。
+#     容器重建、换镜像、程序崩溃重启都不丢代码本体与运行数据。
+#   * 镜像提供完整运行环境：node 24、npm、git、编译链；npm 淘宝源与 GitHub 加速源固化在镜像内。
+#   * 支持同一台主机部署多个实例（例如 test 环境），各自独立端口、独立数据目录。
+#
 # 用法：
-#   bash deploy.sh              # 构建 + 启动（前台输出日志尾部）
-#   bash deploy.sh --rebuild    # 强制重建镜像
-#   bash deploy.sh --stop       # 停止并移除容器
-#   bash deploy.sh --logs       # 跟踪日志
+#   bash deploy.sh                       # 部署默认实例 main（端口 3100）
+#   bash deploy.sh --name test --port 3200   # 部署另一个实例 test（端口 3200）
+#   bash deploy.sh --name test --stop        # 停止并移除该实例（数据保留）
+#   bash deploy.sh --name test --logs        # 跟踪该实例日志
+#   bash deploy.sh --name test --status      # 查看该实例状态
+#   bash deploy.sh --list                   # 列出本机所有实例
+#   bash deploy.sh --rebuild                # 重建镜像（换基础镜像/依赖时用）
+#   bash deploy.sh --update                 # 拉取 GitHub 最新代码并重启（走镜像内加速源）
 set -euo pipefail
-cd "$(dirname "$0")"
 
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+
+NAME="main"
 PORT="${PORT:-3100}"
-BIND="${MCP_BIND_ADDR:-0.0.0.0}"
+BIND_ADDR="${MCP_BIND_ADDR:-0.0.0.0}"
+ACTION="deploy"
+REBUILD=0
 IMAGE="${IMAGE:-credit-atlas:0.3.0}"
+REPO="${ATLAS_REPO:-https://github.com/yfireabyss/credit-atlas.git}"
+REF="${ATLAS_REF:-main}"
+GITHUB_MIRROR="${GITHUB_MIRROR:-https://gh-proxy.com/https://github.com/}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
 
-case "${1:-}" in
-  --stop)  docker compose down; exit 0 ;;
-  --logs)  docker compose logs -f; exit 0 ;;
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name)    NAME="$2"; shift 2 ;;
+    --port)    PORT="$2"; shift 2 ;;
+    --bind)    BIND_ADDR="$2"; shift 2 ;;
+    --image)   IMAGE="$2"; shift 2 ;;
+    --ref)     REF="$2"; shift 2 ;;
+    --repo)    REPO="$2"; shift 2 ;;
+    --rebuild) REBUILD=1; shift ;;
+    --update)  ACTION="update"; shift ;;
+    --stop)    ACTION="stop"; shift ;;
+    --logs)    ACTION="logs"; shift ;;
+    --status)  ACTION="status"; shift ;;
+    --list)    ACTION="list"; shift ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) echo "未知参数：$1" >&2; exit 1 ;;
+  esac
+done
+
+DEPLOY_DIR="$ROOT/deploys/$NAME"
+WS="$DEPLOY_DIR/workspace"
+COMPOSE_FILE="$DEPLOY_DIR/compose.yml"
+PROJECT="credit-atlas-$NAME"
+CONTAINER="credit-atlas-$NAME"
+
+# ---------- 实例目录（固化目录：代码 + 依赖 + 编译产物 + 运行数据） ----------
+mkdir -p "$WS"
+
+if [ ! -d "$WS/.git" ]; then
+  echo "[deploy] 初始化实例固化目录：$WS（从 $REPO @ $REF 克隆）"
+  rm -rf "$WS"
+  mkdir -p "$WS"
+  git -c url."${GITHUB_MIRROR}".insteadOf="https://github.com/" clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2 \
+    || git clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2
+  cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
+  chmod +x "$WS/deploy.sh" 2>/dev/null || true
+fi
+
+# 运行时用 compose 模板生成实例专属 compose（端口、数据目录、镜像各自独立）
+mkdir -p "$DEPLOY_DIR"
+cat > "$COMPOSE_FILE" <<EOF
+name: ${PROJECT}
+services:
+  credit-atlas:
+    image: ${IMAGE}
+    container_name: ${CONTAINER}
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR}:${PORT}:3100"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PORT: "3100"
+      HOST: "0.0.0.0"
+      WORKSPACE: /workspace
+      DATA_DIR: /workspace/data
+      CRED_DIR: /workspace/data/credentials
+      DSH_RUNTIME_HOME: /workspace/data/dsh-host
+      NPM_CONFIG_REGISTRY: ${NPM_REGISTRY}
+      DSH_VERSION: ${DSH_VERSION}
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASS: ${ADMIN_PASS:-change-me-please}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}
+      BRAND_NAME: ${BRAND_NAME:-Atlas Gateway}
+      BRAND_TAGLINE: ${BRAND_TAGLINE:-统一账号与模型控制台}
+    volumes:
+      - ${WS}:/workspace
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 20s
+EOF
+
+compose() { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "$@"; }
+
+case "$ACTION" in
+  list)
+    echo "实例目录：$ROOT/deploys"
+    for d in "$ROOT"/deploys/*/; do
+      [ -d "$d" ] || continue
+      n="$(basename "$d")"
+      st="$(docker ps -a --filter "name=^credit-atlas-$n$" --format '{{.Status}}' 2>/dev/null | head -1)"
+      pt="$(grep -oE '[0-9.]+:([0-9]+):3100' "$d/compose.yml" 2>/dev/null | head -1 | cut -d: -f2)"
+      printf '%-16s port=%-6s status=%s\n' "$n" "${pt:-?}" "${st:-未部署}"
+    done
+    exit 0 ;;
+  stop)
+    compose down || true
+    echo "[deploy] 实例 $NAME 已停止（固化目录与数据保留在 $WS）"
+    exit 0 ;;
+  logs)
+    compose logs -f; exit 0 ;;
+  status)
+    compose ps; exit 0 ;;
+  update)
+    echo "[deploy] 更新实例 $NAME 的代码（$REF）"
+    git -C "$WS" -c url."${GITHUB_MIRROR}".insteadOf="https://github.com/" pull --ff-only "$REF" 2>&1 | tail -3 \
+      || git -C "$WS" pull --ff-only "$REF" 2>&1 | tail -3
+    cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
+    compose up -d
+    echo "[deploy] 已重建并重启（入口脚本会自动重新编译 dist/）"
+    compose ps
+    exit 0 ;;
 esac
 
-if [ ! -f .env ]; then
-  echo "[deploy] 未找到 .env，正在从 .env.example 生成（请随后修改管理员口令与 JWT 密钥）"
-  cp .env.example .env
-  chmod 600 .env
-  sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
-  sed -i "s|^ADMIN_PASS=.*|ADMIN_PASS=$(openssl rand -base64 18 | tr -d '/+=')|" .env
+# ---------- 镜像 ----------
+if [ "$REBUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "[deploy] 构建镜像 $IMAGE（npm 淘宝源 + GitHub 加速已固化）"
+  docker build --pull \
+    --build-arg "NPM_REGISTRY=$NPM_REGISTRY" \
+    --build-arg "GITHUB_MIRROR=$GITHUB_MIRROR" \
+    --build-arg "DSH_VERSION=$DSH_VERSION" \
+    -t "$IMAGE" "$ROOT"
 fi
 
-export PORT BIND
-if [ "${1:-}" = "--rebuild" ]; then
-  docker compose build --pull
-else
-  docker compose build
+# ---------- 首次生成的实例环境变量 ----------
+ENV_FILE="$DEPLOY_DIR/.env"
+if [ ! -f "$ENV_FILE" ]; then
+  cat > "$ENV_FILE" <<EOF
+ADMIN_USER=${ADMIN_USER:-admin}
+ADMIN_PASS=${ADMIN_PASS:-$(openssl rand -base64 18 | tr -d '/+=')}
+JWT_SECRET=${JWT_SECRET:-$(openssl rand -hex 32)}
+PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}
+BRAND_NAME=${BRAND_NAME:-Atlas Gateway}
+BRAND_TAGLINE=${BRAND_TAGLINE:-统一账号与模型控制台}
+NPM_REGISTRY=${NPM_REGISTRY}
+GITHUB_MIRROR=${GITHUB_MIRROR}
+DSH_VERSION=${DSH_VERSION}
+EOF
+  chmod 600 "$ENV_FILE"
+  echo "[deploy] 已生成实例环境变量文件：$ENV_FILE（请修改 ADMIN_PASS）"
 fi
-docker compose up -d
-echo "[deploy] 已启动：$IMAGE 监听 ${BIND}:${PORT}"
-docker compose ps
+set -a; . "$ENV_FILE"; set +a
+
+compose up -d
+echo "[deploy] 实例 $NAME 已启动：容器 $CONTAINER，端口 ${BIND_ADDR}:${PORT}"
+echo "[deploy] 固化目录：$WS（代码 / 依赖 / dist / 运行数据都在这里，容器重建不丢）"
 echo "[deploy] 健康检查：curl -s http://127.0.0.1:${PORT}/health"
+compose ps

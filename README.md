@@ -10,7 +10,15 @@ Node.js（24）+ TypeScript 单栈：**中转网关 + 模型/积分控制台**�
 cp .env.example .env    # 改 ADMIN_PASS / JWT_SECRET
 bash deploy.sh           # 构建（npm 淘宝源 + GitHub 加速已固化进镜像）并启动
 curl -s http://127.0.0.1:3100/health
+
+# 同一主机多实例（独立端口/数据/目录）
+bash deploy.sh --name test --port 3200
+bash deploy.sh --list
 ```
+
+- **固化目录** `deploys/<实例>/workspace/`：源码、依赖、编译产物、运行数据都在宿主；容器重建或换镜像都不丢。
+- 容器内即可更新：`docker exec credit-atlas-main git -C /workspace pull`、`npm --prefix /workspace install <pkg>`（源已配好）。
+- 镜像自带完整运行环境（node 24 / npm / git / 编译链）与内嵌 DSH 运行时。
 
 ### 本机直接运行
 

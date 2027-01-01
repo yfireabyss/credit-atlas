@@ -30,7 +30,8 @@
 ## 部署与更新
 
 - 单镜像：`Dockerfile`（`node:24-slim`）；`docker-compose.yml` 只有 `credit-atlas` 一个服务，端口 `3100`。
-- **一键部署**：`bash deploy.sh`（`--rebuild`/`--stop`/`--logs`）；运行代码全部固化在镜像内（含 `dist/`、`frontend/`、`wiki/`、`plugins/`、内嵌 DSH 运行时依赖 `@deepseek-ai/dsh`）。
+- **一键部署**：`bash deploy.sh`（`--name`/`--port`/`--rebuild`/`--update`/`--stop`/`--logs`/`--list`）；同一主机可部署多实例，各自独立端口/数据/目录。
+- **固化目录**：每实例 `deploys/<实例名>/workspace/` 整体挂载到容器 `/workspace`（源码 + node_modules + dist + data 全在宿主），容器重建/换镜像都不丢；入口脚本 `docker-entrypoint.sh` 负责补依赖、补 DSH 运行时、按需重新编译。
 - **国内源固化进镜像**（Dockerfile ARG）：npm 淘宝源 `NPM_REGISTRY`（默认 `https://registry.npmmirror.com`）、GitHub 加速 `GITHUB_MIRROR`（默认 `https://gh-proxy.com/https://github.com/`，git `insteadOf` 改写）。
 - 命令化（替代旧 `.sh`）：
   - `node dist/cli.js install` 初始化（目录、SQLite、种子管理员、内置 Wiki）
