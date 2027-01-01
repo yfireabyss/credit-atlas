@@ -9,6 +9,7 @@ import { settings } from './config.js'
 import { dshProfileDir, ensureDshProfile, listBundles } from './dsh-host.js'
 import { nowIso } from './db.js'
 import { isDomesticProvider } from './public-models.js'
+import { createWebServerShim } from './webserver-shim.js'
 
 export interface DshModelInfo {
   provider: string
@@ -326,6 +327,8 @@ async function seedPluginCatalogs(ctx: any, log: string[]): Promise<void> {
   } catch (e: any) { log.push('目录播种: ' + String(e?.message || e).slice(0, 120)) }
 }
 
+const runtimeLogQueue: Promise<void>[] = []
+
 export async function startDshRuntime(): Promise<DshState> {
   if (state.status === 'ready') return state
   state = { status: 'starting' }
@@ -340,13 +343,61 @@ export async function startDshRuntime(): Promise<DshState> {
     const profileDir = dshProfileDir()
     const pkgPath = path.join(profileDir, 'package.json')
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-    const bundles = ['@deepseek-ai/dsh-base', ...listBundles().filter((b) => b !== '@deepseek-ai/dsh-base')]
+    // dsh-model 带 detached daemon 自愈循环（2min watchLocalServices / 10min checkDaemonVersion /
+    // 3s autoSetup spawn），与 Fastify 主进程同进程时会反复抢 .lock/写 .tmp 并阻塞 event loop，
+    // 导致 TCP 可连但 HTTP 无响应。启动强制摘除；仅在内容变化时写盘，避免刷新 mtime。
+    const FORBIDDEN_BUNDLES = new Set(['dsh-model'])
+    const bundles = ['@deepseek-ai/dsh-base', ...listBundles().filter((b) => b !== '@deepseek-ai/dsh-base' && !FORBIDDEN_BUNDLES.has(b))]
     pkg.dsh = pkg.dsh || {}; pkg.dsh.profile = pkg.dsh.profile || {}
     pkg.dsh.profile.bundles = bundles
-    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
+    process.env.DSH_MODEL_NO_AUTO_SETUP = '1'
+    const nextPkg = JSON.stringify(pkg, null, 2) + '\n'
+    if (fs.readFileSync(pkgPath, 'utf8') !== nextPkg) fs.writeFileSync(pkgPath, nextPkg, 'utf8')
+
+    const log: string[] = []
+    // 注入最小 webServer 服务，使 WB/Trae 原生账号/扫码/导入导出/签到路由可挂载
+    const patchFile = path.join(profileDir, 'cordis.patch.yml')
+    const shimMarker = 'atlas-webserver-shim'
+    try {
+      const cur = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : ''
+      if (!cur.includes(shimMarker)) {
+        const extra = `\n# ${shimMarker}: 内嵌运行时 webServer 适配，供插件注册原生账号路由\n- id: ${shimMarker}\n  name: ./atlas-webserver-shim.mjs\n`
+        const rootIdx = cur.indexOf('- id: ')
+        const next = rootIdx >= 0 ? cur.slice(0, rootIdx) + extra + cur.slice(rootIdx) : cur + extra
+        fs.writeFileSync(patchFile, next, 'utf8')
+      }
+      const shimFile = path.join(profileDir, 'atlas-webserver-shim.mjs')
+      const shimSrc = [
+        'import { registerAtlasShim } from "./atlas-webserver-shim-impl.mjs";',
+        'export function apply(ctx) {',
+        '  const shim = registerAtlasShim();',
+        '  ctx.provide("webServer", shim);',
+        '}',
+        ''
+      ].join('\n')
+      if (!fs.existsSync(shimFile)) fs.writeFileSync(shimFile, shimSrc, 'utf8')
+      const implFile = path.join(profileDir, 'atlas-webserver-shim-impl.mjs')
+      const implSrc = [
+        'const routes = globalThis.__ATLAS_WEBSERVER_ROUTES__ ??= new Map();',
+        'export function registerAtlasShim() {',
+        '  return {',
+        '    register(entry) {',
+        '      const key = (entry.kind || "exact") + ":" + entry.path;',
+        '      if (routes.has(key)) return () => {};',
+        '      routes.set(key, entry);',
+        '      return () => { routes.delete(key); };',
+        '    },',
+        '    registerUpgrade() { return () => {}; },',
+        '    registerFallback() { return () => {}; },',
+        '    close() { return Promise.resolve(); },',
+        '  };',
+        '}',
+        ''
+      ].join('\n')
+      if (!fs.existsSync(implFile)) fs.writeFileSync(implFile, implSrc, 'utf8')
+    } catch (e: any) { log.push('webServer shim 注入失败: ' + String(e?.message || e).slice(0, 120)) }
 
     const home = path.dirname(path.dirname(profileDir)) // DATA_DIR/dsh-host 或 DSH_RUNTIME_HOME
-    const log: string[] = []
     syncDshCredentials(home, log)
     process.env.DSH_HOME = home
     const snap = le.createLaunchEnvironmentSnapshot([{ source: 'process', values: { DSH_HOME: home, DSH_PROFILE: 'atlas' } }])
@@ -377,7 +428,18 @@ export async function startDshRuntime(): Promise<DshState> {
                 text = text.replace(/%[soOdfj]/g, '')
               }
               const line = new Date(Number(message?.ts || Date.now())).toISOString() + ' [' + String(message?.type || 'info') + '][' + String(message?.name || '') + '] ' + text
-              fs.appendFileSync(logFile, line.slice(0, 4000) + '\n')
+              // 非阻塞限流写：错误风暴下不阻塞 Fastify 主线程
+              const fsPromises = fs.promises
+              if (runtimeLogQueue.length < 40) {
+                runtimeLogQueue.push(fsPromises.appendFile(logFile, line.slice(0, 2000) + '\n').catch(() => {}))
+                if (runtimeLogQueue.length === 1) {
+                  const drain = () => {
+                    const p = runtimeLogQueue.shift()
+                    if (p) p.finally(() => { if (runtimeLogQueue.length) drain() })
+                  }
+                  drain()
+                }
+              }
             } catch { /* ignore */ }
           },
         })

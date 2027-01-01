@@ -19,6 +19,7 @@ import { listChannels, getChannel, saveChannel, deleteChannel, testChannel, sync
 import { getRouteStrategy, setRouteStrategy, orderCandidates, listCircuitState, resetCircuit, recordFailure, recordSuccess, ROUTE_STRATEGIES } from './selector.js'
 import { getVKeyMeta, saveVKeyMeta, addVKeyUsage, validateVKey } from './vkey.js'
 import { auditWrite, listAudit } from './audit.js'
+import { handlePluginRoute, getShimRoutes } from './webserver-shim.js'
 import { getSecurityConfig, saveSecurityConfig, checkIp, checkGuardrails, redactPii, assertSafeOutboundUrl, listWebhooks, saveWebhook, deleteWebhook, emitWebhook } from './guard.js'
 import { bumpDaily, latencyPercentiles, requestId } from './usage.js'
 import { anthropicToOpenAI, responsesToOpenAI, openAIToAnthropic, openAIToResponses } from './relay-translate.js'
@@ -1445,6 +1446,18 @@ export function buildApp(): FastifyInstance {
   }
 
   // API 404
+  // ---- DSH 兼容插件原生 Web 卡片路由（webServer shim：只读/写由插件自身 loopback 校验 + 管理员鉴权） ----
+  app.all('/plugins/*', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return handlePluginRoute(req, reply)
+  })
+  app.get('/api/dsh-host/plugin-routes', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return { data: getShimRoutes().map((r) => ({ path: r.path, method: r.method || 'GET' })) }
+  })
+
   app.setNotFoundHandler((req, reply) => {
     reply.code(404).send({ error: 'not_found', path: req.url })
   })
