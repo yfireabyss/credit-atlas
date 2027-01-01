@@ -374,11 +374,13 @@ export async function startDshRuntime(): Promise<DshState> {
     // 宿主 logger 诊断输出：exporter 需带 levels（默认 2=info 及以上），error=0/warn=1 都会通过
     try {
       const logger = ctx.get?.('logger')
+      console.error('[dsh-diag] logger service =', logger ? 'present' : 'absent', '| exporter =', logger && typeof logger.exporter === 'function' ? 'fn' : 'missing')
       if (logger && typeof logger.exporter === 'function') {
         const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
           colors: 0,
           levels: { default: 0 } as any,
+
           formatters: { o: (v: any) => { try { return JSON.stringify(v) } catch { return String(v) } } } as any,
           export: (message: any) => {
             try {
@@ -392,8 +394,9 @@ export async function startDshRuntime(): Promise<DshState> {
             } catch { /* ignore */ }
           },
         })
+        fs.appendFileSync(logFile, '[diag] exporter registered\n')
       }
-    } catch { /* logger 不可用则忽略 */ }
+    } catch (e: any) { console.error('[dsh-diag] exporter 注册失败:', String(e?.message || e)) }
     state = { status: 'ready', bundles, profileDir, errors: log }
     await refreshAndSyncFree('runtime-start')
     await seedPluginCatalogs(ctx, log)
