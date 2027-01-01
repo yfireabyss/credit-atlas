@@ -86,8 +86,9 @@ function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { P
 const NAV_TOPS = [
   { id: 'gateway',    title: '网关运行',   icon: 'M2 7h12M2 11h12M4 4h8v10H4z', items: ['dashboard', 'channels', 'models', 'availability', 'health', 'logs'] },
   { id: 'accounts',   title: '账号与访问', icon: 'M8 1a3 3 0 0 1 3 3v2H5V4a3 3 0 0 1 3-3zM2 14a6 6 0 0 1 12 0z', items: ['users', 'access', 'vkeys', 'billing', 'blocks', 'audit'] },
-  { id: 'plugins',    title: '插件市场',   icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
-  { id: 'docs',       title: '文档与系统', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
+  { id: 'commerce',   title: '运营与商业', icon: 'M2 4h12v10H2zM5 8h6', items: ['redemptions', 'notifications', 'system-tasks'] },
+  { id: 'plugins',    title: '插件与工具', icon: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z', items: ['plugin-center', 'playground'] },
+  { id: 'docs',       title: '系统与设置', icon: 'M3 1h7l3 3v11H3zM6 7h6M6 10h6', items: ['wiki', 'settings', 'security'] },
 ]
 function topOfPage(pageId) { return NAV_TOPS.find((t) => t.items.includes(pageId)) }
 const TAB_STORE = 'atlas_tabs'
@@ -1919,6 +1920,80 @@ addPage('vkeys', 'API Key 管理', async (main) => {
   $('#vk-q').oninput = () => { st.page = 1; draw() }
   $('#vk-state').onchange = () => { st.page = 1; draw() }
   const load = async () => { try { rows = (await api('/api/platform/virtual-keys')).data || []; draw() } catch (e) { $('#vk-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
+  await load()
+})
+// ---------------- 0.4.0 兑换码 ----------------
+addPage('redemptions', '兑换码', async (main) => {
+  main.innerHTML = `<div class="sub">批量生成兑换码、设置额度/有效期/最大使用次数；用户可用兑换码自助充值</div>
+    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <div class="field"><label>数量</label><input id="rc-count" type="number" value="1" style="width:80px"></div>
+      <div class="field"><label>额度</label><input id="rc-quota" type="number" value="100" style="width:100px"></div>
+      <div class="field"><label>最大使用次数</label><input id="rc-uses" type="number" value="1" style="width:100px"></div>
+      <div class="field"><label>有效期（天，0=永久）</label><input id="rc-days" type="number" value="30" style="width:120px"></div>
+      <button class="btn primary" id="rc-gen">生成兑换码</button></div>
+      <div id="rc-out" style="margin-top:10px"></div></div>
+    <div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">兑换码列表</h2><button class="btn" id="rc-refresh">刷新</button></div><div id="rc-list" style="margin-top:8px"></div></div>`
+  $('#rc-gen').onclick = async () => {
+    try {
+      const r = await api('/api/redemption-codes', { method: 'POST', body: { count: Number($('#rc-count').value), quota: Number($('#rc-quota').value), maxUses: Number($('#rc-uses').value), expiresInDays: Number($('#rc-days').value) } })
+      $('#rc-out').innerHTML = `<pre style="background:var(--line-soft);padding:10px;border-radius:6px;white-space:pre-wrap">${esc(r.codes.join('\n'))}</pre>`
+      toast(`已生成 ${r.count} 个兑换码`); load()
+    } catch (e) { toast(e.message) }
+  }
+  let pref = loadPref('redemptions', { page: 1, size: 15 })
+  const load = () => renderServerTable($('#rc-list'), pref, '/api/redemption-codes', [
+    { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` },
+    { t: '额度', f: (r) => fmt(r.quota) },
+    { t: '已用额度', f: (r) => fmt(r.used_quota) },
+    { t: '使用次数', f: (r) => `${r.used_count}/${r.max_uses}` },
+    { t: '到期', f: (r) => r.expires_at_ms ? new Date(r.expires_at_ms).toLocaleString() : '永久' },
+    { t: '创建人', f: (r) => esc(r.created_by || '') },
+    { t: '创建时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
+  ], {}, { prefKey: 'redemptions' })
+  $('#rc-refresh').onclick = load
+  await load()
+})
+
+// ---------------- 0.4.0 通知公告 ----------------
+addPage('notifications', '通知公告', async (main) => {
+  main.innerHTML = `<div class="sub">系统公告与维护通知；管理员发布，所有用户可查看并标记已读</div>
+    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <input id="nt-title" placeholder="标题" style="width:220px"><input id="nt-body" placeholder="内容" style="width:360px">
+      <select id="nt-level"><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select>
+      <button class="btn primary" id="nt-add">发布通知</button></div></div>
+    <div class="card" style="margin-top:12px"><div id="nt-list"></div></div>`
+  $('#nt-add').onclick = async () => {
+    try { await api('/api/notifications', { method: 'POST', body: { title: $('#nt-title').value.trim(), body: $('#nt-body').value.trim(), level: $('#nt-level').value } }); toast('已发布'); $('#nt-title').value=''; $('#nt-body').value=''; load() } catch (e) { toast(e.message) }
+  }
+  let pref = loadPref('notifications', { page: 1, size: 15 })
+  const load = () => renderServerTable($('#nt-list'), pref, '/api/notifications', [
+    { t: '级别', f: (r) => `<span class="badge ${r.level==='error'?'':'ok'}">${esc(r.level)}</span>` },
+    { t: '标题', f: (r) => esc(r.title) },
+    { t: '内容', f: (r) => esc(String(r.body || '').slice(0, 120)) },
+    { t: '时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
+    { t: '操作', f: (r) => `<button class="btn" data-nt-read="${esc(r.id)}">标记已读</button>` },
+  ], {}, { prefKey: 'notifications', onRendered: (rows, root) => root.querySelectorAll('[data-nt-read]').forEach((b) => b.onclick = async () => { try { await api('/api/notifications/' + encodeURIComponent(b.dataset.ntRead) + '/read', { method: 'POST' }); toast('已标记已读') } catch (e) { toast(e.message) } }) })
+  await load()
+})
+
+// ---------------- 0.4.0 系统任务中心 ----------------
+addPage('system-tasks', '系统任务', async (main) => {
+  main.innerHTML = `<div class="sub">后台任务队列：模型元数据同步、亲和缓存清理、可用性探测与批量操作</div>
+    <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+      <select id="tk-kind"><option value="sync_model_metadata">同步模型元数据</option><option value="prune_affinity">清理过期亲和缓存</option></select>
+      <button class="btn primary" id="tk-add">创建任务</button><button class="btn" id="tk-run">执行待办任务</button></div></div>
+    <div class="card" style="margin-top:12px"><div id="tk-list"></div></div>`
+  $('#tk-add').onclick = async () => { try { await api('/api/system-tasks', { method: 'POST', body: { kind: $('#tk-kind').value } }); toast('已创建'); load() } catch (e) { toast(e.message) } }
+  $('#tk-run').onclick = async () => { try { const r = await api('/api/system-tasks/run', { method: 'POST', body: { limit: 10 } }); toast(`执行 ${r.ran} 个任务`); load() } catch (e) { toast(e.message) } }
+  let pref = loadPref('system-tasks', { page: 1, size: 15 })
+  const load = () => renderServerTable($('#tk-list'), pref, '/api/system-tasks', [
+    { t: 'ID', f: (r) => `<code>${esc(r.id)}</code>` },
+    { t: '类型', f: (r) => esc(r.kind) },
+    { t: '状态', f: (r) => `<span class="badge ${r.state==='done'?'ok':''}">${esc(r.state)}</span>` },
+    { t: '尝试', f: (r) => r.attempts },
+    { t: '错误', f: (r) => esc(String(r.last_error || '').slice(0, 100)) },
+    { t: '创建时间', f: (r) => esc(String(r.created_at || '').replace('T',' ').slice(0,19)) },
+  ], {}, { prefKey: 'system-tasks' })
   await load()
 })
 // ---------------- 路由 ----------------

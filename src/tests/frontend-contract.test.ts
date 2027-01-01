@@ -55,3 +55,10 @@ test('Key 删除：单个与批量', () => {
   assert.ok(app.includes("data-vk-del") && app.includes("vk-bulk-del"), '缺少单个/批量删除')
   assert.ok(app.includes("method: 'DELETE'") && app.includes('/api/platform/virtual-keys/'))
 })
+
+test('0.4.0 IA：5 顶级导航与运营页', () => {
+  for (const t of ["id: 'gateway'", "id: 'accounts'", "id: 'commerce'", "id: 'plugins'", "id: 'docs'"]) assert.ok(app.includes(t), t)
+  for (const p of ["addPage('redemptions'", "addPage('notifications'", "addPage('system-tasks'"]) assert.ok(app.includes(p), p)
+  assert.ok(fs.existsSync('frontend/js/table.js'))
+  assert.ok(app.includes("from './js/table.js'"))
+})
