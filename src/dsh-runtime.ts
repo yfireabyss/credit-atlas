@@ -373,12 +373,10 @@ export async function startDshRuntime(): Promise<DshState> {
     settingsRef = ctx.get?.('settings') || null
     // 宿主 logger 诊断输出：exporter 需带 levels（默认 2=info 及以上），error=0/warn=1 都会通过
     try {
-      // 找出宿主 ctx 里 logger 服务的真实键名
-      const svcKeys: string[] = []
-      try { for (const k of ctx.keys?.() || []) svcKeys.push(String(k)) } catch { /* ignore */ }
-      console.error('[dsh-diag] ctx services:', svcKeys.join(',').slice(0, 600) || '(keys() unavailable)')
-      const logger = ctx.get?.('logger') || ctx.get?.('Logger') || null
-      console.error('[dsh-diag] logger service =', logger ? 'present' : 'absent', '| exporter =', logger && typeof logger.exporter === 'function' ? 'fn' : 'missing')
+      // ctx 是 Proxy：直接属性访问 logger（cordis ctx.logger 是 getter）
+      let logger: any = null
+      try { logger = (ctx as any).logger ?? null } catch { /* ignore */ }
+      console.error('[dsh-diag] ctx.logger =', logger ? 'present' : 'absent', '| exporter =', logger && typeof logger.exporter === 'function' ? 'fn' : 'missing', '| proto has exporter =', logger && Object.getPrototypeOf(logger) && typeof Object.getPrototypeOf(logger).exporter === 'function' ? 'fn' : 'no')
       if (logger && typeof logger.exporter === 'function') {
         const logFile = path.join(home, 'dsh-runtime.log')
         logger.exporter({
