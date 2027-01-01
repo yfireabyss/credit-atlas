@@ -887,44 +887,46 @@ export function buildApp(): FastifyInstance {
     return out
   })
 
-  // ---- 刷新 Trae 上游真实模型目录并写入 settings.lastCatalog（含真实 contextWindow / creditMultiplier / 多模态） ----
+  // ---- 刷新 Trae 上游真实模型目录：复用插件自身 discoverModels 的权威结果落 lastCatalog ----
   app.post('/api/dsh-host/trae-discover', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const region = String((req.body as any)?.region || 'cn')
     try {
+      const { getShimRoutes } = await import('./webserver-shim.js')
+      const entry = getShimRoutes().find((r: any) => r.path === '/plugins/dsh-connect-trae/models/refresh')
+      if (!entry) { reply.code(503).send({ error: 'Trae 模型目录刷新路由未注册' }); return }
+      const { Readable } = await import('node:stream')
+      const fakeReq: any = new Readable({ read() {} })
+      fakeReq.method = 'POST'
+      fakeReq.url = `/plugins/dsh-connect-trae/models/refresh?region=${region}`
+      fakeReq.headers = { host: '127.0.0.1:3100', 'content-type': 'application/json' }
+      fakeReq.socket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1' }
+      setImmediate(() => { fakeReq.push(Buffer.from('{}')); fakeReq.push(null) })
+      const chunks: Buffer[] = []
+      let status = 200
+      const listeners = new Map<string, Function[]>()
+      const fakeRes: any = {
+        writeHead(code: number) { status = code },
+        setHeader() {}, getHeader() { return '' },
+        write(c: any) { chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))) },
+        end(c?: any) { if (c !== undefined) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))); fakeRes.headersSent = true; fakeRes.emit('finish') },
+        on(ev: string, fn: Function) { const a = listeners.get(ev) || []; a.push(fn); listeners.set(ev, a); return fakeRes },
+        once(ev: string, fn: Function) { return fakeRes.on(ev, fn) },
+        emit(ev: string, ...args: any[]) { for (const fn of listeners.get(ev) || []) fn(...args) },
+        headersSent: false,
+      }
+      let done: () => void
+      const finished = new Promise<void>((r) => { done = r })
+      fakeRes.on('finish', () => done())
+      await Promise.race([Promise.resolve(entry.handler(fakeReq, fakeRes)), finished])
+      const j = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+      const rows: any[] = Array.isArray(j?.models) ? j.models : []
+      if (!rows.length) { reply.code(400).send({ error: j?.error || '上游目录无可用模型' }); return }
       const { getDshSettings } = await import('./dsh-runtime.js')
       const st: any = getDshSettings()
-      const desc = st?.describe ? (st.describe() || []).find((d: any) => String(d.ns) === 'dsh-connect-trae') : null
-      const { dshHostDir } = await import('./dsh-host.js')
-      const fs = await import('node:fs'), pathMod = await import('node:path')
-      const file = pathMod.join(dshHostDir(), '.trae-auth.cn.json')
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
-      const acc = (doc.credentials || []).find((c: any) => c.accessToken && c.edition === 'cn')
-      if (!acc) { reply.code(400).send({ error: '没有可用的 Trae 凭据' }); return }
-      const hdr = {
-        Authorization: 'Cloud-IDE-JWT ' + acc.accessToken, 'Content-Type': 'application/json',
-        'x-trae-client-type': 'web', 'x-trae-user-timezone': 'Asia/Shanghai',
-        'x-preferenced-language': 'zh-CN', Referer: 'https://solo.trae.cn/',
-      }
-      const r = await fetch('https://solo.trae.cn/api/remote/v1/models?functions=solo_coder', { headers: hdr, signal: AbortSignal.timeout(20000) })
-      if (!r.ok) { reply.code(400).send({ error: `上游目录返回 HTTP ${r.status}` }); return }
-      const j = await r.json() as any
-      const rows: any[] = []
-      for (const g of (j?.data?.list || [])) {
-        for (const m of (g.models || [])) {
-          const features = (() => { try { return JSON.parse(m.features || '{}') } catch { return {} } })()
-          const cw = Number(m.context_window_tokens?.dev || 0)
-          if (!cw) continue
-          rows.push({ id: m.name, name: m.display_name || m.name, contextWindow: cw, maxContextWindow: Number(m.context_window_tokens?.max || cw),
-            creditMultiplier: features?.consumption_rate?.enable ? Number(features?.consumption_rate?.data?.rate || 0) : 0,
-            multimodal: m.multimodal === true, input: m.multimodal === true ? ['text', 'image'] : ['text'], maxTokens: 8192,
-            activityDiscount: null, unreachable: false })
-        }
-      }
-      if (!rows.length) { reply.code(400).send({ error: '上游目录无可用模型' }); return }
-      const patch = { regions: { [region]: { lastCatalog: rows } } }
-      try { await st.update('dsh-connect-trae', patch) } catch (e: any) { console.error('[trae-discover] settings 写入失败:', String(e?.message || e)) }
+      try { await st.update('dsh-connect-trae', { regions: { [region]: { lastCatalog: rows } } }) }
+      catch (e: any) { return reply.code(400).send({ error: '目录写入失败：' + String(e?.message || e).slice(0, 200) }) }
       return { ok: true, count: rows.length, models: rows }
     } catch (e: any) { reply.code(400).send({ error: String(e?.message || e).slice(0, 300) }) }
   })
