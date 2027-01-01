@@ -184,6 +184,9 @@ function renderTabs() {
     elc.onclick = (e) => { if (e.target.closest('[data-tab-close]')) return; openPage(elc.dataset.tab) }
     elc.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); closeTab(elc.dataset.tab) } }
   })
+  ELS.tabList.querySelectorAll('[data-tab-close]').forEach((btn) => {
+    btn.onclick = (e) => { e.stopPropagation(); closeTab(btn.dataset.tabClose) }
+  })
   const activeEl = ELS.tabList.querySelector('.t-item.on')
   if (activeEl && activeEl.scrollIntoView) { try { activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }) } catch { /* ignore */ } }
 }
