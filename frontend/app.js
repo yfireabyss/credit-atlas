@@ -612,34 +612,34 @@ addPage('access', '接入点', async (main) => {
       <pre style="overflow:auto;background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">POST ${esc(base)}/v1/messages</pre></div>
     <div class="card" style="margin-top:14px"><h2>模型列表</h2><pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px">GET ${esc(base)}/v1/models  ·  Authorization: Bearer cp_...</pre></div>
     <div class="card" style="margin-top:14px">
-      <div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">虚拟 Key（调用凭证）</h2>
-        <div class="row"><input id="ak-name" placeholder="用途名称，如 手机端" style="width:200px"><button class="btn primary" id="ak-new">生成新 Key</button></div></div>
-      <div class="muted" style="margin:6px 0">secret 只在生成时显示一次；调用时填 <code>Authorization: Bearer cp_...</code></div>
-      <div id="ak-list"></div>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div><h2 style="margin:0">虚拟 Key（调用凭证）</h2>
+          <div class="muted" style="margin-top:4px">secret 只在生成时显示一次；调用时填 <code>Authorization: Bearer cp_...</code>。单个/批量删除、过期、额度、IP 白名单与限流请在独立页面管理。</div></div>
+        <button class="btn primary" id="ak-goto">前往 API Key 管理 →</button>
+      </div>
+      <div id="ak-list" style="margin-top:10px"></div>
     </div>`
-  // ---- 虚拟 Key ----
   const renderKeys = async () => {
     try {
       const r = await api('/api/platform/virtual-keys')
       const rows = r.data || []
-      $('#ak-list').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>创建时间</th></tr></thead><tbody>${rows.map((k) => `<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '-')}</td><td>${k.enabled && !k.revokedAt ? '<span class="badge ok">可用</span>' : '<span class="badge">已停用</span>'}</td><td>${esc(k.createdAt || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">还没有虚拟 Key</div>'
+      const st = { page: 1, size: 15 }
+      const draw = () => {
+        const page = slicePage(rows, st)
+        $('#ak-list').innerHTML = rows.length ? `<table><thead><tr><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${page.map((k) => `<tr>
+          <td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '-')}</td>
+          <td>${k.enabled && !k.revokedAt ? '<span class="badge ok">可用</span>' : '<span class="badge">已停用</span>'}</td>
+          <td>${esc(String(k.createdAt || '').replace('T', ' ').slice(0, 19))}</td>
+          <td><button class="btn danger" data-ak-del="${esc(k.id)}">删除</button></td></tr>`).join('')}</tbody></table>${pagerHtml(st, rows.length)}` : '<div class="muted">还没有虚拟 Key</div>'
+        bindPager($('#ak-list'), st, draw)
+        $('#ak-list').querySelectorAll('[data-ak-del]').forEach((b) => b.onclick = () => confirmDialog('删除虚拟 Key ' + b.dataset.akDel + '？', async () => {
+          try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.akDel), { method: 'PATCH', body: { enabled: false, revoke: true } }); toast('已删除'); renderKeys() } catch (e) { toast(e.message) }
+        }))
+      }
+      draw()
     } catch (e) { $('#ak-list').innerHTML = `<div class="muted">读取失败：${esc(e.message)}</div>` }
   }
-  const akNew = $('#ak-new')
-  if (akNew) akNew.onclick = async () => {
-    try {
-      const name = $('#ak-name').value.trim() || '默认'
-      const r = await api('/api/platform/virtual-keys', { method: 'POST', body: { name } })
-      await renderKeys()
-      const box = el(`<div class="card" style="margin-top:10px"><h3 style="margin:0 0 6px;font-size:14px">新 Key 已生成（secret 只显示这一次）</h3>
-        <pre style="background:#0f1720;color:#cfe3ff;padding:12px;border-radius:8px;font-size:12px;overflow:auto">${esc(r.secret)}</pre>
-        <div class="row" style="margin-top:6px"><button class="btn" id="ak-copy">复制</button><span class="muted" id="ak-copied"></span></div></div>`)
-      main.appendChild(box)
-      $('#ak-copy').onclick = async () => { try { await navigator.clipboard.writeText(r.secret); $('#ak-copied').textContent = '已复制' } catch { $('#ak-copied').textContent = '请手动复制' } }
-      $('#ak-name').value = ''
-      toast('已生成虚拟 Key')
-    } catch (e) { toast(e.message) }
-  }
+  $('#ak-goto').onclick = () => openPage('vkeys')
   await renderKeys()
 })
 
@@ -1843,26 +1843,33 @@ addPage('vkeys', 'API Key 管理', async (main) => {
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
       <div class="row" style="gap:8px"><input id="vk-q" placeholder="搜索名称 / 前缀 / 归属" style="width:220px">
         <select id="vk-state"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option><option value="revoked">已撤销</option></select></div>
-      <button class="btn primary" id="vk-new">新建 Key</button></div>
+      <div class="row"><button class="btn danger" id="vk-bulk-del" style="display:none">批量删除</button><button class="btn primary" id="vk-new">新建 Key</button></div></div>
       <div id="vk-list"></div></div>`
-  let rows = [], st = { page: 1, size: 15 }
+  let rows = [], st = { page: 1, size: 15 }, selected = new Set()
   const fmtTime = (v) => v ? new Date(Number(v)).toLocaleString() : '永不过期'
   const draw = () => {
     const q = ($('#vk-q').value || '').toLowerCase(), state = $('#vk-state').value
     const filtered = rows.filter((k) => (!q || [k.name, k.prefix, k.owner, k.id].join(' ').toLowerCase().includes(q)) &&
       (!state || (state === 'revoked' ? !!k.revokedAt : state === 'disabled' ? !k.enabled && !k.revokedAt : k.enabled && !k.revokedAt)))
     const page = slicePage(filtered, st)
-    $('#vk-list').innerHTML = filtered.length ? `<table><thead><tr><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
+    $('#vk-list').innerHTML = filtered.length ? `<table><thead><tr><th style="width:30px"><input type="checkbox" id="vk-check-all" ${page.length && page.every((k) => selected.has(k.id)) ? 'checked' : ''}></th><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
       const p = k.policy || {}
-      return `<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '')}</td>
+      return `<tr><td><input type="checkbox" data-vk-sel="${esc(k.id)}" ${selected.has(k.id) ? 'checked' : ''}></td><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '')}</td>
         <td>${k.revokedAt ? '<span class="badge">已撤销</span>' : k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td>
         <td>${fmtTime(p.expires_at)}</td><td>${p.quota ? fmt(p.quota) : '∞'}</td>
         <td>${(p.allowed_models || []).length ? (p.allowed_models || []).slice(0, 3).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '全部'}</td>
         <td>${(p.ip_allowlist || []).length ? (p.ip_allowlist || []).slice(0, 2).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '不限'}</td>
         <td>${p.rate_limit_rpm || '不限'}</td><td>${esc(p.grp || 'default')}</td>
-        <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-revoke="${esc(k.id)}">撤销</button></td></tr>`
+        <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-del="${esc(k.id)}">删除</button></td></tr>`
     }).join('')}</tbody></table>${pagerHtml(st, filtered.length)}` : '<div class="muted">暂无 Key</div>'
     bindPager($('#vk-list'), st, draw)
+    $('#vk-check-all').onchange = (e) => { for (const k of page) e.target.checked ? selected.add(k.id) : selected.delete(k.id); draw() }
+    $('#vk-list').querySelectorAll('[data-vk-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.vkSel) : selected.delete(i.dataset.vkSel); draw() })
+    $('#vk-bulk-del').style.display = selected.size ? '' : 'none'
+    $('#vk-bulk-del').textContent = `批量删除 (${selected.size})`
+    $('#vk-list').querySelectorAll('[data-vk-del]').forEach((b) => b.onclick = () => confirmDialog('彻底删除虚拟 Key ' + b.dataset.vkDel + '？此操作不可恢复', async () => {
+      try { await api('/api/platform/virtual-keys/' + encodeURIComponent(b.dataset.vkDel), { method: 'DELETE' }); selected.delete(b.dataset.vkDel); toast('已删除'); load() } catch (e) { toast(e.message) }
+    }))
     const byId = (id) => rows.find((x) => x.id === id)
     $('#vk-list').querySelectorAll('[data-vk-edit]').forEach((b) => b.onclick = () => editKey(byId(b.dataset.vkEdit)))
     $('#vk-list').querySelectorAll('[data-vk-toggle]').forEach((b) => b.onclick = async () => {
@@ -1911,6 +1918,10 @@ addPage('vkeys', 'API Key 管理', async (main) => {
       } catch (e) { toast(e.message) }
     }
   }
+  $('#vk-bulk-del').onclick = () => confirmDialog(`彻底删除选中的 ${selected.size} 个虚拟 Key？此操作不可恢复`, async () => {
+    for (const id of selected) { try { await api('/api/platform/virtual-keys/' + encodeURIComponent(id), { method: 'DELETE' }) } catch {} }
+    toast(`已删除 ${selected.size} 个 Key`); selected.clear(); load()
+  })
   $('#vk-new').onclick = () => editKey(null)
   $('#vk-q').oninput = () => { st.page = 1; draw() }
   $('#vk-state').onchange = () => { st.page = 1; draw() }

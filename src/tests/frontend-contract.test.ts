@@ -50,3 +50,8 @@ test('架构补齐：可用性清单 / Key 生命周期 / 设置分组 / 配置�
   }
   assert.ok(app.includes("'availability'") && app.includes("'vkeys'"), '导航缺少新页面')
 })
+
+test('Key 删除：单个与批量', () => {
+  assert.ok(app.includes("data-vk-del") && app.includes("vk-bulk-del"), '缺少单个/批量删除')
+  assert.ok(app.includes("method: 'DELETE'") && app.includes('/api/platform/virtual-keys/'))
+})
