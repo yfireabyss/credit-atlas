@@ -24,7 +24,7 @@ import { anthropicToOpenAI, responsesToOpenAI, openAIToAnthropic, openAIToRespon
 import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
-import { availabilityOverview, isModelAvailable, probeAvailability, resetAvailability, setModelAvailability, setAccountAvailability } from './availability.js'
+import { availabilityOverview, isModelAvailable, probeAvailability, resetAvailability, setModelAvailability, setAccountAvailability, markModelFailure, reapExpired, startRecoveryScheduler } from './availability.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
 import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
 import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
@@ -67,6 +67,8 @@ export function blockCheck(username: string, modelId: string, provider: string):
 
 export function buildApp(): FastifyInstance {
   initSchema()
+  // 并行恢复线：每 30s 把「恢复时间已到」的不可用模型自动放回可用清单
+  try { reapExpired(); startRecoveryScheduler(30_000) } catch { /* ignore */ }
   const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
   // 自研插件：异步注册（Fastify 在 ready 前完成），从 DATA_DIR/plugins 加载已启用的插件
   app.register(async (instance: any) => {
@@ -1202,7 +1204,7 @@ export function buildApp(): FastifyInstance {
         const res = await relayViaDsh({ req, reply, llm, route: { provider: cand.provider, model: cand.model_id, platform: cand.provider }, model, body, mult: multPub, owner, vkey, pathname: '/v1/chat/completions', soft: true })
         if (res && res.ok === false) {
           recordFailure(cand.provider, cand.model_id, String(res.error?.message || '上游失败'))
-          setModelAvailability(cand.provider, cand.model_id, 'unavailable', String(res.error?.message || '上游失败'), Date.now() - tCand)
+          markModelFailure(cand.provider, cand.model_id, { message: String(res.error?.message || '上游失败'), status: Number(res.status || 0), code: String(res.error?.code || '') }, Date.now() - tCand)
           continue
         }
         recordSuccess(cand.provider, cand.model_id)
@@ -1238,7 +1240,7 @@ export function buildApp(): FastifyInstance {
         const out = await relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions', soft: true })
         if (out && out.ok === false) {
           recordFailure(dshRoute.provider, dshRoute.model, String(out.error?.message || '上游失败'))
-          setModelAvailability(dshRoute.provider, dshRoute.model, 'unavailable', String(out.error?.message || '上游失败'), Date.now() - tSingle)
+          markModelFailure(dshRoute.provider, dshRoute.model, { message: String(out.error?.message || '上游失败'), status: Number(out.status || 0), code: String(out.error?.code || '') }, Date.now() - tSingle)
         } else {
           recordSuccess(dshRoute.provider, dshRoute.model)
           setModelAvailability(dshRoute.provider, dshRoute.model, 'available', '', Date.now() - tSingle)

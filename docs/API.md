@@ -155,3 +155,15 @@
 **虚拟 Key 策略**：网关 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/search` 校验过期、额度、允许模型、IP 白名单（支持 CIDR）与每分钟限流。
 **协议转换**：`/v1/messages`（Anthropic）与 `/v1/responses`（OpenAI Responses）请求转换为 OpenAI Chat 请求转发，响应再转回对应协议形状。
 **请求追踪**：`requests` 新增 `request_id`、`upstream_latency_ms`、`error_code`、`vkey_name`、`grp` 列；`/api/monitor/summary` 返回 `latency{p50,p95,p99}`、`errorRate`、`perKey`。
+
+### 可用性清单语义（模型 × 平台 两层，0.3.0 更新）
+- **清单只回答「该模型在这个平台现在能否取到流量」**（`provider × model_id` 一行）；平台内部用哪个账号、如何轮换/签到，由上游插件自行处理。
+- 转发失败 → `markModelFailure()` 写 `model_availability`：`state='unavailable'`，同时记录
+  - `kind`：`quota_exhausted`（积分/额度用完）| `rate_limited`（限流）| `auth`（凭据失效/未授权）| `transient`（其它/5xx/网络）| `unknown`
+  - `unavailable_since`（首次不可用时间）
+  - `next_retry_at`（**恢复时间**，毫秒时间戳）：额度完成为「次日 00:10 签到后」；限流优先解析 `retry-after` / `reset` 等上游给出的重置时间，否则 60s 起指数退避（封顶 30 分钟）；凭据失效为次日；其它为指数退避
+  - `retry_note`（面向人的恢复说明，如「上游限流，预计 2027-01-01 18:10 解封」）
+  - `fail_count`（连续失败次数）
+- **并行恢复线**：`reapExpired()` 把所有 `next_retry_at <= now` 的不可用行自动放回可用清单（清空 kind/失败计数），并在 `buildApp()` 中由 30s 间隔的调度器周期执行；读取与选路前也会惰性执行一次。成功调用 (`setModelAvailability(..., 'available')`) 同样清除这些字段。
+- **换平台线**：`/v1/chat/completions` 对外声明模型的候选链按策略（`priority` 默认原序）依次尝试：某平台失败即标记不可用并切到下一个平台；全部失败返回 503 `model_unavailable`。
+- 接口：`GET /api/availability/overview` 的不可用行新增 `kind / unavailable_since / next_retry_at / retry_note / fail_count / recoverable / remaining_ms`；`POST /api/availability/probe` 失败也走同一分类；`POST /api/availability/reset` 清空清单。

@@ -1,7 +1,7 @@
 // availability 插件前端：可用/不可用模型与账号清单 + 立即检测
 export function mount(root, ctx) {
   root.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between;align-items:center">
-      <div><h2 style="margin:0">可用性列表</h2><div class="muted">可用模型清单 / 不可用模型清单 / 账号清单；转发链路按清单回写状态</div></div>
+      <div><h2 style="margin:0">可用性列表</h2><div class="muted">可用模型清单 / 不可用模型清单（模型 × 平台）；失败回写并给出恢复时间，到点自动放回</div></div>
       <div class="row"><button class="btn" data-av="refresh">刷新</button><button class="btn primary" data-av="probe">立即检测</button><button class="btn" data-av="reset">重置清单</button></div>
     </div><div id="av-body" style="margin-top:10px"><span class="muted">加载中…</span></div></div>`
   const body = root.querySelector('#av-body')
@@ -15,7 +15,7 @@ export function mount(root, ctx) {
     const a = ov.accounts || { available: [], unavailable: [] }
     body.innerHTML =
       tbl('可用模型清单', m.available, [{ t: '上游', f: (r) => r.provider }, { t: '模型', f: (r) => r.model_id }, { t: '状态', f: (r) => r.state }, { t: '耗时(ms)', f: (r) => r.latency_ms }, { t: '更新时间', f: (r) => r.updated_at }]) +
-      tbl('不可用模型清单', m.unavailable, [{ t: '上游', f: (r) => r.provider }, { t: '模型', f: (r) => r.model_id }, { t: '原因', f: (r) => r.reason }, { t: '耗时(ms)', f: (r) => r.latency_ms }, { t: '更新时间', f: (r) => r.updated_at }]) +
+      tbl('不可用模型清单', m.unavailable, [{ t: '上游', f: (r) => r.provider }, { t: '模型', f: (r) => r.model_id }, { t: '原因', f: (r) => r.reason }, { t: '类型', f: (r) => r.kind || '' }, { t: '预计恢复', f: (r) => r.next_retry_at ? new Date(r.next_retry_at).toLocaleString() + (r.remaining_ms ? '（' + Math.ceil(r.remaining_ms / 1000) + 's 后）' : '') : '—' }, { t: '恢复说明', f: (r) => r.retry_note || '' }]) +
       tbl('可用账号清单', a.available, [{ t: '平台', f: (r) => r.platform }, { t: '账号', f: (r) => r.account_id }, { t: '更新时间', f: (r) => r.updated_at }]) +
       tbl('不可用账号清单', a.unavailable, [{ t: '平台', f: (r) => r.platform }, { t: '账号', f: (r) => r.account_id }, { t: '原因', f: (r) => r.reason }])
   }

@@ -154,8 +154,17 @@ export function initSchema(): void {
     reason TEXT NOT NULL DEFAULT '',
     latency_ms INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    unavailable_since TEXT NOT NULL DEFAULT '',
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
+    retry_note TEXT NOT NULL DEFAULT '',
+    fail_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (provider, model_id)
   )`)
+  // 兼容旧库：补齐可用性恢复时间相关列
+  for (const col of ["kind TEXT NOT NULL DEFAULT ''", "unavailable_since TEXT NOT NULL DEFAULT ''", "next_retry_at INTEGER NOT NULL DEFAULT 0", "retry_note TEXT NOT NULL DEFAULT ''", "fail_count INTEGER NOT NULL DEFAULT 0"]) {
+    try { d.exec(`ALTER TABLE model_availability ADD COLUMN ${col}`) } catch { /* 已存在 */ }
+  }
   d.exec(`CREATE TABLE IF NOT EXISTS account_availability (
     platform TEXT NOT NULL,
     account_id TEXT NOT NULL,
