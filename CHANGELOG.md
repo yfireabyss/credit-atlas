@@ -1,6 +1,6 @@
 # 变更记录
 
-## [0.3.0] - 2027-01-01 · 未发布（Node 单栈重构）
+## [0.3.0] - 2027-01-01（Node 单栈重构）
 
 ### 架构
 - **全面迁移到 Node.js 24 + TypeScript 单栈**：Fastify 5、SQLite（node:sqlite，WAL）、单端口 3100（前端 + API + 网关同源）。不再有 Python 运行时、MySQL 容器、MCP 管理面、Ollama 适配。
@@ -16,6 +16,21 @@
 - **Wiki 分级可见**：public / admin / superadmin；越级 403。
 - **监控大屏**：在线用户、在途并发、24h/累计请求，按用户/模型/供应商分布。
 - 网关服务名与品牌名可配（`BRAND_NAME`，默认 `Atlas Gateway`）；`GET /v1` 返回协议清单。
+
+
+### 网关与模型管理
+- `/v1/chat/completions` 直连内嵌 DSH `ctx.llm.stream()`（`src/dsh-relay.ts`）：OpenAI⇄DSH 协议转换、SSE 流式（含 usage 与 `[DONE]`）、非流式聚合、按 token×倍率扣费；支持工具调用与推理字段；图片输入返回 400 `unsupported_content`。
+- 模型对外声明：DSH 上游模型默认不对外声明（`dsh_model_exposure`），管理员逐个放行；`/v1/models` 与聊天按声明过滤。
+- **对外声明模型**（`public_models` + `public_model_routes`）：对外 ID/显示名可自定义，可挂 1..N 个内部候选并排序；**自动挡**一键声明全部上游模型；调用按候选顺序故障转移，全部失败返回 503 `model_unavailable`「模型暂时无法使用」。
+- 用户侧模型响应只含 id/名称/倍率/上下文，不含上游供应商字段；`/api/models` 同样不带 provider。
+
+### 插件管理
+- 两套并行插件管理器与前端顶级栏目：**DSH 插件管理**（`/api/dsh-market` + `/api/dsh-host/*`，上游 DSH 官方市场，仅模型接入类）与**自研插件管理**（`/api/inhouse-market` + `/api/inhouse-plugins/*`，上游本仓库 `plugins/` 目录，安装/启停/更新/卸载，独立版本线）。
+- 新增自研插件开发文档 `docs/PLUGIN_DEV.md`：每个自研插件必须位于 `plugins/<插件id>/`，含 `plugin.json` 与 README.md 说明书；当前 `plugins/` 暂无内置自研插件。
+
+### 发布信息
+- 仅监听单端口 3100；SQLite 共 13 张表；35 项测试（`node dist/cli.js guard` 通过）。
+- 旧 Python 版本（backend_py/旧 plugins/scripts/marketplace）、旧前端与旧部署已移除；旧站账号池/轮换/签到能力不在 0.3.0。
 
 ## [0.2.6.ROTATE] - 2026-12-31 · 未发布
 
