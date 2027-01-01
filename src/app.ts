@@ -1065,6 +1065,27 @@ export function buildApp(): FastifyInstance {
     if (!id) return
     return { ok: true, ...syncChannelsFromDsh() }
   })
+  // 探测上游模型（OpenAI 兼容 /models，凭据仅从 env:XXX 读取，不落库不回显）
+  app.post('/api/channels/probe-models', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const base = String(b.base_url || '').trim().replace(/\/$/, '')
+    const ssrf = assertSafeOutboundUrl(base)
+    if (!ssrf.ok) { reply.code(400).send({ error: ssrf.message, code: ssrf.code }); return }
+    let apiKey = ''
+    const ref = String(b.credentials_ref || '')
+    if (ref.startsWith('env:')) apiKey = process.env[ref.slice(4)] || ''
+    const url = base + (/\/v\d+$/.test(base) ? '/models' : '/v1/models')
+    try {
+      const r = await fetch(url, { headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) }, signal: AbortSignal.timeout(10000) })
+      if (!r.ok) { reply.code(400).send({ error: `上游返回 HTTP ${r.status}` }); return }
+      const j = await r.json() as any
+      const models = (Array.isArray(j?.data) ? j.data : []).map((m: any) => String(m?.id || '')).filter(Boolean)
+      return { ok: true, models, count: models.length }
+    } catch (e: any) { reply.code(400).send({ error: String(e?.message || e).slice(0, 200) }) }
+  })
+
   app.post('/api/channels/import', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
