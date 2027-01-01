@@ -65,7 +65,9 @@ if [ ! -d "$WS/.git" ]; then
   echo "[deploy] 初始化实例固化目录：$WS（从 $REPO @ $REF 克隆）"
   rm -rf "$WS"
   mkdir -p "$WS"
-  git -c url."${GITHUB_MIRROR}".insteadOf="https://github.com/" clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2 \
+  # 优先走 GitHub 加速镜像（镜像/主机都已验证可用），失败再直连
+  MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
+  git clone --depth 1 --branch "$REF" "$MIRROR_URL" "$WS" 2>&1 | tail -2 \
     || git clone --depth 1 --branch "$REF" "$REPO" "$WS" 2>&1 | tail -2
   cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
   chmod +x "$WS/deploy.sh" 2>/dev/null || true
@@ -132,7 +134,7 @@ case "$ACTION" in
     compose ps; exit 0 ;;
   update)
     echo "[deploy] 更新实例 $NAME 的代码（$REF）"
-    git -C "$WS" -c url."${GITHUB_MIRROR}".insteadOf="https://github.com/" pull --ff-only "$REF" 2>&1 | tail -3 \
+    git -C "$WS" -c url."${GITHUB_MIRROR}/".insteadOf="https://github.com/" pull --ff-only "$REF" 2>&1 | tail -3 \
       || git -C "$WS" pull --ff-only "$REF" 2>&1 | tail -3
     cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
     compose up -d
