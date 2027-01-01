@@ -1,0 +1,8 @@
+{
+  "id": "availability",
+  "name": "可用性列表",
+  "version": "1.0.0",
+  "description": "可用模型清单 / 不可用模型清单 / 可用账号清单 / 不可用账号清单 + 立即检测",
+  "entry": "index.js",
+  "ui": "ui.js"
+}

@@ -18,6 +18,7 @@ import { addCredits, chargeUser, creditsLedger } from './credits.js'
 import { effectiveMultiplier, entriesOf, exposedCatalog, findCatalogItem, setModelRate } from './rates.js'
 import { enterInFlight, inFlight, leaveInFlight } from './metrics.js'
 import { relayViaDsh } from './dsh-relay.js'
+import { availabilityOverview, isModelAvailable, probeAvailability, resetAvailability, setModelAvailability, setAccountAvailability } from './availability.js'
 import { isDshModelExposed, setDshModelExposed } from './dsh-exposure.js'
 import { autoDeclareDshModels, deletePublicModel, getPublicModel, listPublicModels, savePublicModel } from './public-models.js'
 import { inhouseMarketView, installInhousePlugin, listInstalledInhouse, removeInhousePlugin, toggleInhousePlugin, updateInhousePlugin } from './inhouse-plugins.js'
@@ -61,6 +62,15 @@ export function blockCheck(username: string, modelId: string, provider: string):
 export function buildApp(): FastifyInstance {
   initSchema()
   const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
+  // 自研插件：异步注册（Fastify 在 ready 前完成），从 DATA_DIR/plugins 加载已启用的插件
+  app.register(async (instance: any) => {
+    try {
+      const { loadInhousePlugins } = await import('./inhouse-loader.js')
+      await loadInhousePlugins(instance)
+    } catch (e: any) {
+      console.error('[inhouse] 插件加载异常:', String(e?.message || e).slice(0, 200))
+    }
+  })
 
   // ---- 健康检查 ----
   app.get('/health', async () => ({
@@ -626,6 +636,161 @@ export function buildApp(): FastifyInstance {
     return { ok: true }
   })
 
+  // ---- DSH 插件配置（settings 表单）与侧边栏 ----
+  const settingsUnavailable = (reply: any) => {
+    reply.code(503)
+    return { error: 'DSH 运行时未就绪或未提供 settings 服务', code: 'dsh_runtime_unavailable' }
+  }
+  const pluginDetail = async (name: string) => {
+    const { isCoreBundle, listBundleInfos, dshProfileDir } = await import('./dsh-host.js')
+    const info = listBundleInfos().find((b) => b.name === name) || null
+    let manifest: any = null
+    try {
+      const mf = path.join(dshProfileDir(), 'node_modules', name, 'package.json')
+      if (fs.existsSync(mf)) manifest = JSON.parse(fs.readFileSync(mf, 'utf8'))
+    } catch { /* ignore */ }
+    let config: any = null
+    try {
+      const { getDshSettings } = await import('./dsh-runtime.js')
+      const st = getDshSettings()
+      if (st?.describe) {
+        const list = st.describe() || []
+        const short = name.replace(/^@[^/]+\//, '')
+        const hit = list.find((d: any) => String(d.ns) === name) || list.find((d: any) => String(d.ns || '').includes(short))
+        if (hit) config = { ns: hit.ns, value: hit.value, schema: hit.schema, revision: hit.revision, autoGenerate: hit.autoGenerate, writable: hit.autoGenerate !== false }
+      }
+    } catch { /* ignore */ }
+    return { name, core: isCoreBundle(name), enabled: info?.enabled !== false, version: info?.version || manifest?.version || '', description: manifest?.description || '', manifest: manifest ? { name: manifest.name, version: manifest.version, description: manifest.description, dependencies: manifest.dependencies, dsh: manifest.dsh } : null, config }
+  }
+  app.get('/api/dsh-host/plugin-detail', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return pluginDetail(String((req.query as any).name || ''))
+  })
+  app.get('/api/dsh-host/plugins/:name/detail', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return pluginDetail(String((req.params as any).name || (req.query as any).name || ''))
+  })
+  const sidebarState = async (name: string, reply: any) => {
+    const { getDshSettings } = await import('./dsh-runtime.js')
+    const st = getDshSettings()
+    if (!st?.describe) return settingsUnavailable(reply)
+    try {
+      const list = st.describe() || []
+      const hit = list.find((d: any) => String(d.ns) === name)
+      if (!hit) return { supported: false, value: false, reason: 'no_settings_section' }
+      const val = hit.value || {}
+      const supported = Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')
+      return { supported, value: supported ? val.sidebarPanel === true : false }
+    } catch (e: any) { reply.code(500); return { error: String(e?.message || e) } }
+  }
+  app.get('/api/dsh-host/plugin-sidebar', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return sidebarState(String((req.query as any).name || ''), reply)
+  })
+  app.get('/api/dsh-host/plugins/:name/sidebar', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return sidebarState(String((req.params as any).name || ''), reply)
+  })
+
+  app.get('/api/dsh-host/config/:ns', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const ns = String((req.params as any).ns || '')
+    const { getDshSettings } = await import('./dsh-runtime.js')
+    const st = getDshSettings()
+    if (!st?.describe) return settingsUnavailable(reply)
+    try {
+      const list = st.describe() || []
+      const hit = list.find((d: any) => String(d.ns) === ns) || list.find((d: any) => String(d.ns || '').toLowerCase() === ns.toLowerCase())
+      if (!hit) { reply.code(404); return { error: `未找到配置节 ${ns}`, code: 'config_not_found' } }
+      return { ns: hit.ns, value: hit.value, schema: hit.schema, revision: hit.revision, autoGenerate: hit.autoGenerate }
+    } catch (e: any) { reply.code(500); return { error: String(e?.message || e) } }
+  })
+
+  const configUpdate = async (ns: string, b: any, reply: any) => {
+    const { getDshSettings } = await import('./dsh-runtime.js')
+    const st = getDshSettings()
+    if (!st?.update) return settingsUnavailable(reply)
+    try {
+      const patch = (b.patch && typeof b.patch === 'object') ? b.patch : {}
+      const rev = b.expectedRevision !== undefined ? Number(b.expectedRevision) : undefined
+      await st.update(ns, patch, rev)
+      let next: any = null
+      try {
+        const list = st.describe() || []
+        const hit = list.find((d: any) => String(d.ns) === ns)
+        if (hit) next = { value: hit.value, revision: hit.revision }
+      } catch { /* ignore */ }
+      return { ok: true, ...(next || {}) }
+    } catch (e: any) {
+      const msg = String(e?.message || e)
+      reply.code(/conflict/i.test(msg) || e?.code === 'SETTINGS_CONFLICT' ? 409 : 400)
+      return { error: msg.slice(0, 400), code: e?.code || 'config_update_failed' }
+    }
+  }
+  app.post('/api/dsh-host/config/:ns', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return configUpdate(String((req.params as any).ns || ''), (req.body || {}) as any, reply)
+  })
+  // 查询参数形式（包名含 / 的配置节如 @scope/pkg 用这个更稳）
+  app.get('/api/dsh-host/config', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const ns = String((req.query as any).ns || '')
+    const { getDshSettings } = await import('./dsh-runtime.js')
+    const st = getDshSettings()
+    if (!st?.describe) return settingsUnavailable(reply)
+    try {
+      const list = st.describe() || []
+      const hit = list.find((d: any) => String(d.ns) === ns)
+      if (!hit) { reply.code(404); return { error: `未找到配置节 ${ns}`, code: 'config_not_found' } }
+      return { ns: hit.ns, value: hit.value, schema: hit.schema, revision: hit.revision, autoGenerate: hit.autoGenerate }
+    } catch (e: any) { reply.code(500); return { error: String(e?.message || e) } }
+  })
+  app.post('/api/dsh-host/config', async (req, reply) => {
+    const bb: any = req.body || {}
+    return configUpdate(String(bb.ns || ''), bb, reply)
+  })
+
+  // ---- 可用性清单（自研插件 availability 的核心实现，插件启用时也注册同一组路由） ----
+  app.get('/api/availability/overview', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    return availabilityOverview()
+  })
+  app.post('/api/availability/probe', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { getDshLlm, dshRuntimeStatus } = await import('./dsh-runtime.js')
+    const llm = getDshLlm()
+    const st = dshRuntimeStatus()
+    if (!llm || st.status !== 'ready') { reply.code(503); return { error: 'DSH 运行时未就绪', code: 'dsh_runtime_unavailable' } }
+    const r = await probeAvailability(llm, st.providers || [], st.models || [])
+    return { ...r, overview: availabilityOverview() }
+  })
+  app.post('/api/availability/reset', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    resetAvailability()
+    return { ok: true, overview: availabilityOverview() }
+  })
+
+  // ---- 自研插件 UI 模块（供前端动态 import 渲染插件自己的面板） ----
+  app.get('/api/inhouse-plugins/:id/ui.js', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const pid = String((req.params as any).id || '').replace(/[^a-zA-Z0-9._-]/g, '')
+    const dir = path.join(settings.dataDir, 'plugins', pid)
+    const ui = path.join(dir, 'ui.js')
+    if (!fs.existsSync(ui)) { reply.code(404); return { error: '该插件没有 ui.js', code: 'ui_not_found' } }
+    return reply.type('text/javascript; charset=utf-8').send(fs.readFileSync(ui, 'utf8'))
+  })
+
   // ---- /v1 网关 ----
   app.get('/v1', async (req) => ({
     service: settings.brandName,
@@ -653,13 +818,13 @@ export function buildApp(): FastifyInstance {
         if (blockCheck(owner, pm.id, first.provider)) continue
         const rt = runtimeModels.find((m: any) => String(m.provider || '') === first.provider && String(m.id || '') === first.model_id)
         seenIds.add(pm.id)
-        data.push({ id: pm.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: pm.name || pm.id, credit_multiplier: effectiveMultiplier(pm.id, owner, doc), context_length: Number(rt?.contextWindow || 128000), max_output_tokens: Number(rt?.maxTokens || 8192) })
+        data.push({ id: pm.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: pm.name || pm.id, credit_multiplier: effectiveMultiplier(pm.id, owner, doc), context_length: Number(rt?.contextWindow || 128000), max_output_tokens: Number(rt?.maxTokens || 8192), input_modalities: ['text', 'image'], output_modalities: ['text'], vision: true })
       }
     } catch { /* ignore */ }
     for (const m of exposedCatalog(doc)) {
       if (seenIds.has(m.id)) continue
       if (blockCheck(owner, m.id, m.provider)) continue
-      data.push({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192 })
+      data.push({ id: m.id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: m.displayName, credit_multiplier: effectiveMultiplier(m.id, owner, doc), context_length: m.contextWindow || 128000, max_output_tokens: m.maxTokens || 8192, input_modalities: Array.isArray(m.input) && m.input.length ? m.input : ['text', 'image'], output_modalities: ['text'], vision: true })
     }
     // 合并内嵌 DSH 运行时已注册的模型（只暴露模型名与倍率，不带供应商字段）
     try {
@@ -673,7 +838,7 @@ export function buildApp(): FastifyInstance {
           if (!id || seen.has(id)) continue
           if (!isDshModelExposed(provider, id)) continue
           seen.add(id)
-          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: effectiveMultiplier(id, owner, doc), context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192) })
+          data.push({ id, object: 'model', created: 1700000000, owned_by: settings.brandName, name: String(m.name || m.title || id), credit_multiplier: effectiveMultiplier(id, owner, doc), context_length: Number(m.contextWindow || m.context_length || 128000), max_output_tokens: Number(m.maxTokens || 8192), input_modalities: Array.isArray(m.input) && m.input.length ? m.input : ['text', 'image'], output_modalities: ['text'], vision: true })
         }
       }
     } catch { /* DSH 运行时不可用不影响 */ }
@@ -702,12 +867,16 @@ export function buildApp(): FastifyInstance {
       const llm = getDshLlm()
       const registered = new Set((st.providers || []).map((p: any) => String(p.id || p.provider || '')))
       let blockCode: string | null = null
-      for (const cand of pub.routes) {
+      // 严格按 routes 顺序从上往下尝试（可用性清单用于展示/探活记录；某候选失败即标 unavailable 并换下一个）
+      const ordered = [...pub.routes]
+      for (const cand of ordered) {
         const blockCand = blockCheck(owner, model, cand.provider) || blockCheck(owner, cand.model_id, cand.provider)
         if (blockCand) { blockCode = blockCand; continue }
         if (st.status !== 'ready' || !llm || !registered.has(cand.provider)) continue
+        const tCand = Date.now()
         const res = await relayViaDsh({ req, reply, llm, route: { provider: cand.provider, model: cand.model_id, platform: cand.provider }, model, body, mult: multPub, owner, vkey, pathname: '/v1/chat/completions', soft: true })
-        if (res && res.ok === false) continue
+        if (res && res.ok === false) { setModelAvailability(cand.provider, cand.model_id, 'unavailable', String(res.error?.message || '上游失败'), Date.now() - tCand); continue }
+        setModelAvailability(cand.provider, cand.model_id, 'available', '', Date.now() - tCand)
         return res
       }
       if (blockCode) { reply.code(403); return { error: { message: `访问被禁止: ${blockCode}`, type: 'permission_error', code: blockCode } } }
@@ -734,7 +903,18 @@ export function buildApp(): FastifyInstance {
     }
     if (dshRoute) {
       const llm = getDshLlm()
-      if (llm) return relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions' })
+      if (llm) {
+        const tSingle = Date.now()
+        const out = await relayViaDsh({ req, reply, llm, route: dshRoute, model, body, mult, owner, vkey, pathname: '/v1/chat/completions', soft: true })
+        if (out && out.ok === false) setModelAvailability(dshRoute.provider, dshRoute.model, 'unavailable', String(out.error?.message || '上游失败'), Date.now() - tSingle)
+        else setModelAvailability(dshRoute.provider, dshRoute.model, 'available', '', Date.now() - tSingle)
+        if (out && out.ok === false) {
+          // 单模型转发：按原样回错误（保持既有行为）
+          reply.code(out.status || 502)
+          return { error: { message: out.error?.message || 'DSH 上游调用失败', type: 'server_error', code: out.error?.code || 'upstream_failed' } }
+        }
+        return out
+      }
     }
     return relayToUpstream(req as any, reply, doc, item, model, body, mult, owner, vkey, '/v1/chat/completions', 'chat')
   })

@@ -1,0 +1,8 @@
+{
+  "id": "monitor",
+  "name": "转发流量监控",
+  "version": "1.0.0",
+  "description": "近 60 秒调用量、Token 速率与最新请求流（基于 requests 表）",
+  "entry": "index.js",
+  "ui": "ui.js"
+}

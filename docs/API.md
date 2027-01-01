@@ -103,3 +103,16 @@
 错误码示例：`invalid_api_key` 401、`insufficient_credits` 402、`user_suspended`/`model_forbidden_for_user`/`provider_forbidden_for_user` 403、`model_not_found` 404、`model_unavailable` 503、`upstream_not_configured` 503、`unsupported_content` 400。
 
 （`/v1/messages/count_tokens`、`/v1/audio/*` 当前**未实现**，请求返回 404。）
+
+### 0.3.0 新增：插件配置 / 侧边栏 / 可用性清单 / 自研插件 UI
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/dsh-host/plugin-detail?name=<包名>` | admin+ | 插件详情：`{name,core,enabled,version,description,manifest,config:{ns,value,schema,revision,autoGenerate}}`（`config` 来自内嵌 DSH `settings.describe()`） |
+| GET | `/api/dsh-host/config?ns=<ns>` / `/api/dsh-host/config/:ns` | admin+ | 读取插件配置节（settings 表单）`{ns,value,schema,revision}`；DSH 未就绪 503 `dsh_runtime_unavailable` |
+| POST | `/api/dsh-host/config` `{ns,patch,expectedRevision?}` / `/api/dsh-host/config/:ns` | admin+ | 写回插件配置（`settings.update`），乐观锁冲突 409 |
+| GET | `/api/dsh-host/plugin-sidebar?name=<包名>` | admin+ | 侧边栏开关：`{supported,value}`（读插件配置 `sidebarPanel` 字段） |
+| GET | `/api/availability/overview` | admin+ | 可用 / 不可用 模型与账号清单 |
+| POST | `/api/availability/probe` | admin+ | 立即检测：对每个 provider `listModels` 探活并写清单 |
+| POST | `/api/availability/reset` | admin+ | 重置清单 |
+| GET | `/api/inhouse-plugins/:id/ui.js` | admin+ | 已安装自研插件的前端面板模块（`export function mount(root, ctx)`） |
+| GET | `/api/plugins/<id>...` | admin+ | 自研插件自己注册的路由（account-hub / account-rotation / availability / monitor） |

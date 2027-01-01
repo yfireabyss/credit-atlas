@@ -1,0 +1,8 @@
+{
+  "id": "account-rotation",
+  "name": "账号轮换策略",
+  "version": "1.0.0",
+  "description": "账号轮换策略配置（优先级 / 权重 / 轮询 / 最久未用）与冷却阈值",
+  "entry": "index.js",
+  "ui": "ui.js"
+}

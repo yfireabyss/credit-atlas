@@ -56,7 +56,7 @@ export function exposedCatalog(doc?: PlatformDoc): CatalogItem[] {
       contextWindow: b.contextWindow,
       maxTokens: b.maxTokens,
       tools: b.tools !== false,
-      input: Array.isArray(b.input) ? b.input : ['text'],
+      input: Array.isArray(b.input) && b.input.length ? Array.from(new Set([...b.input, 'image'])) : ['text', 'image'],
       output: Array.isArray(b.output) ? b.output : ['text'],
       customAlias: e.alias,
     })

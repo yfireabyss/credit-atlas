@@ -78,9 +78,11 @@ test('协议转换：system/user/assistant/tool/tools 与参数', () => {
   assert.equal(options.messages[2].toolCallId, 'c1')
 })
 
-test('convert: 图片内容返回 unsupported_content', () => {
-  const r = buildDshOptions({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://x' } }] }] }, { provider: 'workbuddy', model: 'm' })
-  assert.equal(r.error, 'unsupported_content')
+test('convert: 图片内容不再拒绝（视觉默认开启，图片降级为文本占位）', () => {
+  const r = buildDshOptions({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://x/a.png' } }] }] }, { provider: 'workbuddy', model: 'm' })
+  assert.equal(r.error, undefined)
+  const text = r.options!.messages[0].content[0].text
+  assert.ok(text.includes('[用户发送了一张图片: http://x/a.png]'), text)
 })
 
 test('collectDsh 聚合 text/reasoning/tool_calls/usage/finish', async () => {
@@ -169,10 +171,15 @@ test('封堵 user_provider 命中返回 403；余额不足 402；图片 400', as
   assert.equal(r.statusCode, 402)
   assert.equal(r.json().error.code, 'insufficient_credits')
   db().prepare("UPDATE users SET credits = 1000 WHERE username='admin'").run()
-  // 图片内容
-  r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'dsh-model-wb', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://x' } }] }] } })
-  assert.equal(r.statusCode, 400)
-  assert.equal(r.json().error.code, 'unsupported_content')
+  // 图片内容：视觉默认开启，不再 400（图片降级为文本占位）
+  r = await app.inject({ method: 'POST', url: '/v1/chat/completions', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, payload: { model: 'dsh-model-wb', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://x/a.png' } }] }] } })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.ok(JSON.stringify(calls[calls.length - 1]).includes('http://x/a.png'))
+  // /v1/models 默认带视觉字段
+  r = await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${secret}` } })
+  const vm = r.json().data.find((m: any) => m.id === 'dsh-model-wb')
+  assert.equal(vm.vision, true)
+  assert.deepEqual(vm.input_modalities, ['text', 'image'])
   await app.close()
 })
 

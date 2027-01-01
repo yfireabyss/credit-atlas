@@ -81,6 +81,10 @@ function shell(active) {
   const side = el('<nav class="side"></nav>')
   const main = el('<main class="main"></main>')
   layout.appendChild(side); layout.appendChild(main); root.appendChild(layout)
+  if ((u.role || 'user') === 'admin' || (u.role || 'user') === 'superadmin') {
+    const psb = el('<div id="plugin-sidebar"></div>'); side.appendChild(psb)
+    refreshSidebar()
+  }
   for (const p of PAGES) {
     if (!p.roles.includes(u.role || 'user')) continue
     const b = el(`<button class="${p.id === active ? 'on' : ''}">${esc(p.title)}</button>`)
@@ -365,13 +369,14 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
       const core = p.core || coreBundles.includes(p.name)
       return `<tr><td><code>${esc(p.name)}</code>${core ? ' <span class="badge ok">系统核心</span>' : ''}</td><td>${esc(p.version || '')}</td>
         <td>${core ? '<span class="badge ok">运行中</span>' : (p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge">已停用</span>')}</td>
-        <td>${core
+        <td><button class="btn" data-ds-config="${esc(p.name)}">${core ? '查看配置' : '配置'}</button> ${core
           ? `<button class="btn" disabled title="核心组件不可停用">停用</button> <button class="btn" disabled title="核心组件不可卸载">卸载</button> <span class="muted">核心组件受保护</span>`
           : `<button class="btn" data-ds-toggle="${esc(p.name)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-ds-remove="${esc(p.name)}">卸载</button>`}</td></tr>`
     }).join('')}</tbody></table>` : '<div class="muted">尚未安装插件</div>'
     $('#ds-installed').querySelectorAll('[data-ds-toggle]').forEach((b) => b.onclick = async () => {
       try { await api('/api/dsh-host/plugins/toggle', { method: 'POST', body: { name: b.dataset.dsToggle, enabled: b.dataset.enabled !== '1' } }); toast('已切换（重启运行时后生效）'); loadView() } catch (e) { toast(e.message) }
     })
+    $('#ds-installed').querySelectorAll('[data-ds-config]').forEach((b) => b.onclick = () => openPluginConfig(b.dataset.dsConfig))
     $('#ds-installed').querySelectorAll('[data-ds-remove]').forEach((b) => b.onclick = async () => {
       if (!confirm(`卸载 ${b.dataset.dsRemove}？`)) return
       try { await api('/api/dsh-host/plugins/remove', { method: 'POST', body: { name: b.dataset.dsRemove } }); toast('已卸载'); loadView() } catch (e) { toast(e.message) }
@@ -428,6 +433,95 @@ addPage('dsh-plugins', 'DSH 插件管理', async (main) => {
   $('#ds-refresh').onclick = () => loadMarket(true)
   await loadMarket(false)
 })
+
+// ---------------- 插件配置抽屉（DSH 插件 settings 表单 + 侧边栏开关） ----------------
+async function openPluginConfig(name) {
+  document.querySelectorAll('.drawer-mask').forEach((n) => n.remove())
+  const mask = el(`<div class="drawer-mask" style="position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50;display:flex;justify-content:flex-end">
+    <div class="drawer" style="width:min(620px,96vw);height:100%;overflow:auto;background:#fff;padding:16px;box-sizing:border-box">
+      <div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">插件配置</h2><button class="btn" data-close>关闭</button></div>
+      <div id="dr-body" style="margin-top:10px"><span class="muted">加载中…</span></div></div></div>`)
+  document.body.appendChild(mask)
+  mask.querySelector('[data-close]').onclick = () => mask.remove()
+  mask.addEventListener('click', (e) => { if (e.target === mask) mask.remove() })
+  const body = mask.querySelector('#dr-body')
+  let detail = null
+  try { detail = await api('/api/dsh-host/plugin-detail?name=' + encodeURIComponent(name)) } catch (e) { body.innerHTML = `<div class="muted">读取插件详情失败：${esc(e.message)}</div>`; return }
+  const cfg = detail.config || null
+  const val = (cfg && cfg.value) || {}
+  const schema = (cfg && cfg.schema) || {}
+  const props = schema.properties || {}
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  let html = `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><code>${esc(detail.name)}</code><span class="badge">${esc(detail.version || '')}</span>${detail.core ? '<span class="badge ok">系统核心</span>' : ''}<span class="muted">${esc(detail.description || '')}</span></div></div>`
+  if (!cfg) html += `<div class="muted" style="margin-top:10px">该插件没有可在控制台编辑的配置节（settings 未注册）。</div>`
+  else {
+    const keys = Object.keys(val).length ? Object.keys(val) : Object.keys(props)
+    html += `<div class="card" style="margin-top:10px"><h3 style="margin:0 0 6px;font-size:14px">配置 <code>${esc(cfg.ns)}</code>${cfg.revision !== undefined ? ` <span class="muted">rev ${esc(cfg.revision)}</span>` : ''}</h3>`
+    html += `<div id="dr-rows">${keys.map((k) => {
+      const v = val[k]
+      const isBool = typeof v === 'boolean' || (props[k] && props[k].type === 'boolean')
+      const sval = isObj(v) || Array.isArray(v) ? JSON.stringify(v, null, 2) : String(v ?? '')
+      const ctrl = isBool
+        ? `<input type="checkbox" data-cfgkey="${esc(k)}" ${v ? 'checked' : ''}>`
+        : (isObj(v) || Array.isArray(v) || sval.length > 60
+          ? `<textarea data-cfgkey="${esc(k)}" rows="3" style="width:100%">${esc(sval)}</textarea>`
+          : `<input type="text" data-cfgkey="${esc(k)}" value="${esc(sval)}" style="width:100%">`)
+      return `<div style="margin:6px 0"><label class="muted">${esc(k)}</label>${ctrl}</div>`
+    }).join('')}</div>`
+    html += `<div class="row" style="margin-top:8px"><button class="btn primary" id="dr-save">保存</button><span class="muted" id="dr-msg"></span></div>`
+    if (Object.prototype.hasOwnProperty.call(val, 'sidebarPanel')) {
+      html += `<div class="row" style="margin-top:10px;gap:8px;align-items:center"><label class="muted">显示在侧边栏</label><input type="checkbox" id="dr-sidebar" ${val.sidebarPanel ? 'checked' : ''}><button class="btn" id="dr-sidebar-save">保存侧边栏设置</button></div>`
+    }
+    html += '</div>'
+  }
+  body.innerHTML = html
+  if (cfg) {
+    const save = async () => {
+      const patch = {}
+      body.querySelectorAll('[data-cfgkey]').forEach((inp) => {
+        const k = inp.getAttribute('data-cfgkey'), orig = val[k]
+        if (inp.type === 'checkbox') { patch[k] = inp.checked === true; return }
+        const cur = inp.value
+        if (isObj(orig) || Array.isArray(orig)) {
+          try { patch[k] = JSON.parse(cur || 'null') } catch { patch[k] = orig }
+        } else if (typeof orig === 'number') patch[k] = Number(cur)
+        else patch[k] = cur
+      })
+      try {
+        const r = await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch, expectedRevision: cfg.revision } })
+        $('#dr-msg').textContent = '已保存'; toast('配置已保存');
+        if (r && r.value) { Object.assign(val, r.value) }
+      } catch (e) { $('#dr-msg').textContent = '保存失败：' + e.message; toast(e.message) }
+    }
+    $('#dr-save').onclick = save
+    const sb = $('#dr-sidebar-save')
+    if (sb) sb.onclick = async () => {
+      try {
+        await api('/api/dsh-host/config', { method: 'POST', body: { ns: cfg.ns, patch: { sidebarPanel: $('#dr-sidebar').checked === true } } })
+        toast('侧边栏设置已保存'); refreshSidebar()
+      } catch (e) { toast(e.message) }
+    }
+  }
+}
+
+// 侧边栏：已启用且放在侧边栏的插件入口（点击打开其配置页）
+async function refreshSidebar() {
+  let side = $('#plugin-sidebar')
+  if (!side) return
+  let items = []
+  try {
+    const b = await api('/api/dsh-host/bundles')
+    const plugs = (b.plugins || []).filter((p) => p.enabled && !p.core)
+    for (const p of plugs) {
+      try {
+        const st = await api('/api/dsh-host/plugin-sidebar?name=' + encodeURIComponent(p.name))
+        if (st.supported && st.value) items.push({ name: p.name, label: (p.name || '').replace(/^dsh-connect-/, '').replace(/^dsh-/, '') })
+      } catch {}
+    }
+  } catch {}
+  side.innerHTML = items.length ? `<div class="muted" style="margin:10px 0 4px;font-size:12px">插件侧边栏</div>` + items.map((i) => `<button class="btn" data-sb="${esc(i.name)}" style="display:block;width:100%;margin-bottom:4px;text-align:left">${esc(i.label)}</button>`).join('') : ''
+  side.querySelectorAll('[data-sb]').forEach((b) => b.onclick = () => { location.hash = '#/dsh-plugins'; setTimeout(() => openPluginConfig(b.dataset.sb), 150) })
+}
 
 // ---------------- 自研插件管理器 ----------------
 addPage('inhouse-plugins', '自研插件管理', async (main) => {
@@ -510,6 +604,24 @@ addPage('inhouse-plugins', '自研插件管理', async (main) => {
   }
   $('#ih-remote-refresh').onclick = () => loadRemote(true)
   await loadRemote(false)
+
+  // ---- 已安装自研插件的插件自带 UI 面板（动态 import 其 ui.js，调用 mount） ----
+  const panelsWrap = el('<div id="ih-panels" style="margin-top:14px"></div>')
+  main.appendChild(panelsWrap)
+  const ctx = { api, esc, toast, fmt }
+  for (const p of installed.filter((x) => x.enabled)) {
+    const box = el('<div class="card" style="margin-top:14px" data-ih-panel="' + esc(p.id) + '"><div class="muted" style="margin-bottom:6px">插件面板：' + esc(p.name) + ' <code>' + esc(p.id) + '</code></div><div data-ih-root></div></div>')
+    panelsWrap.appendChild(box)
+    try {
+      const src = await api('/api/inhouse-plugins/' + encodeURIComponent(p.id) + '/ui.js')
+      const url = URL.createObjectURL(new Blob([String(src)], { type: 'text/javascript' }))
+      const mod = await import(/* @vite-ignore */ url)
+      URL.revokeObjectURL(url)
+      if (typeof mod.mount === 'function') await mod.mount(box.querySelector('[data-ih-root]'), ctx)
+    } catch (e) {
+      box.querySelector('[data-ih-root]').innerHTML = '<div class="muted">插件面板加载失败：' + esc(e.message) + '</div>'
+    }
+  }
 })
 
 // ---------------- 路由 ----------------

@@ -1,0 +1,8 @@
+{
+  "id": "account-hub",
+  "name": "账号中枢",
+  "version": "1.0.0",
+  "description": "各平台账号统一入口：账号汇总、启用/健康状态与凭据情况一览",
+  "entry": "index.js",
+  "ui": "ui.js"
+}

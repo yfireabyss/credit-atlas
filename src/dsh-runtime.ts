@@ -31,6 +31,8 @@ export interface DshState {
 let state: DshState = { status: 'idle' }
 let booted: any = null
 let llmRef: any = null
+let ctxRef: any = null
+let settingsRef: any = null
 
 export function dshRuntimeStatus(): DshState {
   return state
@@ -41,6 +43,22 @@ export function getDshLlm(): any {
   return llmRef
 }
 
+/** 取内嵌 DSH 的 cordis ctx（配置/设置接口用）。 */
+export function getDshCtx(): any {
+  return ctxRef
+}
+
+/** 取内嵌 DSH 的 settings 服务（插件配置表单）。 */
+export function getDshSettings(): any {
+  return settingsRef
+}
+
+/** 测试钩子：注入假 settings 服务。 */
+export function __setDshSettingsForTest(s: any): void {
+  settingsRef = s
+  if (s) ctxRef = { get: (k: string) => (k === 'settings' ? s : null) }
+}
+
 /** 测试钩子：注入假 llm 与状态。 */
 export function __setDshLlmForTest(llm: any, next?: Partial<DshState>): void {
   llmRef = llm
@@ -49,6 +67,8 @@ export function __setDshLlmForTest(llm: any, next?: Partial<DshState>): void {
 
 export function __resetDshForTest(): void {
   llmRef = null
+  ctxRef = null
+  settingsRef = null
   state = { status: 'idle' }
 }
 
@@ -228,7 +248,9 @@ export async function startDshRuntime(): Promise<DshState> {
     const b = await pb.runProfile({ environment: snap, profile: 'atlas', patchFiles: [], args: [] })
     booted = b
     const ctx = b.ctx
+    ctxRef = ctx
     llmRef = ctx.get?.('llm') || null
+    settingsRef = ctx.get?.('settings') || null
     state = { status: 'ready', bundles, profileDir, errors: log }
     await refreshDshModels()
     await seedPluginCatalogs(ctx, log)
@@ -244,5 +266,7 @@ export async function stopDshRuntime(): Promise<void> {
   try { await booted?.shutdown?.dispose?.() } catch { /* ignore */ }
   booted = null
   llmRef = null
+  ctxRef = null
+  settingsRef = null
   state = { status: 'idle' }
 }

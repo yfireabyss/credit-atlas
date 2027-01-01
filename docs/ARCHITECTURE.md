@@ -90,3 +90,10 @@
 - 核心保护：`DSH_CORE_BUNDLES = ['@deepseek-ai/dsh-base']` 为内嵌运行时核心，`removeBundle`/`toggleBundle`/`installBundle` 一律拒绝（`core_plugin_protected`）；已装列表返回 `core/enabled/version`。
 - 普通插件支持停用/启用：`POST /api/dsh-host/plugins/toggle` 写入 `profile.dsh.profile.disabledBundles` 并从 `bundles` 移出/恢复，重启运行时生效。
 - 自研插件：新增远程源（`INHOUSE_PLUGINS_REPO`，默认本仓库）——`GET /api/inhouse-market/remote` 用 `git clone --depth 1 --filter=blob:none --sparse` + `sparse-checkout plugins` 拉取 `plugins/`，缓存 `DATA_DIR/cache/inhouse-remote`（TTL 10min，`?refresh=1`）；安装/更新传 `fromRemote: true` 从远程缓存取源。
+
+## 0.3.0 自研插件与转发链路（补充）
+- **4 个内置自研插件**（`plugins/` 目录，Node 版）：`account-hub`（账号中枢）、`account-rotation`（账号轮换策略）、`availability`（可用性列表：可用/不可用模型与账号清单 + 立即检测）、`monitor`（转发流量监控）。每个插件 `plugin.json + index.js（activate）+ ui.js（mount）+ README.md`。
+- **自研插件加载器** `src/inhouse-loader.ts`：启动时扫描 `DATA_DIR/plugins/<id>/`（由自研插件管理器安装），加载已启用插件的 `index.js` 并调 `activate(ctx)` 注册路由；ctx 提供 `registerRoute / db / settings / helpers（requireAdmin、availability、dsh、platform）`。前端「自研插件管理」页对已安装且启用的插件动态 `import('/api/inhouse-plugins/<id>/ui.js')` 并 `mount(root, ctx)` 渲染其面板。
+- **可用模型清单**：`model_availability` / `account_availability` 表（`src/availability.ts`）。`/v1/chat/completions` 转发成功把候选标 available、失败标 unavailable（带原因/耗时）；「立即检测」对每个 provider listModels 刷状态。
+- **视觉默认开启**：`/v1/models` 每个模型带 `input_modalities:['text','image']`、`vision:true`；`dsh-relay` 的 `image_url` 不再 400，图片降级为可读文本占位（`[用户发送了一张图片: <url>]`）。
+- **转发不加平台头**：`dsh-relay` 只做字段映射（OpenAI → DSH `llm.stream` options），不设置任何 HTTP 头；上游请求头由 DSH 适配器按其上游协议生成。

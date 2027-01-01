@@ -68,3 +68,10 @@ DSH 兼容插件（官方市场模型接入类）由另一套「DSH 插件管理
 
 > 内核自带能力（网关、模型管理、用户/积分、封堵、Wiki、监控、两套插件管理器等）位于 `src/` 核心，不属于自研插件目录。
 > 后续新增自研插件时，请按本规范在 `plugins/<插件id>/` 提交 `plugin.json`、源码与 `README.md`，并在上表登记。
+
+## 0.3.0 自研插件新约定（Node 版）
+- 目录：`plugins/<id>/{plugin.json,index.js,ui.js,README.md}`。
+- 后端 `index.js`：`export function activate(ctx)`；`ctx = { app, registerRoute(method, path, handler), db, settings, pluginId, meta, helpers }`；`helpers.requireAdmin(req, reply)` 做管理员校验；`helpers.availability / helpers.dsh / helpers.platform` 可用。
+- 前端 `ui.js`：`export function mount(root, ctx)`；`ctx = { api, esc, toast, fmt }`；由前端动态 import 后挂载。
+- 已安装（`DATA_DIR/plugins/<id>/`）且 `enabled=1` 的插件在进程启动时加载；停用/卸载后重启生效。
+- 当前内置 4 个：`account-hub` / `account-rotation` / `availability` / `monitor`。

@@ -145,6 +145,28 @@ export function initSchema(): void {
     cache_read INTEGER NOT NULL DEFAULT 0,
     cache_write INTEGER NOT NULL DEFAULT 0
   )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS model_availability (
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'available',
+    reason TEXT NOT NULL DEFAULT '',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (provider, model_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS account_availability (
+    platform TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'available',
+    reason TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (platform, account_id)
+  )`)
+  d.exec(`CREATE TABLE IF NOT EXISTS rotation_config (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`)
   d.exec(`CREATE TABLE IF NOT EXISTS state_entries (
     section TEXT NOT NULL,
     entry_key TEXT NOT NULL,

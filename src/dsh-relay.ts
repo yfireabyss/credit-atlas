@@ -32,22 +32,37 @@ function textOfPart(p: any): string | null {
   return null
 }
 
-function contentText(content: any): { text: string; hasImage: boolean; unsupported: boolean } {
-  if (typeof content === 'string') return { text: content, hasImage: false, unsupported: false }
-  if (!Array.isArray(content)) return { text: content == null ? '' : String(content), hasImage: false, unsupported: false }
+function imagePlaceholder(part: any): string {
+  const url = part?.image_url?.url || part?.image_url || part?.url || part?.source?.url || ''
+  const u = String(url || '')
+  if (!u) return '[用户发送了一张图片（未提供可解析地址）]'
+  if (u.startsWith('data:')) {
+    const mime = (u.match(/^data:([^;]+);/) || [])[1] || 'image'
+    return `[用户发送了一张图片（内联 ${mime}，base64 ${Math.round(u.length * 0.75 / 1024)}KB）]`
+  }
+  return `[用户发送了一张图片: ${u}]`
+}
+
+function contentText(content: any): { text: string; hasImage: boolean; unsupported: boolean; imageCount: number } {
+  if (typeof content === 'string') return { text: content, hasImage: false, unsupported: false, imageCount: 0 }
+  if (!Array.isArray(content)) return { text: content == null ? '' : String(content), hasImage: false, unsupported: false, imageCount: 0 }
   let text = ''
   let hasImage = false
   let unsupported = false
+  let imageCount = 0
   for (const part of content) {
     if (part && typeof part === 'object' && (part.type === 'image_url' || part.type === 'image' || part.type === 'input_image')) {
       hasImage = true
+      imageCount++
+      // 视觉降级：把图片转为可读文本说明，保证带图请求不被拒（默认声明模型带视觉）
+      text += imagePlaceholder(part)
       continue
     }
     const t = textOfPart(part)
     if (t !== null) { text += t; continue }
     unsupported = true
   }
-  return { text, hasImage, unsupported }
+  return { text, hasImage, unsupported, imageCount }
 }
 
 /** OpenAI messages → DSH RequestMessage[]（同步纯函数，不触碰 llm）。 */
@@ -59,13 +74,11 @@ export function convertOpenAiRequest(body: any, route: DshRoute): Converted {
     const role = String(m?.role || 'user')
     if (role === 'system' || role === 'developer') {
       const c = contentText(m?.content)
-      if (c.hasImage) { unsupported = 'unsupported_content'; break }
       if (c.text) systems.push(c.text)
       continue
     }
     if (role === 'user') {
       const c = contentText(m?.content)
-      if (c.hasImage) { unsupported = 'unsupported_content'; break }
       messages.push({ role: 'user', content: [{ type: 'text', text: c.text }] })
       continue
     }
@@ -105,7 +118,6 @@ export function convertOpenAiRequest(body: any, route: DshRoute): Converted {
     }
     // 未知角色按用户消息处理
     const c = contentText(m?.content)
-    if (c.hasImage) { unsupported = 'unsupported_content'; break }
     messages.push({ role: 'user', content: [{ type: 'text', text: c.text }] })
   }
   const tools: any[] = []
