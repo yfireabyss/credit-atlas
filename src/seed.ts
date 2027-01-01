@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import { db, nowIso } from './db.js'
 import { settings } from './config.js'
+import { getUser, setPassword, verifyPassword } from './security.js'
 
 export function ensureSeed(): void {
   const d = db()
@@ -28,6 +29,7 @@ export function ensureSeed(): void {
         .run(settings.adminUser, salt, hash, 120000, 'superadmin', '', 0, 1, 0, 0, 0, nowIso(), nowIso())
     }
   }
+  ensureConfiguredAdmin()
   // Wiki 内置页面（幂等 upsert）
   const wikiCount = (d.prepare('SELECT COUNT(*) AS n FROM wiki_pages').get() as any).n as number
   if (!wikiCount) seedWiki()
@@ -46,4 +48,30 @@ function seedWiki(): void {
   ]
   const ins = d.prepare('INSERT INTO wiki_pages (slug, title, content, visibility, ord, updated_at) VALUES (?,?,?,?,?,?)')
   for (const [slug, title, visibility, content, ord] of pages) ins.run(slug, title, content, visibility, ord, nowIso())
+}
+
+/**
+ * 让 .env 里的管理员账号在库里始终可用（部署后改口令/改用户名，无需手工改库）：
+ * - 配置的用户名不存在，且库里只有自动建的默认 superadmin（口令仍是默认值）→ 重命名并设置口令；
+ * - 配置的用户名存在，但口令与 .env 不一致 → 重置为 .env 口令（.env 是唯一真源）。
+ */
+export function ensureConfiguredAdmin(): void {
+  const d = db()
+  const name = String(settings.adminUser || '').trim()
+  const pass = String(settings.adminPass || '')
+  if (!name || !pass) return
+  const target = getUser(name)
+  if (target) {
+    if (!verifyPassword(pass, target as any)) {
+      setPassword(name, pass)
+      d.prepare("UPDATE users SET role='superadmin', disabled=0, allow_web_login=1, updated_at=? WHERE username=?").run(nowIso(), name)
+    }
+    return
+  }
+  const rows = d.prepare('SELECT username, role FROM users').all() as any[]
+  if (rows.length !== 1) return
+  const only = rows[0]
+  if (only.role !== 'superadmin' || only.username !== 'admin') return
+  d.prepare('UPDATE users SET username=?, updated_at=? WHERE username=?').run(name, nowIso(), only.username)
+  setPassword(name, pass)
 }

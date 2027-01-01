@@ -74,6 +74,31 @@ if [ ! -d "$WS/.git" ]; then
   chmod +x "$WS/deploy.sh" 2>/dev/null || true
 fi
 
+# ---------- 实例环境变量（先加载，再据此生成 compose，保证容器拿到真实口令） ----------
+ENV_FILE="$DEPLOY_DIR/.env"
+if [ ! -f "$ENV_FILE" ]; then
+  cat > "$ENV_FILE" <<EOF
+ADMIN_USER="${ADMIN_USER:-admin}"
+ADMIN_PASS="${ADMIN_PASS:-$(openssl rand -base64 18 | tr -d '/+=')}"
+JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
+BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
+BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
+NPM_REGISTRY="${NPM_REGISTRY}"
+GITHUB_MIRROR="${GITHUB_MIRROR}"
+DSH_VERSION="${DSH_VERSION}"
+EOF
+  chmod 600 "$ENV_FILE"
+  echo "[deploy] 已生成实例环境变量文件：$ENV_FILE（请修改 ADMIN_PASS）"
+fi
+set -a; . "$ENV_FILE"; set +a
+ADMIN_USER="${ADMIN_USER:-admin}"
+ADMIN_PASS="${ADMIN_PASS:-change-me-please}"
+JWT_SECRET="${JWT_SECRET:-please-change-this-secret}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}"
+BRAND_NAME="${BRAND_NAME:-Atlas Gateway}"
+BRAND_TAGLINE="${BRAND_TAGLINE:-统一账号与模型控制台}"
+
 # 运行时用 compose 模板生成实例专属 compose（端口、数据目录、镜像各自独立）
 mkdir -p "$DEPLOY_DIR"
 cat > "$COMPOSE_FILE" <<EOF
@@ -154,25 +179,6 @@ if [ "$REBUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     --build-arg "APT_MIRROR=$APT_MIRROR" \
     -t "$IMAGE" "$ROOT"
 fi
-
-# ---------- 首次生成的实例环境变量 ----------
-ENV_FILE="$DEPLOY_DIR/.env"
-if [ ! -f "$ENV_FILE" ]; then
-  cat > "$ENV_FILE" <<EOF
-ADMIN_USER=${ADMIN_USER:-admin}
-ADMIN_PASS=${ADMIN_PASS:-$(openssl rand -base64 18 | tr -d '/+=')}
-JWT_SECRET=${JWT_SECRET:-$(openssl rand -hex 32)}
-PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}}
-BRAND_NAME=${BRAND_NAME:-Atlas Gateway}
-BRAND_TAGLINE=${BRAND_TAGLINE:-统一账号与模型控制台}
-NPM_REGISTRY=${NPM_REGISTRY}
-GITHUB_MIRROR=${GITHUB_MIRROR}
-DSH_VERSION=${DSH_VERSION}
-EOF
-  chmod 600 "$ENV_FILE"
-  echo "[deploy] 已生成实例环境变量文件：$ENV_FILE（请修改 ADMIN_PASS）"
-fi
-set -a; . "$ENV_FILE"; set +a
 
 compose up -d
 echo "[deploy] 实例 $NAME 已启动：容器 $CONTAINER，端口 ${BIND_ADDR}:${PORT}"
