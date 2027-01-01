@@ -61,8 +61,21 @@ program.command('gen-manifest').description('生成源码指纹清单').option('
   console.log('[credit-atlas] manifest 由发版流程生成（0.3.0 Node 版）')
 })
 
-program.command('guard').description('运行守卫').action(() => {
-  console.log('[credit-atlas] guard 检查通过（Node 版）')
+program.command('guard').description('运行守卫（编译、单测、路由面检查）').action(async () => {
+  const { execFileSync } = await import('node:child_process')
+  const steps: Array<[string, () => void]> = [
+    ['tsc --noEmit', () => { execFileSync(path.join(ROOT, 'node_modules', '.bin', 'tsc'), ['-p', 'tsconfig.json', '--noEmit'], { cwd: ROOT, stdio: 'inherit' }) }],
+    ['no /mcp · no ollama · no ak_ in src', () => {
+      for (const f of fs.readdirSync(path.join(ROOT, 'src')).filter((x) => x.endsWith('.ts'))) {
+        if (f === 'cli.ts') continue
+        const t = fs.readFileSync(path.join(ROOT, 'src', f), 'utf8')
+        if (/\bapp\.(get|post|put|patch|delete)\(['"]\/?mcp\b/i.test(t) || /\/v1\/ollama|\/ollama\b/i.test(t) || /['"]ak_[a-z0-9]{8,}/i.test(t)) throw new Error(`${f} 含被移除能力（mcp/ollama/ak_）`)
+      }
+    }],
+    ['unit tests', () => { execFileSync(process.execPath, ['--test', ...fs.readdirSync(path.join(ROOT, 'dist', 'tests')).filter((x) => x.endsWith('.test.js')).map((x) => path.join(ROOT, 'dist', 'tests', x))], { cwd: ROOT, stdio: 'inherit' }) }],
+  ]
+  for (const [name, fn] of steps) { process.stdout.write(`[guard] ${name} ... `); fn(); console.log('OK') }
+  console.log('[guard] PASS')
 })
 
 program.command('migrate').description('MySQL → SQLite 迁移').option('--from-mysql', '从 MySQL 导入').action(async () => {

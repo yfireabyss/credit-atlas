@@ -329,6 +329,12 @@ export function buildApp(): FastifyInstance {
     const { listBundles } = await import('./dsh-host.js')
     return { bundles: listBundles() }
   })
+  app.get('/api/dsh-host/plugins', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const { listBundles } = await import('./dsh-host.js')
+    return { plugins: listBundles(), bundles: listBundles() }
+  })
   app.post('/api/dsh-host/install', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
@@ -338,7 +344,23 @@ export function buildApp(): FastifyInstance {
     if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
     return { ok: true }
   })
+  app.post('/api/dsh-host/plugins/install', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { installBundle } = await import('./dsh-host.js')
+    const r = installBundle(String(b.name || ''))
+    if (!r.ok) { reply.code(400); return { error: r.error || '安装失败' } }
+    return { ok: true }
+  })
   app.post('/api/dsh-host/remove', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const b = (req.body || {}) as any
+    const { removeBundle } = await import('./dsh-host.js')
+    return removeBundle(String(b.name || ''))
+  })
+  app.post('/api/dsh-host/plugins/remove', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
     const b = (req.body || {}) as any

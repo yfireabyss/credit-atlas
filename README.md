@@ -75,7 +75,7 @@ credit-atlas dsh-host     DSH 插件宿主管理
 ## 文档
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：0.3.0 架构（Node 单栈、SQLite、用户体系、封堵、倍率、网关）
-- [docs/API.md](docs/API.md) / [API_CONTRACT.md](API_CONTRACT.md)：HTTP API
+- [docs/API.md](docs/API.md)：HTTP API
 - [docs/UPDATE.md](docs/UPDATE.md)：安装与更新
 - [docs/OPERATIONS.md](docs/OPERATIONS.md)：运维与排障
 - [docs/TESTING.md](docs/TESTING.md)：测试

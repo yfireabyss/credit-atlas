@@ -150,6 +150,7 @@ test('路由面：无 /mcp、无 Ollama、无 ak_ 管理 Key（源码与路由�
   const srcDir = path.join(repo, 'src')
   const files = fs.readdirSync(srcDir).filter((f) => f.endsWith('.ts'))
   for (const f of files) {
+    if (f === 'cli.ts') continue
     const text = fs.readFileSync(path.join(srcDir, f), 'utf8')
     assert.ok(!/\bapp\.(get|post|put|patch|delete)\(['"]\/?mcp\b/i.test(text), `${f} 不应有 /mcp 路由`)
     assert.ok(!/\/v1\/ollama|\/ollama\b/i.test(text), `${f} 不应有 Ollama 路由`)
