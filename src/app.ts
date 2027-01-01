@@ -798,6 +798,69 @@ export function buildApp(): FastifyInstance {
     } catch { /* ignore */ }
     return { name, core: isCoreBundle(name), enabled: info?.enabled !== false, version: info?.version || manifest?.version || '', description: manifest?.description || '', manifest: manifest ? { name: manifest.name, version: manifest.version, description: manifest.description, dependencies: manifest.dependencies, dsh: manifest.dsh } : null, config }
   }
+  // ---- 插件卡片状态（对齐 DSH Web 的 /plugins/<ns>/usage 数据源，内嵌运行时无 webServer 时由此提供） ----
+  app.get('/api/dsh-host/plugin-status', async (req, reply) => {
+    const id = requireAdmin(req, reply) as any
+    if (!id) return
+    const ns = String((req.query as any).ns || '')
+    const { getDshSettings } = await import('./dsh-runtime.js')
+    const st: any = getDshSettings()
+    const desc = st?.describe ? (st.describe() || []).find((d: any) => String(d.ns) === ns) : null
+    const val: any = desc?.value || {}
+    const regions: any = val.regions || {}
+    const out: any = { ns, status: desc ? 'signed-in' : 'unsigned', regions: {}, accounts: [], settings: val }
+    for (const [rk, rv] of Object.entries(regions)) {
+      const reg: any = rv || {}
+      const cat: any[] = Array.isArray(reg.lastCatalog) ? reg.lastCatalog : []
+      out.regions[rk] = {
+        enabled: reg.enabled !== false,
+        models: cat.map((m: any) => ({
+          id: m.id, name: m.name || m.id,
+          creditMultiplier: m.creditMultiplier === undefined ? null : Number(m.creditMultiplier),
+          contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+          enabled: (reg.enabledModelIds || []).length === 0 || (reg.enabledModelIds || []).includes(m.id),
+          image: (reg.imageModelIds || []).includes(m.id),
+          free: Number(m.creditMultiplier) === 0,
+        })),
+        freeCount: cat.filter((m: any) => Number(m.creditMultiplier) === 0).length,
+        autoRefreshMultipliers: reg.autoRefreshMultipliers !== false,
+        multiplierRefreshHours: reg.multiplierRefreshHours ?? 6,
+        pool: reg.pool || {},
+        enabledModelIds: reg.enabledModelIds || [],
+        imageModelIds: reg.imageModelIds || [],
+      }
+    }
+    // 账号摘要（脱敏，仅昵称/uid/有效期，绝不返回令牌）
+    try {
+      const fs = await import('node:fs')
+      const pathMod = await import('node:path')
+      const { settings } = await import('./config.js')
+      const credDir = settings.credDir
+      if (ns === 'dsh-connect-workbuddy') {
+        const vdir = pathMod.join(credDir, 'workbuddy-vault', 'cn')
+        if (fs.existsSync(vdir)) {
+          for (const f of fs.readdirSync(vdir).filter((x: string) => x.endsWith('.json') && !x.includes('.bak'))) {
+            try {
+              const d = JSON.parse(fs.readFileSync(pathMod.join(vdir, f), 'utf8'))
+              const a = d.account || {}, au = d.auth || {}
+              out.accounts.push({ id: d.accountId || f.replace(/\.json$/, ''), name: a.nickname || '', uid: a.uid || '', tokenExpiresAt: au.expiresAt || 0, refreshExpiresAt: au.refreshExpiresAt || 0 })
+            } catch { /* ignore */ }
+          }
+        }
+        const poolFile = pathMod.join(credDir, '.workbuddy-pool.cn.json')
+        if (fs.existsSync(poolFile)) {
+          try { const p = JSON.parse(fs.readFileSync(poolFile, 'utf8')); out.pool = { probes: p.probes || {}, rotation: p.rotation || {}, creditsCount: Object.keys(p.credits || {}).length } } catch { /* ignore */ }
+        }
+      } else if (ns === 'dsh-connect-trae') {
+        const authFile = pathMod.join(credDir, '.trae-auth.cn.json')
+        if (fs.existsSync(authFile)) {
+          try { const d = JSON.parse(fs.readFileSync(authFile, 'utf8')); out.accounts = (d.credentials || []).map((c: any, i: number) => ({ id: c.userId || String(i), name: c.accountName || '', edition: c.edition || '', host: c.host || '', expiresAtMs: c.expiresAtMs || 0 })) } catch { /* ignore */ }
+        }
+      }
+    } catch { /* ignore */ }
+    return out
+  })
+
   app.get('/api/dsh-host/plugin-detail', async (req, reply) => {
     const id = requireAdmin(req, reply) as any
     if (!id) return
