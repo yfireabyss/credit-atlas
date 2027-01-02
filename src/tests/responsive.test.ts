@@ -40,3 +40,11 @@ test('移动端弹窗全屏与安全区', () => {
   assert.match(css, /\.modal-box\{width:100%!important;max-width:100%!important;height:100dvh/)
   assert.match(css, /env\(safe-area-inset-bottom,0px\)/)
 })
+
+test('移动端底部导航/更多抽屉/卡片视图脚本就位', () => {
+  const mobile = fs.readFileSync('frontend/js/mobile.js', 'utf8')
+  for (const t of ['PRIMARY_SPLIT', 'openMoreDrawer', 'mb-drawer', 'cards-view', 'mb-scene']) assert.ok(mobile.includes(t), t)
+  const css = fs.readFileSync('frontend/style.css', 'utf8')
+  for (const t of ['.mb-bar{display:flex', '.mb-drawer-mask{display:flex', '.cols-2{grid-template-columns:1fr!important}', 'body.cards-view .tab-pane table[data-cards="on"] thead{display:none}']) assert.ok(css.includes(t), t)
+  assert.ok(fs.existsSync('scripts/e2e-mobile.mjs'))
+})

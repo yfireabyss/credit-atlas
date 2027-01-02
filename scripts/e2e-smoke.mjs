@@ -36,6 +36,7 @@ try {
   for (let i = 0; i < 40; i++) { try { await fetch(`http://127.0.0.1:${PORT}/json`); break } catch { await sleep(250) } }
   c = await cdp()
   await c.send('Page.enable'); await c.send('Runtime.enable')
+  await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await c.send('Page.navigate', { url: BASE + '/?e2e=' + Date.now() })
   await waitFor(`!!document.querySelector('#lg-p')`, 10000)
   check('登录页密码框可编辑', await c.evalJs(`(() => { const p=document.querySelector('#lg-p'); return !!p && !p.disabled && document.elementFromPoint(p.getBoundingClientRect().x+10,p.getBoundingClientRect().y+10)===p })()`))

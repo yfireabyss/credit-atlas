@@ -24,3 +24,8 @@ node --test dist/tests/*.test.js
 - 参考来源：Vant Grid/Tabbar 语义（youzan/vant）、vue-pure-admin 的 deviceDetection/isMobile 移动端布局切换。
 - ≤1100px 平板收窄侧栏；≤900px 抽屉侧栏+遮罩、底部导航栏（当前顶级下主要页面+更多）、顶部场景条、弹窗全屏、宽表横滚；≤520px 两列 KPI、卡片视图（宽表自动转卡片，td[data-label]）。
 - 契约测试：responsive.test.ts（6 项）+ frontend-contract 新增 1 项，总计 107/107 PASS。
+
+## 0.4.1 移动端 e2e（`scripts/e2e-mobile.mjs`，21 项）
+运行：`CHROME_BIN=/usr/bin/microsoft-edge node scripts/e2e-mobile.mjs`（CDP + Emulation 模拟 390×844 / 768×1024 / 1024×768 视口）。
+覆盖：手机登录页可输入密码、登录进入控制台、三视口无横向溢出、底部 Tabbar 4 项、场景条当前顶级、手机端隐藏桌面标签条、仪表盘两栏折叠单列、平板竖屏抽屉导航、平板横屏桌面侧栏+底栏隐藏、顶级切换（网关运行→账号与访问）、底栏随分组更新、底栏进入用户页、更多抽屉按分组宫格、抽屉点选进 API Key 管理、卡片视图宽表转卡片（td[data-label]）、卡片视图无溢出、场景条打开抽屉侧栏、选择顶级后自动收起、手机弹窗接近全屏。
+桌面 `scripts/e2e-smoke.mjs` 现固定 1440×900 视口运行。
