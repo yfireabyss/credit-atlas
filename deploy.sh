@@ -34,6 +34,7 @@ REPO_SLUG="${ATLAS_REPO_SLUG:-yfireabyss/credit-atlas}"
 REPO="${ATLAS_REPO:-https://github.com/${REPO_SLUG}.git}"
 GITHUB_BASE="${ATLAS_GITHUB_BASE:-https://github.com/${REPO_SLUG}}"
 GITHUB_MIRROR="${GITHUB_MIRROR:-}"
+PROXY="${ATLAS_PROXY:-${HTTPS_PROXY:-${https_proxy:-}}}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-3}"
@@ -115,22 +116,39 @@ DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
 mkdir -p "$DEPLOY_DIR" "$RELEASES" "$DATA_DIR"
 
 # ---------- 工具 ----------
+# 代理策略：优先使用 ATLAS_PROXY / HTTPS_PROXY；直连 GitHub 不可达且本机有 7897 代理时自动启用
+PROXY_ARGS=()
+if [ -z "$PROXY" ]; then
+  if ! curl -sI -m 5 -o /dev/null "https://github.com" 2>/dev/null; then
+    if (exec 3<>/dev/tcp/127.0.0.1/7897) 2>/dev/null; then exec 3<&- 3>&-; PROXY="http://127.0.0.1:7897"; fi
+  fi
+fi
+[ -n "$PROXY" ] && PROXY_ARGS=(-x "$PROXY")
+curl_gh() {  # 统一走 GitHub（含代理）；失败时再试 gh-proxy 镜像
+  if curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 "${PROXY_ARGS[@]}" "$@" 2>/dev/null; then return 0; fi
+  local url="" out=""
+  local prev=""
+  for a in "$@"; do
+    case "$a" in -o) prev="-o" ;; *) if [ "$prev" = "-o" ]; then out="$a"; prev=""; else case "$a" in http*) url="$a" ;; esac; fi ;; esac
+  done
+  if [ -n "$GITHUB_MIRROR" ] && [ -n "$url" ]; then
+    local u2="${GITHUB_MIRROR%/}/${url#https://}"
+    curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 -o "$out" "$u2" 2>/dev/null && return 0
+  fi
+  return 1
+}
 fetch_url() {  # $1=url $2=output
   local url="$1" out="$2" i
   for i in 1 2 3; do
-    if curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 -o "$out" "$url" 2>/dev/null; then return 0; fi
-    if [ -n "$GITHUB_MIRROR" ]; then
-      local u2="${GITHUB_MIRROR%/}/${url#https://}"
-      if curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 -o "$out" "$u2" 2>/dev/null; then return 0; fi
-    fi
-    sleep 1
+    if curl_gh -o "$out" "$url"; then return 0; fi
+    sleep 2
   done
   return 1
 }
 resolve_latest_tag() {
-  local eff
-  eff="$(curl -sIL --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "$GITHUB_BASE/releases/latest" 2>/dev/null || true)"
-  local tag="${eff##*/}"
+  local eff tag
+  eff="$(curl -sIL --connect-timeout 10 --max-time 30 "${PROXY_ARGS[@]}" -o /dev/null -w '%{url_effective}' "$GITHUB_BASE/releases/latest" 2>/dev/null || true)"
+  tag="${eff##*/}"
   case "$tag" in v[0-9]*) echo "$tag"; return 0 ;; esac
   if [ -n "$GITHUB_MIRROR" ]; then
     eff="$(curl -sIL --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "${GITHUB_MIRROR%/}/${GITHUB_BASE#https://}/releases/latest" 2>/dev/null || true)"
@@ -208,7 +226,7 @@ install_release() {  # $1=tag  → 下载/校验/解压，输出 release 目录�
   local tag="$1" ver="${1#v}" work sha expected sha_tmpl
   work="$RELEASES/.tmp-$tag-$$"
   rm -rf "$work"; mkdir -p "$work"
-  log "下载 Release $tag 资产（$GITHUB_BASE/releases/download/$tag）…"
+  log "下载 Release $tag 资产（$GITHUB_BASE/releases/download/$tag）${PROXY:+（代理 $PROXY）}…"
   fetch_url "$GITHUB_BASE/releases/download/$tag/release.json" "$work/release.json" || { rm -rf "$work"; die "下载 release.json 失败"; }
   fetch_url "$GITHUB_BASE/releases/download/$tag/SHA256SUMS" "$work/SHA256SUMS" || { rm -rf "$work"; die "下载 SHA256SUMS 失败"; }
   local asset

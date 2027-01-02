@@ -1,6 +1,6 @@
 {
   "name": "credit-atlas",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Credit Atlas 统一账号与模型控制台（Node.js 单栈；0.3.0）",
   "type": "module",
   "license": "MIT",
