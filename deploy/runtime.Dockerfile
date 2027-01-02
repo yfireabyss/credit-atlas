@@ -12,6 +12,8 @@ FROM node:24-slim
 ARG NPM_REGISTRY
 ARG GITHUB_MIRROR
 ARG DSH_VERSION
+ARG APT_MIRROR
+ARG APT_SECURITY_MIRROR
 ENV NODE_ENV=production \
     PORT=3100 \
     HOST=0.0.0.0 \
@@ -23,8 +25,8 @@ RUN set -eux; \
     APT_MIRROR_HTTP="$(echo "${APT_MIRROR}" | sed 's#^https://#http://#')"; \
     APT_SECURITY_HTTP="$(echo "${APT_SECURITY_MIRROR}" | sed 's#^https://#http://#')"; \
     sed -i "s|http://deb.debian.org/debian-security|${APT_SECURITY_HTTP}|g; s|http://deb.debian.org/debian|${APT_MIRROR_HTTP}|g; s|https://deb.debian.org/debian-security|${APT_SECURITY_HTTP}|g; s|https://deb.debian.org/debian|${APT_MIRROR_HTTP}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
-    apt-get -o Acquire::Retries=3 update; \
-    apt-get install -y --no-install-recommends ca-certificates bash git; \
+    apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update; \
+    apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends ca-certificates bash git; \
     rm -rf /var/lib/apt/lists/*; \
     npm config set registry "${NPM_REGISTRY}"; \
     git config --global --add safe.directory '*'

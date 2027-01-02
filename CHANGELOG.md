@@ -1,5 +1,10 @@
 # 变更记录
 
+## [0.4.3] - 2027-01-02
+
+### 运行时镜像构建修正
+- `deploy/runtime.Dockerfile` 第二阶段重新声明 `ARG APT_MIRROR/APT_SECURITY_MIRROR`（否则构建参数为空导致 sources 格式错误），apt 强制 IPv4 并重试；t430 实测 apt 层 13s 完成。
+
 ## [0.4.2] - 2027-01-02
 
 ### 运行时镜像构建可靠性
