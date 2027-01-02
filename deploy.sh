@@ -328,6 +328,13 @@ EOFJSON
       compose up -d >/dev/null 2>&1 || true
       exit 1
     fi
+    # 7) 若仓库里的 deploy.sh 更新了：同步到外层并重跑一遍（用新模板重建 compose，避免旧脚本覆盖稳定性配置）
+    if [ -f "$WS/deploy.sh" ] && ! cmp -s "$WS/deploy.sh" "$ROOT/deploy.sh" && [ "${ATLAS_UPDATE_REEXEC:-0}" != "1" ]; then
+      cp "$WS/deploy.sh" "$ROOT/deploy.sh" && chmod +x "$ROOT/deploy.sh" 2>/dev/null || true
+      echo "[deploy] 检测到 deploy.sh 更新，使用新脚本重建实例配置 …"
+      ATLAS_UPDATE_REEXEC=1 bash "$ROOT/deploy.sh" --name "$NAME" --port "$PORT" --update || { echo "[deploy] 新脚本执行失败，已保留当前代码提交 $NEW_SHA" >&2; exit 1; }
+      exit 0
+    fi
     echo "[deploy] 更新完成：$OLD_SHA → $NEW_SHA（data/ 未改动，快照 $SNAP_DIR）"
     compose ps
     exit 0 ;;
