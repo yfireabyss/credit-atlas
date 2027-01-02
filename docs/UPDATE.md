@@ -134,3 +134,11 @@ journalctl -u atlas-update-check.service -n 20
 ```
 
 定时器只做只读检查并写日志；如需自动更新，把 service 的 `ExecStart` 改为 `/home/fireabyss/31-Projects/credit-atlas/deploy.sh --update`（会自动过健康门禁并失败回滚）。
+
+## 9. 网络与代理（部署机侧）
+
+- `deploy.sh` 下载 Release 资产时：优先 `ATLAS_PROXY`，其次环境变量 `HTTPS_PROXY` / `https_proxy`；两者都没设时先直连探测 `https://github.com`，不可达且本机 `127.0.0.1:7897`（Clash Verge mixed-port）可连则自动启用该代理。
+- 直连 GitHub 失败时自动回退到 `GITHUB_MIRROR`（默认空；可在 `.env` 里设置 `GITHUB_MIRROR=https://gh-proxy.com/https://github.com/`）。
+- `resolve_latest_tag()` 用 `https://github.com/<repo>/releases/latest` 的 302 `Location` 解析最新 tag，不消耗 GitHub API 配额。
+- 运行时镜像构建参数 `APT_MIRROR` / `APT_SECURITY_MIRROR` 默认阿里云、apt 强制 IPv4；`NPM_REGISTRY` 默认 npmmirror。
+- 注意：`runtimeKey` 由 `package-lock.json + deploy/runtime.Dockerfile + DSH_VERSION` 决定；只改业务代码/文档不改变 `runtimeKey`，此时更新不重建镜像（切换在 ~20 秒内完成）；改动依赖或 `runtime.Dockerfile` 才需要构建一次运行时镜像（t430 实测 4–5 分钟）。
