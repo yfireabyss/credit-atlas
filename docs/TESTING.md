@@ -29,3 +29,10 @@ node --test dist/tests/*.test.js
 运行：`CHROME_BIN=/usr/bin/microsoft-edge node scripts/e2e-mobile.mjs`（CDP + Emulation 模拟 390×844 / 768×1024 / 1024×768 视口）。
 覆盖：手机登录页可输入密码、登录进入控制台、三视口无横向溢出、底部 Tabbar 4 项（46px 紧凑 / 图标 15px / 无悬浮遮挡按钮）、场景条当前顶级、场景条视图切换按钮、手机端隐藏桌面标签条、仪表盘两栏折叠单列、平板竖屏抽屉导航、平板横屏桌面侧栏+底栏隐藏、顶级切换（网关运行→账号与访问）、底栏随分组更新、底栏进入用户页、更多抽屉按分组宫格、抽屉点选进 API Key 管理、卡片视图宽表转卡片（td[data-label]）、卡片视图无溢出、场景条打开抽屉侧栏、选择顶级后自动收起、手机弹窗接近全屏。
 桌面 `scripts/e2e-smoke.mjs` 现固定 1440×900 视口运行。
+
+## 0.4.1 15 天免密与访问令牌自动刷新（`src/tests/remember.test.ts`，5 项）
+- 登录勾选「15 天内免密登录」→ `rememberDays: 15` 写入会话 15 天与 `ct_refresh` Cookie `Max-Age=1296000`；未勾选为 1 天。
+- 访问令牌（JWT）15 分钟过期后：`api()` 在 401 时调用 `/api/auth/refresh`（并发合并一次）换新令牌并重放原请求，用户无感。
+- `/api/auth/refresh` 走滑动续期：同一 refresh Cookie 顺延 15 天，无需重新输入密码。
+- 启动入口 `startApp()`：有未过期免密标记走 boot；无 token 但刷新 Cookie 仍在时用 Cookie 兜底换令牌，免密继续有效。
+- 改密后旧访问令牌立即 401（pv 版本号），刷新 Cookie 可换到新版本令牌。
