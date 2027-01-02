@@ -1,5 +1,11 @@
 # 变更记录
 
+## [0.4.2] - 2027-01-02
+
+### 运行时镜像构建可靠性
+- `deploy/runtime.Dockerfile` 支持 `APT_MIRROR` / `APT_SECURITY_MIRROR` 构建参数（默认阿里云），避免境外 Debian 源在部署机长时间卡顿；`apt-get -o Acquire::Retries=3`。
+- `deploy.sh --rebuild-runtime` / 运行时镜像构建透传 APT 镜像参数；`runtimeKey` 因含 `runtime.Dockerfile` 自动变化到 `v0.4.2` 新 key。
+
 ## [0.4.1] - 2027-01-02
 
 ### 发布与更新机制（不可变 Release + 运行时镜像分离）

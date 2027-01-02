@@ -37,6 +37,8 @@ GITHUB_MIRROR="${GITHUB_MIRROR:-}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-3}"
+APT_MIRROR="${APT_MIRROR:-https://mirrors.aliyun.com/debian}"
+APT_SECURITY_MIRROR="${APT_SECURITY_MIRROR:-https://mirrors.aliyun.com/debian-security}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -194,6 +196,8 @@ ensure_runtime_image() {  # $1=release dir $2=runtimeKey
   if ! docker build --pull -t "$image" \
       --build-arg "NPM_REGISTRY=${NPM_REGISTRY}" \
       --build-arg "DSH_VERSION=${DSH_VERSION}" \
+      --build-arg "APT_MIRROR=${APT_MIRROR:-https://mirrors.aliyun.com/debian}" \
+      --build-arg "APT_SECURITY_MIRROR=${APT_SECURITY_MIRROR:-https://mirrors.aliyun.com/debian-security}" \
       -f "$rel/deploy/runtime.Dockerfile" "$rel" >"$LOGS/runtime-build-$(date +%Y%m%d-%H%M%S).log" 2>&1; then
     die "运行时镜像构建失败，详见 $LOGS/runtime-build-*.log（线上容器未改动）"
   fi
@@ -251,11 +255,16 @@ install_release() {  # $1=tag  → 下载/校验/解压，输出 release 目录�
     local top; top="$(find "$xdir" -maxdepth 1 -mindepth 1 -type d | head -1)"
     [ -f "$top/dist/cli.js" ] && [ -f "$top/frontend/index.html" ] && [ -f "$top/VERSION" ] || { rm -rf "$work"; die "Release 包内容不完整（缺 dist/cli.js / frontend/index.html / VERSION）"; }
     [ "$(cat "$top/VERSION" | tr -d '[:space:]')" = "$ver" ] || { rm -rf "$work"; die "Release 包 VERSION 与 $ver 不一致"; }
+    printf '%s|%s|%s|%s|%s\n' "$rid" "$r_commit" "$got_sha" "$r_key" "$r_ver" > "$top/.release-meta"
     mv "$top" "$RELEASES/$rid"
     chmod -R a-w "$RELEASES/$rid" 2>/dev/null || true
   fi
-  printf '%s|%s|%s|%s|%s\n' "$rid" "$r_commit" "$got_sha" "$r_key" "$r_ver" > "$work/meta"
-  cat "$work/meta" > "$RELEASES/$rid/.release-meta" 2>/dev/null || true
+  # 已存在的 release（含旧布局）补齐元数据（若可写）
+  if [ ! -f "$RELEASES/$rid/.release-meta" ] || [ -z "$(cat "$RELEASES/$rid/.release-meta" 2>/dev/null || true)" ]; then
+    chmod u+w "$RELEASES/$rid" 2>/dev/null || true
+    printf '%s|%s|%s|%s|%s\n' "$rid" "$r_commit" "$got_sha" "$r_key" "$r_ver" > "$RELEASES/$rid/.release-meta" 2>/dev/null || true
+    chmod a-w "$RELEASES/$rid" 2>/dev/null || true
+  fi
   rm -rf "$work"
   echo "$rid|$r_commit|$got_sha|$r_key|$r_ver"
 }
