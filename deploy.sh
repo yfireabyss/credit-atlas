@@ -276,6 +276,11 @@ case "$ACTION" in
     MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
     echo "[deploy] 拉取 $REF …"
     FETCH_OK=0
+    if [ "${ATLAS_UPDATE_SKIP_FETCH:-0}" = "1" ]; then
+      FETCH_OK=1
+      echo "[deploy] 脚本自更新重跑：跳过拉取（代码已在上一步对齐）"
+    fi
+    if [ "$FETCH_OK" != "1" ]; then
     for attempt in 1 2 3; do
       if git -C "$WS" fetch --prune --depth=50 "$MIRROR_URL" "refs/heads/$REF" 2>&1 | tail -2; then FETCH_OK=1; break; fi
       echo "[deploy] 镜像第 $attempt 次拉取失败，重试 …" >&2; sleep 2
@@ -284,6 +289,9 @@ case "$ACTION" in
     done
     if [ "$FETCH_OK" != "1" ]; then echo "[deploy] 拉取失败（3 轮镜像+直连均失败），线上保持 $OLD_SHA 不变" >&2; exit 1; fi
     FETCHED="$(git -C "$WS" rev-parse FETCH_HEAD)"
+    else
+      FETCHED="$(git -C "$WS" rev-parse HEAD)"
+    fi
     [ -n "$FETCHED" ] || { echo "[deploy] 未取到远程提交，线上保持 $OLD_SHA 不变" >&2; exit 1; }
     echo "[deploy] 远程 $REF 提交：$FETCHED"
 
@@ -337,7 +345,7 @@ EOFJSON
     if [ -f "$WS/deploy.sh" ] && ! cmp -s "$WS/deploy.sh" "$ROOT/deploy.sh" && [ "${ATLAS_UPDATE_REEXEC:-0}" != "1" ]; then
       cp "$WS/deploy.sh" "$ROOT/deploy.sh" && chmod +x "$ROOT/deploy.sh" 2>/dev/null || true
       echo "[deploy] 检测到 deploy.sh 更新，使用新脚本重建实例配置 …"
-      ATLAS_UPDATE_REEXEC=1 bash "$ROOT/deploy.sh" --name "$NAME" --port "$PORT" --update || { echo "[deploy] 新脚本执行失败，已保留当前代码提交 $NEW_SHA" >&2; exit 1; }
+      ATLAS_UPDATE_REEXEC=1 ATLAS_UPDATE_SKIP_FETCH=1 bash "$ROOT/deploy.sh" --name "$NAME" --port "$PORT" --update || { echo "[deploy] 新脚本执行失败，已保留当前代码提交 $NEW_SHA" >&2; exit 1; }
       exit 0
     fi
     echo "[deploy] 更新完成：$OLD_SHA → $NEW_SHA（data/ 未改动，快照 $SNAP_DIR）"
