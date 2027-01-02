@@ -184,6 +184,7 @@ services:
     ports:
       - "${BIND_ADDR}:${PORT}:3100"
     environment:
+      DSH_MODEL_NO_AUTO_SETUP: "1"
       TZ: ${TZ:-Asia/Shanghai}
       PORT: "3100"
       HOST: "0.0.0.0"
@@ -205,7 +206,7 @@ services:
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
-      timeout: 15s
+      timeout: 20s
       start_period: 30s
       retries: 3
     stop_grace_period: 20s
