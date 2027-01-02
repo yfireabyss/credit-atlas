@@ -7,6 +7,21 @@ import { db, nowIso } from './db.js'
 export interface PublicRoute { provider: string; model_id: string }
 export interface PublicModel { id: string; name: string; exposed: boolean; routes: PublicRoute[]; updated_at?: string; auto_source?: string; manual_override?: boolean; note?: string }
 
+/**
+ * 模型显示名清洗：插件把倍率拼进名字（`名字 · x0.11 · x0.11 …`），
+ * 上游目录刷新会一层层叠加，甚至粘在 `-free` 后缀前面。
+ * 这里统一剥掉所有 `· x<数字>` 段，保留 `-free` 后缀与真实名字。
+ */
+export function cleanModelName(input: unknown): string {
+  const raw = String(input ?? '').trim()
+  if (!raw) return ''
+  const freeSuffix = /-free$/i.test(raw) ? raw.slice(-5) : ''
+  let base = freeSuffix ? raw.slice(0, -5) : raw
+  base = base.replace(/(\s*·\s*x[0-9.]+)+\s*$/g, '').trim()
+  if (!base) base = raw.replace(/(\s*·\s*x[0-9.]+)+\s*$/g, '').trim() || raw
+  return base + freeSuffix
+}
+
 function routesOf(id: string): PublicRoute[] {
   return db().prepare('SELECT provider, model_id FROM public_model_routes WHERE public_id = ? ORDER BY ord ASC').all(id) as any[]
 }
@@ -28,7 +43,7 @@ export function savePublicModel(input: { id: string; name?: string; exposed?: bo
   const d = db()
   const now = nowIso()
   const existing = getPublicModel(id)
-  const name = input.name !== undefined ? String(input.name) : (existing?.name || id)
+  const name = cleanModelName(input.name !== undefined ? String(input.name) : (existing?.name || id)) || id
   const exposed = input.exposed !== undefined ? input.exposed : (existing?.exposed ?? true)
   const autoSource = (input as any).auto_source !== undefined ? String((input as any).auto_source || '') : (existing?.auto_source || '')
   const note = (input as any).note !== undefined ? String((input as any).note || '') : (existing?.note || '')
@@ -54,6 +69,23 @@ export function savePublicModel(input: { id: string; name?: string; exposed?: bo
   return getPublicModel(id) as PublicModel
 }
 
+/**
+ * 启动时清理：库里已存的带倍率后缀的模型名统一剥干净。
+ * 幂等，只更新名字变化的行；返回清理条数。
+ */
+export function cleanStoredPublicModelNames(): number {
+  const rows = db().prepare('SELECT id, name FROM public_models').all() as any[]
+  let n = 0
+  for (const r of rows) {
+    const clean = cleanModelName(r.name) || r.id
+    if (clean !== r.name) {
+      db().prepare('UPDATE public_models SET name=? WHERE id=?').run(clean, r.id)
+      n++
+    }
+  }
+  return n
+}
+
 export function deletePublicModel(id: string): boolean {
   db().prepare('DELETE FROM public_model_routes WHERE public_id = ?').run(id)
   const r = db().prepare('DELETE FROM public_models WHERE id = ?').run(id)
@@ -68,7 +100,7 @@ export function autoDeclareDshModels(models: any[], by = ''): { created: number;
     const provider = String(m?.provider || '')
     if (!id || !provider || !isDomesticProvider(provider)) continue
     let g = groups.get(id)
-    if (!g) { g = { name: String(m?.name || m?.title || id), routes: [] }; groups.set(id, g) }
+    if (!g) { g = { name: cleanModelName(m?.name || m?.title || id) || id, routes: [] }; groups.set(id, g) }
     if (!g.routes.some((r) => r.provider === provider && r.model_id === id)) g.routes.push({ provider, model_id: id })
   }
   let created = 0
@@ -149,10 +181,10 @@ export function syncFreeModels(runtimeModels: any[], by = ''): { freeCount: numb
       if (existing.manual_override) { skipped++; continue }
       const sameRoutes = existing.routes.length === routes.length && existing.routes.every((r, i) => r.provider === routes[i].provider && r.model_id === routes[i].model_id)
       if (existing.exposed === true && sameRoutes) continue
-      savePublicModel({ id: pid, name: existing.name, exposed: true, routes, auto_source: 'free', manual_override: false, note: existing.note || '免费模型（creditMultiplier=0），自动同步' } as any, by)
+      savePublicModel({ id: pid, name: cleanModelName(existing.name) || existing.name, exposed: true, routes, auto_source: 'free', manual_override: false, note: existing.note || '免费模型（creditMultiplier=0），自动同步' } as any, by)
       updated++
     } else {
-      savePublicModel({ id: pid, name: (fs[0].name || fs[0].modelId) + '-free', exposed: true, routes, auto_source: 'free', manual_override: false, note: '免费模型（creditMultiplier=0），自动同步' } as any, by)
+      savePublicModel({ id: pid, name: cleanModelName((fs[0].name || fs[0].modelId)) + '-free', exposed: true, routes, auto_source: 'free', manual_override: false, note: '免费模型（creditMultiplier=0），自动同步' } as any, by)
       created++
     }
   }

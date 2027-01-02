@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import { settings } from './config.js'
 import { dshProfileDir, ensureDshProfile, listBundles } from './dsh-host.js'
 import { nowIso } from './db.js'
-import { isDomesticProvider } from './public-models.js'
+import { isDomesticProvider, cleanModelName } from './public-models.js'
 import { createWebServerShim } from './webserver-shim.js'
 
 export interface DshModelInfo {
@@ -152,7 +152,7 @@ export async function refreshDshModels(): Promise<DshState> {
       for (const m of ms || []) {
         const id = String((m as any)?.id || (m as any)?.model || '')
         // 渲染层后缀（WorkBuddy displayName 的「 · xN」）不属于持久化 name；多层污染一并剥除
-        if (m && typeof m.name === 'string') m.name = m.name.replace(/(\s*·\s*x[0-9.]+)+\s*$/g, '')
+        if (m && typeof m.name === 'string') m.name = cleanModelName(m.name)
         const meta = realMeta.get(pid + '\u0000' + id) || realMeta.get(id)
         models.push({
           provider: pid, providerName: p.name, ...m,
@@ -314,7 +314,7 @@ async function seedPluginCatalogs(ctx: any, log: string[]): Promise<void> {
     try { nsList = (settings.describe?.() || []).map((d: any) => String(d.ns || '')) } catch { /* ignore */ }
     const has = (ns: string) => nsList.includes(ns)
     const toModel = (m: any) => ({
-      id: String(m.id), name: String(m.name || m.id).replace(/(\s*·\s*x[0-9.]+)+\s*$/g, ''),
+      id: String(m.id), name: cleanModelName(m.name || m.id),
       contextWindow: Number(m.contextWindow || 128000), maxTokens: Number(m.maxTokens || 8192),
       ...(m.creditMultiplier === undefined ? {} : { creditMultiplier: Number(m.creditMultiplier) }),
       ...(m.promos === undefined ? {} : { promos: m.promos }),

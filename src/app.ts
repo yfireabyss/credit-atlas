@@ -78,6 +78,8 @@ export function buildApp(): FastifyInstance {
   initSchema()
   // 并行恢复线：每 30s 把「恢复时间已到」的不可用模型自动放回可用清单
   try { reapExpired(); startRecoveryScheduler(30_000) } catch { /* ignore */ }
+  // 启动时清理历史遗留的「名字 · xN」倍率污染（幂等）
+  try { import('./public-models.js').then((m) => m.cleanStoredPublicModelNames()).catch(() => {}) } catch { /* ignore */ }
   // 启动时同步一次免费模型（插件设置目录里 creditMultiplier=0 的模型 → 自动声明 <id>-free）
   try { import('./dsh-runtime.js').then((m) => { const f = m.freeModelInputs(); if (f.length) syncFreeModels(f, 'startup') }).catch(() => {}) } catch { /* ignore */ }
   const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 })
