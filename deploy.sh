@@ -272,12 +272,17 @@ case "$ACTION" in
     OLD_SHA="$(git -C "$WS" rev-parse HEAD 2>/dev/null || echo none)"
     echo "[deploy] 更新前快照：$SNAP_DIR（旧提交 $OLD_SHA）"
 
-    # 2) 取远程最新：拉取目标分支（直接用 URL，不依赖仓库 origin 配置）
+    # 2) 取远程最新：镜像 + 直连多轮重试，避免偶发网络抖动导致更新半途失败
     MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
     echo "[deploy] 拉取 $REF …"
-    git -C "$WS" fetch --prune --depth=50 "$MIRROR_URL" "refs/heads/$REF" 2>&1 | tail -3 \
-      || git -C "$WS" fetch --prune "$REPO" "refs/heads/$REF" 2>&1 | tail -3 \
-      || { echo "[deploy] 拉取失败，线上保持 $OLD_SHA 不变" >&2; exit 1; }
+    FETCH_OK=0
+    for attempt in 1 2 3; do
+      if git -C "$WS" fetch --prune --depth=50 "$MIRROR_URL" "refs/heads/$REF" 2>&1 | tail -2; then FETCH_OK=1; break; fi
+      echo "[deploy] 镜像第 $attempt 次拉取失败，重试 …" >&2; sleep 2
+      if git -C "$WS" fetch --prune --depth=50 "$REPO" "refs/heads/$REF" 2>&1 | tail -2; then FETCH_OK=1; break; fi
+      echo "[deploy] 直连第 $attempt 次拉取失败，重试 …" >&2; sleep 2
+    done
+    if [ "$FETCH_OK" != "1" ]; then echo "[deploy] 拉取失败（3 轮镜像+直连均失败），线上保持 $OLD_SHA 不变" >&2; exit 1; fi
     FETCHED="$(git -C "$WS" rev-parse FETCH_HEAD)"
     [ -n "$FETCHED" ] || { echo "[deploy] 未取到远程提交，线上保持 $OLD_SHA 不变" >&2; exit 1; }
     echo "[deploy] 远程 $REF 提交：$FETCHED"
