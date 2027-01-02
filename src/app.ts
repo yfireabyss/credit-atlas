@@ -1792,13 +1792,17 @@ export function buildApp(): FastifyInstance {
     app.addHook('onSend', async (req, reply, payload) => {
       const u = String(req.url || '').split('?')[0]
       if (/\.(html|js|css)$/.test(u)) reply.header('cache-control', 'no-cache, must-revalidate')
-      if ((u === '/' || u === '/index.html') && buildTag) {
-        if (typeof payload === 'string') return payload.replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + buildTag)
-        if (Buffer.isBuffer(payload)) return Buffer.from(payload.toString('utf8').replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + buildTag))
-      }
       return payload
     })
-    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
+    // 首页由自定义路由返回（index.html 磁盘内容不改写，响应里动态替换 ?v= 构建号）
+    app.get('/', async (req, reply) => {
+      try {
+        const raw = fs.readFileSync(path.join(feDir, 'index.html'), 'utf8')
+        reply.type('text/html; charset=utf-8').header('cache-control', 'no-cache, must-revalidate')
+        return buildTag ? raw.replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + buildTag) : raw
+      } catch { reply.code(404); return { error: 'index.html not found' } }
+    })
+    app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false, index: false })
   }
 
   // API 404
