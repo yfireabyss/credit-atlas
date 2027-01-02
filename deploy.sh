@@ -261,18 +261,73 @@ case "$ACTION" in
   status)
     compose ps; exit 0 ;;
   update)
-    echo "[deploy] 更新实例 $NAME 的代码（$REF）——运行数据不动"
-    # 更新前先给一份数据快照（更新失败也能回滚）
+    echo "[deploy] 更新实例 $NAME 到 $REF ——运行数据不动"
+    command -v git >/dev/null 2>&1 || { echo "[deploy] 缺少 git" >&2; exit 1; }
+    # 1) 更新前快照（数据 + .env + 旧源码提交号）
     SNAP_DIR="$DEPLOY_DIR/backups/$(date +%Y%m%d-%H%M%S)-preupdate"
     mkdir -p "$SNAP_DIR"
     [ -d "$WS/data" ] && cp -a "$WS/data" "$SNAP_DIR/data" 2>/dev/null || true
     [ -f "$DEPLOY_DIR/.env" ] && cp -a "$DEPLOY_DIR/.env" "$SNAP_DIR/.env" 2>/dev/null || true
-    echo "[deploy] 更新前快照：$SNAP_DIR"
-    git -C "$WS" -c url."${GITHUB_MIRROR}/".insteadOf="https://github.com/" pull --ff-only "$REF" 2>&1 | tail -3 \
-      || git -C "$WS" pull --ff-only "$REF" 2>&1 | tail -3
+    OLD_SHA="$(git -C "$WS" rev-parse HEAD 2>/dev/null || echo none)"
+    echo "[deploy] 更新前快照：$SNAP_DIR（旧提交 $OLD_SHA）"
+
+    # 2) 取远程最新：拉取目标分支（直接用 URL，不依赖仓库 origin 配置）
+    MIRROR_URL="${GITHUB_MIRROR}${REPO#https://github.com/}"
+    echo "[deploy] 拉取 $REF …"
+    git -C "$WS" fetch --prune --depth=50 "$MIRROR_URL" "refs/heads/$REF" 2>&1 | tail -3 \
+      || git -C "$WS" fetch --prune "$REPO" "refs/heads/$REF" 2>&1 | tail -3 \
+      || { echo "[deploy] 拉取失败，线上保持 $OLD_SHA 不变" >&2; exit 1; }
+    FETCHED="$(git -C "$WS" rev-parse FETCH_HEAD)"
+    [ -n "$FETCHED" ] || { echo "[deploy] 未取到远程提交，线上保持 $OLD_SHA 不变" >&2; exit 1; }
+    echo "[deploy] 远程 $REF 提交：$FETCHED"
+
+    # 3) 代码对齐到远程：工作区脏文件（含未跟踪的新文件）不阻止更新；data/ 永不触碰
+    if [ "$(git -C "$WS" rev-parse HEAD 2>/dev/null || echo none)" != "$FETCHED" ]; then
+      git -C "$WS" reset --hard "$FETCHED" 2>&1 | tail -2 \
+        || { echo "[deploy] reset 失败，线上保持 $OLD_SHA 不变" >&2; exit 1; }
+      git -C "$WS" clean -fd -e data -e node_modules -e dist -e .env 2>&1 | tail -3 || true
+    else
+      echo "[deploy] 已是目标提交，跳过代码更新"
+    fi
+    NEW_SHA="$(git -C "$WS" rev-parse HEAD)"
+
+    # 4) 记录部署版本（后端 /health 的 git 字段以此为准）
+    cat > "$WS/.atlas-build.json" <<EOFJSON
+{"commit":"$NEW_SHA","branch":"$REF","deployedAt":"$(date -Iseconds)","ref":"$REF"}
+EOFJSON
     cp "$ROOT/docker-entrypoint.sh" "$WS/docker-entrypoint.sh" 2>/dev/null || true
-    compose up -d
-    echo "[deploy] 已重建并重启（入口脚本会自动重新编译 dist/；data/ 未改动）"
+    chmod +x "$WS/docker-entrypoint.sh" 2>/dev/null || true
+    # 入口脚本按源码时间戳重新编译；这里主动编译一次并校验，失败即回滚代码
+    echo "[deploy] 编译 dist/ …"
+    if ! ( cd "$WS" && npm run build >/tmp/atlas-build-$$.log 2>&1 ); then
+      echo "[deploy] 编译失败，回滚到 $OLD_SHA（data 未动）" >&2
+      tail -20 /tmp/atlas-build-$$.log >&2 || true
+      [ "$OLD_SHA" != "none" ] && git -C "$WS" reset --hard "$OLD_SHA" >/dev/null 2>&1 || true
+      ( cd "$WS" && npm run build >/dev/null 2>&1 ) || true
+      exit 1
+    fi
+
+    # 5) 重启容器（入口脚本不会再重复编译，因为 dist 已最新）
+    compose up -d >/dev/null
+    echo "[deploy] 已重启容器，等待健康检查 …"
+    # 6) 健康核对：确认容器 healthy 且 /health 返回的提交号 == 远程提交号
+    OK=0
+    for i in $(seq 1 40); do
+      H="$(curl -fsS -m 5 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)"
+      if [ -n "$H" ] && printf '%s' "$H" | grep -q '"ok":true' && printf '%s' "$H" | grep -q "\"commit\":\"$NEW_SHA\""; then OK=1; break; fi
+      sleep 1
+    done
+    if [ "$OK" != "1" ]; then
+      echo "[deploy] 更新 Health 校验失败：期望提交 $NEW_SHA，实际：${H:-无响应}" >&2
+      echo "[deploy] 回滚到 $OLD_SHA" >&2
+      [ "$OLD_SHA" != "none" ] && git -C "$WS" reset --hard "$OLD_SHA" >/dev/null 2>&1 && ( cd "$WS" && npm run build >/dev/null 2>&1 ) || true
+      cat > "$WS/.atlas-build.json" <<EOFJSON
+{"commit":"$OLD_SHA","branch":"$REF","deployedAt":"$(date -Iseconds)","ref":"$REF","rolledBackFrom":"$NEW_SHA"}
+EOFJSON
+      compose up -d >/dev/null 2>&1 || true
+      exit 1
+    fi
+    echo "[deploy] 更新完成：$OLD_SHA → $NEW_SHA（data/ 未改动，快照 $SNAP_DIR）"
     compose ps
     exit 0 ;;
 esac
@@ -289,8 +344,14 @@ if [ "$REBUILD" = "1" ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     -t "$IMAGE" "$ROOT"
 fi
 
+# 记录本次部署的提交号（/health 的 git 字段以此为准）
+_sha="$(git -C "$WS" rev-parse HEAD 2>/dev/null || echo '')"
+_branch="$(git -C "$WS" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
+[ -n "$_sha" ] && cat > "$WS/.atlas-build.json" <<EOFJSON
+{"commit":"$_sha","branch":"$_branch","deployedAt":"$(date -Iseconds)","ref":"$_branch"}
+EOFJSON
 compose up -d
-echo "[deploy] 实例 $NAME 已启动：容器 $CONTAINER，端口 ${BIND_ADDR}:${PORT}"
+echo "[deploy] 实例 $NAME 已启动：容器 $CONTAINER，端口 ${BIND_ADDR}:${PORT}（代码提交 ${_sha:-未知}）"
 echo "[deploy] 固化目录：$WS（代码 / 依赖 / dist / 运行数据都在这里，容器重建不丢）"
 echo "[deploy] 健康检查：curl -s http://127.0.0.1:${PORT}/health"
 compose ps

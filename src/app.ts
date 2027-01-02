@@ -94,14 +94,18 @@ export function buildApp(): FastifyInstance {
   })
 
   // ---- 健康检查 ----
-  app.get('/health', async () => ({
-    ok: true,
-    version: readVersion(),
-    build: readVersion(),
-    db: 'sqlite',
-    users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
-    bootstrapDone: isBootstrapDone(),
-  }))
+  app.get('/health', async (req, reply) => {
+    reply.header('cache-control', 'no-store')
+    return {
+      ok: true,
+      version: readVersion(),
+      build: readVersion(),
+      git: gitInfo(),
+      db: 'sqlite',
+      users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
+      bootstrapDone: isBootstrapDone(),
+    }
+  })
 
   // ---- 系统信息（地址自适应：前端显示的对外地址/端口以此为准） ----
   app.get('/api/system/info', async (req) => {
@@ -111,6 +115,7 @@ export function buildApp(): FastifyInstance {
     try { needBootstrap = !isBootstrapDone() } catch { /* ignore */ }
     return {
       version: readVersion(),
+      git: gitInfo(),
       brandName: settings.brandName,
       brandTagline: settings.brandTagline,
       publicBaseUrl: pub,
@@ -1819,6 +1824,14 @@ export function buildApp(): FastifyInstance {
 
 function readVersion(): string {
   try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim() || '0.3.0' } catch { return '0.3.0' }
+}
+
+/** 运行中的代码版本：读取部署时写入的提交号（dist/../.atlas-build.json），便于确认线上是否已是最新 */
+function gitInfo(): { commit: string; branch: string; deployedAt: string } {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(ROOT, '.atlas-build.json'), 'utf8'))
+    return { commit: String(j.commit || ''), branch: String(j.branch || ''), deployedAt: String(j.deployedAt || '') }
+  } catch { return { commit: '', branch: '', deployedAt: '' } }
 }
 
 function extractCookie(cookie: string | undefined, name: string): string | null {

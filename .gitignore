@@ -38,3 +38,6 @@ mysql-data/
 # 构建产物
 dist/
 .credit-atlas.pid
+
+# 部署时写入的版本标记（仅运行时存在）
+.atlas-build.json
