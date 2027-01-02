@@ -3,7 +3,7 @@ import { openModal, confirmDialog, promptDialog } from '../components.js'
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 export function register() {
-addPage('system-tasks', '系统任务', async (main) => {
+  globalThis.__ATLAS_ADD_PAGE__('system-tasks', '系统任务', async (main) => {
   main.innerHTML = `<div class="sub">后台任务队列：模型元数据同步、亲和缓存清理、可用性探测与批量操作</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <select id="tk-kind"><option value="sync_model_metadata">同步模型元数据</option><option value="prune_affinity">清理过期亲和缓存</option></select>

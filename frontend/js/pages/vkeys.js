@@ -10,14 +10,13 @@ export function register() { globalThis.__ATLAS_ADD_PAGE__('vkeys', 'API Key 管
         <select id="vk-state"><option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option><option value="revoked">已撤销</option></select></div>
       <div class="row"><button class="btn danger" id="vk-bulk-del" style="display:none">批量删除</button><button class="btn primary" id="vk-new">新建 Key</button></div></div>
       <div id="vk-list"></div></div>`
-  let rows = [], st = { page: 1, size: 15 }, selected = new Set()
+  let rows = [], st = loadPref('vkeys', { page: 1, size: 15 }), selected = new Set()
   const fmtTime = (v) => v ? new Date(Number(v)).toLocaleString() : '永不过期'
-  const draw = () => {
-    const q = ($('#vk-q').value || '').toLowerCase(), state = $('#vk-state').value
-    const filtered = rows.filter((k) => (!q || [k.name, k.prefix, k.owner, k.id].join(' ').toLowerCase().includes(q)) &&
-      (!state || (state === 'revoked' ? !!k.revokedAt : state === 'disabled' ? !k.enabled && !k.revokedAt : k.enabled && !k.revokedAt)))
-    const page = slicePage(filtered, st)
-    $('#vk-list').innerHTML = filtered.length ? `<table><thead><tr><th style="width:30px"><input type="checkbox" id="vk-check-all" ${page.length && page.every((k) => selected.has(k.id)) ? 'checked' : ''}></th><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
+  const draw = async () => {
+    const resp = await api('/api/platform/virtual-keys?' + buildQuery(st))
+    const page = resp.data || [], total = resp.total ?? page.length
+    rows = page
+    $('#vk-list').innerHTML = total ? `<table><thead><tr><th style="width:30px"><input type="checkbox" id="vk-check-all" ${page.length && page.every((k) => selected.has(k.id)) ? 'checked' : ''}></th><th>名称</th><th>前缀</th><th>归属</th><th>状态</th><th>过期</th><th>额度</th><th>允许模型</th><th>IP 白名单</th><th>RPM</th><th>分组</th><th>操作</th></tr></thead><tbody>${page.map((k) => {
       const p = k.policy || {}
       return `<tr><td><input type="checkbox" data-vk-sel="${esc(k.id)}" ${selected.has(k.id) ? 'checked' : ''}></td><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc(k.owner || '')}</td>
         <td>${k.revokedAt ? '<span class="badge">已撤销</span>' : k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge">停用</span>'}</td>
@@ -26,8 +25,8 @@ export function register() { globalThis.__ATLAS_ADD_PAGE__('vkeys', 'API Key 管
         <td>${(p.ip_allowlist || []).length ? (p.ip_allowlist || []).slice(0, 2).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '不限'}</td>
         <td>${p.rate_limit_rpm || '不限'}</td><td>${esc(p.grp || 'default')}</td>
         <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-del="${esc(k.id)}">删除</button></td></tr>`
-    }).join('')}</tbody></table>${pagerHtml(st, filtered.length)}` : '<div class="muted">暂无 Key</div>'
-    bindPager($('#vk-list'), st, draw)
+    }).join('')}</tbody></table>${pagerHtml({ page: resp.page, size: resp.pageSize }, total)}` : '<div class="muted">暂无 Key</div>'
+    bindPager($('#vk-list'), { page: resp.page, size: resp.pageSize }, draw)
     $('#vk-check-all').onchange = (e) => { for (const k of page) e.target.checked ? selected.add(k.id) : selected.delete(k.id); draw() }
     $('#vk-list').querySelectorAll('[data-vk-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.vkSel) : selected.delete(i.dataset.vkSel); draw() })
     $('#vk-bulk-del').style.display = selected.size ? '' : 'none'
@@ -88,8 +87,8 @@ export function register() { globalThis.__ATLAS_ADD_PAGE__('vkeys', 'API Key 管
     toast(`已删除 ${selected.size} 个 Key`); selected.clear(); load()
   })
   $('#vk-new').onclick = () => editKey(null)
-  $('#vk-q').oninput = () => { st.page = 1; draw() }
-  $('#vk-state').onchange = () => { st.page = 1; draw() }
+  $('#vk-q').oninput = () => { st.page = 1; st.q = $('#vk-q').value.trim(); savePref('vkeys', st); draw() }
+  $('#vk-state').onchange = () => { st.page = 1; st.state = $('#vk-state').value; savePref('vkeys', st); draw() }
   const load = async () => { try { rows = (await api('/api/platform/virtual-keys')).data || []; draw() } catch (e) { $('#vk-list').innerHTML = `<div class="muted">加载失败：${esc(e.message)}</div>` } }
   await load()
 })

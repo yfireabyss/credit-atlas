@@ -3,7 +3,7 @@ import { openModal, confirmDialog, promptDialog } from '../components.js'
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 export function register() {
-addPage('notifications', '通知公告', async (main) => {
+  globalThis.__ATLAS_ADD_PAGE__('notifications', '通知公告', async (main) => {
   main.innerHTML = `<div class="sub">系统公告与维护通知；管理员发布，所有用户可查看并标记已读</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <input id="nt-title" placeholder="标题" style="width:220px"><input id="nt-body" placeholder="内容" style="width:360px">

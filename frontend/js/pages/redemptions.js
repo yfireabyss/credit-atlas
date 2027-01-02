@@ -3,7 +3,7 @@ import { openModal, confirmDialog, promptDialog } from '../components.js'
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 export function register() {
-addPage('redemptions', '兑换码', async (main) => {
+  globalThis.__ATLAS_ADD_PAGE__('redemptions', '兑换码', async (main) => {
   main.innerHTML = `<div class="sub">批量生成兑换码、设置额度/有效期/最大使用次数；用户可用兑换码自助充值</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <div class="field"><label>数量</label><input id="rc-count" type="number" value="1" style="width:80px"></div>
