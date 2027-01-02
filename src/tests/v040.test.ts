@@ -91,3 +91,15 @@ test('Sprint-3/4 剩余：订阅/钱包/用户组/排行/2FA/策略/性能/备�
   r = await app.inject({ method: 'GET', url: '/api/backup', headers: { authorization: `Bearer ${token}` } })
   assert.ok(r.json().data.length >= 1)
 })
+
+test('/health 与 /api/system/info 返回运行代码版本字段（git）', async () => {
+  const r = await app.inject({ method: 'GET', url: '/health' })
+  const j = r.json()
+  assert.equal(r.statusCode, 200)
+  assert.ok(j.git && typeof j.git === 'object', 'git 对象存在')
+  for (const k of ['commit','branch','deployedAt','tag','version','builtAt','runtimeKey']) assert.ok(k in j.git, 'git.' + k)
+  assert.ok('pid' in j && 'startedAt' in j)
+  const info = await app.inject({ method: 'GET', url: '/api/system/info' })
+  assert.equal(info.statusCode, 200)
+  assert.ok(info.json().git && 'commit' in info.json().git)
+})

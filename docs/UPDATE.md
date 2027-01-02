@@ -1,67 +1,136 @@
-# 安装与更新（0.3.0 CLI 命令化）
+# 更新机制：不可变 GitHub Release + 运行时镜像分离
 
-不再使用 `.sh` 脚本；全部改由 `credit-atlas` 命令提供（bin 指向 `dist/cli.js`）。
+Credit Atlas 的「发布」和「部署」是两个独立动作：
 
-```bash
-npm install && npm run build        # 可选：npm i @deepseek-ai/dsh 启用内嵌 DSH 运行时
-node dist/cli.js install            # 建目录 + 初始化 SQLite + 种子管理员 + 内置 Wiki
-node dist/cli.js start --port 3100 --host 0.0.0.0
-node dist/cli.js stop | status | doctor | guard
-node dist/cli.js gen-manifest
-node dist/cli.js migrate --from-mysql    # MySQL→SQLite（需 mysql2）
-node dist/cli.js dsh-host {list,install <pkg>,remove <pkg>}
+- **发布（GitHub，CI 完成）**：打 tag `vX.Y.Z` → Actions 在干净环境 `npm ci && npm run build && guard` → 产出**不可变**的 Release 资产（代码 tarball、`SHA256SUMS`、`release.json`）并附 **Sigstore 构建来源证明**。
+- **部署（目标主机）**：`deploy.sh --update` 从 GitHub 下载 Release 资产 → 校验 SHA256 与 `release.json` → 解压成只读的 `releases/<ver>-<sha12>/` → 用已成型的运行时镜像启动容器（只读挂载代码 + 独立可写 `data/`）→ 健康门禁；失败自动回滚到上一版本。
+
+参考：[GitHub Immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases)、[actions/attest-build-provenance](https://github.com/actions/attest-build-provenance)、[Verifying release integrity](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)。
+
+## 1. 发布：从开发提交到 GitHub Release
+
+1. 在 `CHANGELOG.md` 顶部写 `## [X.Y.Z] - 日期` 段落；把 `VERSION` 改成 `X.Y.Z`；`package.json` / `package-lock.json` 版本同步（`scripts/release.sh` 会检查）。
+2. 提交到 `main`，并让 `release` 指向同一提交：
+   ```bash
+   git push atlas main
+   git branch -f release main && git push atlas release
+   ```
+3. 打 tag 并推送（tag 只能在 `release` 的提交上）：
+   ```bash
+   git tag vX.Y.Z && git push atlas vX.Y.Z
+   ```
+   `scripts/release.sh X.Y.Z` 把上面几步合成一条命令（含本地 build+guard 校验、版本文件写入、提交与推送、打 tag）。
+4. Actions `release` 工作流：
+   - 校验 tag 是 `release` 分支祖先、`VERSION` 与 tag 一致、`CHANGELOG` 有对应段落；
+   - `npm ci --include=dev`、`npm run build`、`node dist/cli.js guard`；
+   - 生成 `release-stage/credit-atlas-X.Y.Z/`（dist、frontend、wiki、plugins、docs、deploy、package*.json、docker-entrypoint.sh、deploy.sh，以及 `.atlas-build.json`，内含 version/tag/commit/builtAt/runtimeKey）；
+   - 确定性打包（`tar --sort=name --mtime=@commit时间 --owner=0 --group=0`）得到 `credit-atlas-X.Y.Z-code.tar.gz`，生成 `SHA256SUMS` 与 `release.json`；
+   - `actions/attest-build-provenance@v4` 为三个资产生成 SLSA 构建来源证明；
+   - 先创建 draft Release 并上传全部资产，再把 draft 发布为**不可变 Release**（开启仓库 Immutable releases 后，发布后资产与 tag 均不可再改）。
+
+Release 资产（匿名可下，无需登录）：
+
+| 资产 | 说明 |
+|---|---|
+| `credit-atlas-X.Y.Z-code.tar.gz` | 编译好的运行代码（约 250KB），顶层目录 `credit-atlas-X.Y.Z/` |
+| `SHA256SUMS` | 代码 tarball 的 SHA256 |
+| `release.json` | `{schema, version, tag, commit, builtAt, runtimeKey, asset, sha256}` |
+
+## 2. GitHub 仓库一次性设置
+
+- 打开 **Immutable releases**（仓库 Settings → Releases / 或组织级），之后每个新 Release 发布即锁定 tag 与资产。
+- 添加 tag 规则集（Settings → Rules → New tag ruleset）：模式 `v*`，禁止更新与删除 tag。
+- 可选：依赖锁定（Dependabot / `npm ci` 已固定 `package-lock.json`）。
+
+## 3. 部署机：目录结构与状态
+
+```
+/home/fireabyss/31-Projects/credit-atlas/
+  deploy.sh                       # 最新版部署脚本（来自仓库）
+  deploy/compose.template.yml    # 参考模板
+  deploys/main/
+    .env                          # ADMIN_PASS/JWT_SECRET 等（600，不进发布物）
+    state.json                    # current / previous / history
+    releases/<ver>-<sha12>/       # 只读发布代码（dist/frontend/…），容器挂到 /opt/credit-atlas/releases/<id>:ro
+    data/                         # 唯一可写运行数据（容器内 /workspace/data）
+    compose.yml                   # 由 deploy.sh 按当前版本渲染
+    backups/                      # 数据预升级快照（只保留最近 3 份）
+    logs/                         # 运行时镜像构建日志、失败容器日志
 ```
 
-- 数据目录 `DATA_DIR`（默认 `/app/data` 或本机按需指定），数据库 `atlas.sqlite`。
-- 备份：`cp data/atlas.sqlite`（WAL 模式建议先 `PRAGMA wal_checkpoint` 或停服后复制）。
-- 版本号 `VERSION`（0.3.0）；开发版标识 `0.3.0.<提交码>`。
-- **自研插件更新**：把插件源码更新到仓库 `plugins/<插件id>/`（含 `plugin.json`、源码、`README.md` 说明书）→ 部署端在「自研插件管理」页点更新（`POST /api/inhouse-plugins/update`）。每个插件独立版本线，见 `docs/PLUGIN_DEV.md`。
-- **DSH 兼容插件更新**：在「DSH 插件管理」页从 DSH 官方插件市场安装/卸载（`/api/dsh-host/*`）。
-- 发布：打 `vX.Y.Z` tag 触发 `.github/workflows/release.yml`（校验 VERSION 一致、构建、guard、npm pack、创建 GitHub Release）。
+容器 `credit-atlas-main`：
+- 镜像 `credit-atlas-runtime:<runtimeKey>`：Node 24 + 生产依赖 + `@deepseek-ai/dsh`，**不含业务代码**；
+- 环境 `ATLAS_RELEASE_DIR=/opt/credit-atlas/releases/<id>` → 入口脚本直接 `cd` 上去并启动，不再 `npm install` / `npm run build`；
+- 代码目录只读挂载，数据目录是唯一可写卷；`DSH_MODEL_NO_AUTO_SETUP=1`、健康检查 `timeout: 20s`、`user: 1000:1000`、`restart: unless-stopped`。
 
-## Docker 一键部署（推荐）
+`runtimeKey = sha256(package-lock.json + deploy/runtime.Dockerfile + DSH_VERSION)[0:12]`。依赖、DSH 版本或运行时 Dockerfile 变化才会触发一次运行时镜像构建（几分钟），平时每次更新只下载几百 KB 代码。
 
-```bash
-cp .env.example .env      # 改 ADMIN_PASS / JWT_SECRET
-bash deploy.sh             # 构建镜像 + 启动（--rebuild 强制重建 / --stop 停止 / --logs 看日志）
-curl -s http://127.0.0.1:3100/health
-```
-
-### 固化目录（代码本体与运行数据都不丢）
-
-- 每个实例一个**固化目录** `deploys/<实例名>/workspace/`，整体挂载进容器 `/workspace`：
-  里面同时装着**源码、`node_modules`、`dist/` 编译产物、`data/` 运行数据**。
-- 因此：容器重建、换镜像、升级 Node 版本、甚至误删容器，**代码本体与运行数据都还在**（数据在宿主目录）。
-- 入口脚本 `docker-entrypoint.sh` 每次启动会：缺依赖就装（淘宝源）→ 缺 DSH 运行时就补装 → 源码比 `dist/` 新就重新 `tsc` 编译。
-
-### 容器内直接更新（不用来回搬）
+## 4. 日常操作
 
 ```bash
-docker exec credit-atlas-main git -C /workspace pull            # 从 GitHub 更新源码（镜像内已配 GitHub 加速）
-docker exec credit-atlas-main npm --prefix /workspace install <pkg>   # 更新依赖（镜像内已配 npm 淘宝源）
-docker restart credit-atlas-main                                # 重启后入口脚本自动重编译
+cd /home/fireabyss/31-Projects/credit-atlas
+
+bash deploy.sh --update             # 更新到最新 Release（自动下载/校验/切换/健康门禁/失败回滚）
+bash deploy.sh --update --to v0.4.2 # 指定版本或回切到某 Release
+bash deploy.sh --check-update       # 只检查：退出码 0=有新版本，2=已最新
+bash deploy.sh --rollback           # 回滚到 previous
+bash deploy.sh --rebuild-runtime    # 用当前版本依赖重建运行时镜像并重启
+bash deploy.sh --status             # 容器状态 + state.json 摘要 + /health 摘要
+bash deploy.sh --backup             # 手动数据快照
+bash deploy.sh --restore <快照名>   # 停容器 → 恢复 data/ 与 .env → 启动
+bash deploy.sh --logs               # 跟踪容器日志
 ```
 
-`bash deploy.sh --update` 是上面这套的封装（拉取 + 重启 + 自动编译）。
+首次部署/迁移（旧版 `deploys/main/workspace/` 过渡到 `data/`）：把最新 `deploy.sh` 与 `deploy/` 目录放到 `deploys/main/` 外层，执行一次 `bash deploy.sh --update --to <当前最新 tag>`；脚本会检测旧 `workspace/data`，停容器后把它迁到 `deploys/main/data`（旧目录保留作备份），再用 Release 代码启动。数据全程不删除。
 
-### 同一台主机多实例（如 main + test）
+更新流程的每一步失败都不会影响线上：
+
+| 阶段 | 失败处理 |
+|---|---|
+| 拉取 Release 列表/资产 | 直接退出，线上容器不动 |
+| SHA256 / release.json 校验 | 删除临时目录并退出，线上不动 |
+| 运行时镜像构建（仅依赖变化时） | 退出并提示日志路径，线上不动 |
+| `compose up` 或健康门禁不通过 | 记录失败日志，切回 `state.json.previous` 并验证其健康；退出码 1 |
+| 手动回滚 | `--rollback`，同样过健康门禁 |
+
+健康门禁判定：容器 `healthy` + `/health` 返回 `ok:true`、`version == 目标版本`、`git.commit == 目标提交` + 首页 `/` 可访问。
+
+## 5. 校验与供应链证明
+
+- `deploy.sh --update` 每次强制：`sha256sum -c SHA256SUMS`，并核对 `release.json` 的 `version/tag/commit/runtimeKey/sha256`。
+- 若机器上装有 GitHub CLI 2.x（`gh`），脚本还会执行 `gh attestation verify <tarball> --repo yfireabyss/credit-atlas` 核对 Sigstore 构建来源证明并记录结果；设置 `ATLAS_REQUIRE_ATTESTATION=1` 时证明校验是硬性失败条件（未装 gh 或验证失败即中止）。
+- 手工核验：
+  ```bash
+  gh release verify vX.Y.Z --repo yfireabyss/credit-atlas
+  gh attestation verify credit-atlas-X.Y.Z-code.tar.gz --repo yfireabyss/credit-atlas
+  curl -fsSL https://github.com/yfireabyss/credit-atlas/releases/download/vX.Y.Z/SHA256SUMS | sha256sum -c -
+  ```
+
+## 6. 运行状况核对
 
 ```bash
-bash deploy.sh --name main --port 3100      # 默认实例
-bash deploy.sh --name test --port 3200      # 另一个实例：独立端口、独立固化目录、独立数据
-bash deploy.sh --list                       # 列出所有实例与状态
-bash deploy.sh --name test --stop           # 停该实例（数据保留在 deploys/test/workspace/data）
+curl -s http://127.0.0.1:3100/health | jq
+# {"ok":true,"version":"0.4.1","build":"0.4.1",
+#  "git":{"commit":"<40位>","branch":"main","deployedAt":"…","tag":"v0.4.1","version":"0.4.1","builtAt":"…","runtimeKey":"…"},
+#  "pid":1,"startedAt":"…","db":"sqlite","users":1,"bootstrapDone":true}
+cat deploys/main/state.json | jq '{current,previous}'
+docker inspect --format '{{.Image}} {{.State.Status}} {{.State.Health.Status}}' credit-atlas-main
 ```
 
-实例之间：容器名 `credit-atlas-<实例名>`、compose 项目 `credit-atlas-<实例名>`、端口、固化目录、数据库全部隔离；
-共用同一份镜像（`credit-atlas:0.3.0`），不会互相影响。
+`/api/system/info` 同样包含 `git` 字段。前端首页 `/` 的 `?v=` 版本号在响应时按 release 内 `app.js` 修改时间注入（不写盘）。
 
-### 镜像提供的完整运行环境
+## 7. 旧机制差异（为什么不用 git pull）
 
-- `node 24` + `npm` + `git` + `build-essential/python3/make/g++`（可现场编译原生模块）；
-- **国内源固化进镜像**（`Dockerfile` ARG，可覆盖）：
-  - `NPM_REGISTRY=https://registry.npmmirror.com`（npm 淘宝源）
-  - `GITHUB_MIRROR=https://gh-proxy.com/https://github.com/`（git `insteadOf` 改写 GitHub 地址）
-  - `DSH_VERSION=0.3.0-rc.3`（内嵌 DSH 运行时）
-- 容器只监听 **3100** 一个端口；镜像内还自带一份 `/opt/credit-atlas` 副本，未挂载工作区时也能独立运行。
-- `.env` 不入库；`.dockerignore` 排除 `node_modules/dist/data/deploys/.git` 等，构建上下文最小化。
+旧 `deploy.sh --update` 直接在 `workspace` git 工作区 `git pull`，再在宿主机手动 `npm run build` 并 `compose up -d`：工作区脏/浅克隆/Node 版本不同/compose 未变不重启/失败被管道吞掉都会导致「脚本说成功、线上还是旧代码」。新机制里**线上版本 = GitHub 不可变 Release 的一个 tag**，每个版本独立只读目录，按 SHA256 与提交号双重校验，健康失败自动回滚；`git` 只用于开发与 CI，不再参与部署主链路。
+
+## 8. 可选：自动检查更新
+
+`deploy/atlas-update-check.service` + `deploy/atlas-update-check.timer`（每日一次）：
+
+```bash
+sudo cp deploy/atlas-update-check.service deploy/atlas-update-check.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now atlas-update-check.timer
+journalctl -u atlas-update-check.service -n 20
+```
+
+定时器只做只读检查并写日志；如需自动更新，把 service 的 `ExecStart` 改为 `/home/fireabyss/31-Projects/credit-atlas/deploy.sh --update`（会自动过健康门禁并失败回滚）。

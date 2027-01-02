@@ -58,6 +58,8 @@ RUN npm run build \
  && test -d node_modules/@deepseek-ai/dsh \
  && npm cache clean --force
 
+# 说明：新版本请使用 deploy/runtime.Dockerfile（运行时镜像，不含业务代码）+ deploy.sh（GitHub Release 部署）。
+# 本文件保留用于单镜像/本地开发构建。
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
  && mkdir -p ${WORKSPACE} /home/node \

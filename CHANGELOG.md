@@ -1,5 +1,24 @@
 # 变更记录
 
+## [0.4.1] - 2027-01-02
+
+### 发布与更新机制（不可变 Release + 运行时镜像分离）
+- 重写 `.github/workflows/release.yml`：tag 触发 → 校验 tag 在 release 分支、`VERSION` 与 `CHANGELOG` 一致 → CI 内 `npm ci && npm run build && guard` → 确定性 tarball `credit-atlas-<ver>-code.tar.gz`（dist/frontend/wiki/plugins/docs/deploy/package*.json/VERSION/CHANGELOG/README/docker-entrypoint.sh/deploy.sh + `.atlas-build.json`）+ `SHA256SUMS` + `release.json` → `actions/attest-build-provenance@v4` 生成 Sigstore 构建来源证明 → 先建 draft 上传全部资产再发布为不可变 Release。
+- 新增 `deploy/runtime.Dockerfile`：运行时镜像只含 Node 24 + 生产依赖 + `@deepseek-ai/dsh` + 入口脚本，按 `runtimeKey = sha256(package-lock.json + runtime.Dockerfile + DSH_VERSION)[0:12]` 打标，依赖不变则不重建。
+- `docker-entrypoint.sh` 新增 `ATLAS_RELEASE_DIR` 只读 Release 模式：代码来自只读挂载的 Release 目录，依赖向上解析自镜像 `/opt/credit-atlas/node_modules`，不再在容器内安装依赖或编译。
+- 重写 `deploy.sh` 为不可变发布流：`releases/<ver>-<sha12>/` 解压只读代码、`data/` 独立唯一可写卷、`state.json` 记录 current/previous/history；解析 GitHub 最新 Release（`releases/latest` 重定向）、下载并校验 `SHA256SUMS`/`release.json`、按 runtimeKey 构建运行时镜像、`compose up -d --force-recreate`、健康门禁（容器 healthy + `/health` 的 `version`/`git.commit` 与目标一致 + 首页探活）、失败自动回滚；新增 `--check-update`、`--rollback`、`--rebuild-runtime`；数据预升级快照仅保留最近 3 份。
+- `/health` 与 `/api/system/info` 的 `git` 字段扩展为 `{commit,branch,deployedAt,tag,version,builtAt,runtimeKey}`。
+
+### 0.4.0 功能与修复（随 0.4.1 一并发布）
+- 服务端分页统一契约（`page/pageSize/sort/order/q` → `total/page/pages`）；前端统一表格组件（15/30/50、偏好持久化）。
+- 渠道多 Key、亲和缓存、模型元数据同步（90 条真实上下文/倍率）、兑换码/订阅/钱包/用户组/排行/通知/系统任务、TOTP 2FA/Passkey(WebAuthn)/OIDC/请求策略/性能监控/备份恢复。
+- 5 顶级导航（网关运行/账号与访问/运营与商业/插件与工具/系统与设置）与钻入式设置子侧栏；页面模块化 `frontend/js/pages/*`。
+- 修复登录页密码框被残留遮罩遮挡、失效 token + 15 天免密导致的无限重绘、`startApp` 误替换导致的调用栈溢出。
+- 15 天免密：登录 `rememberDays`、HttpOnly 刷新 Cookie 15 天、`api()` 401 自动 `/api/auth/refresh` 并重放原请求、刷新滑动续期。
+- Trae/WorkBuddy 插件弹窗对齐 DSH Web：能力开关即时生效、图片/识图默认跟随上游 `multimodal/supportsImages`、上下文分档下拉写 `contextBudgets`、独立签到设备号、企业版面板；修复 WorkBuddy 模型名称倍率链污染（剥离 `· xN` 后缀并清库）。
+- 手机/平板响应式：≤1100px 平板收窄侧栏、≤900px 抽屉侧栏+底部 Tabbar（46px 紧凑）+场景条+卡片视图（宽表转卡片）、≤520px 单列 KPI；iOS 安全区；浮动按钮不遮挡内容。
+- 首页 `?v=` 构建号改为响应时内存注入（`index:false` + 自定义 `/` 路由），不写盘不脏工作区。
+
 ## [0.3.0] - 2027-01-01（Node 单栈重构）
 
 ### 架构

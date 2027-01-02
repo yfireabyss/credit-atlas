@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -15,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 校验 tag 提交位于 release 分支
+      - name: 校验 tag 位于 release 分支
         run: |
           set -euo pipefail
           git fetch --no-tags origin release:refs/remotes/origin/release || true
@@ -28,12 +30,17 @@ jobs:
         with:
           node-version: "24"
 
-      - name: 校验版本号与 tag 一致
+      - name: 校验版本号与 tag、CHANGELOG 一致
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
           file="$(head -1 VERSION | tr -d '[:space:]')"
           if [ "$tag" != "$file" ]; then
             echo "::error::tag $GITHUB_REF_NAME 与 VERSION ($file) 不一致"
+            exit 1
+          fi
+          if ! grep -q "^## \[$tag\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 缺少 ## [$tag] 段落"
             exit 1
           fi
 
@@ -43,21 +50,67 @@ jobs:
       - name: 运行守卫
         run: node dist/cli.js guard
 
-      - name: 打包 npm 包
-        run: npm pack
-
-      - name: 生成更新说明
+      - name: 生成发布目录（确定性 tarball + SHA256 + release.json）
         run: |
+          set -euo pipefail
+          VER="$(cat VERSION | tr -d '[:space:]')"
+          DSH_VERSION="${DSH_VERSION:-0.3.0-rc.3}"
+          COMMIT="$GITHUB_SHA"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # 运行时镜像指纹：依赖锁 + DSH 版本 + 运行时 Dockerfile 变化才重建镜像
+          RT_KEY="$(cat package-lock.json deploy/runtime.Dockerfile; echo "$DSH_VERSION")" 
+          RT_KEY="$(printf '%s' "$RT_KEY" | sha256sum | cut -c1-12)"
+          STAGE="release-stage/credit-atlas-$VER"
+          mkdir -p "$STAGE" release-out
+          for p in dist frontend wiki plugins docs deploy package.json package-lock.json VERSION CHANGELOG.md README.md docker-entrypoint.sh deploy.sh; do
+            cp -a "$p" "$STAGE/"
+          done
+          cat > "$STAGE/.atlas-build.json" <<JSON
+          {"version":"$VER","tag":"v$VER","commit":"$COMMIT","builtAt":"$BUILT_AT","runtimeKey":"$RT_KEY"}
+          JSON
+          CTIME="$(git show -s --format=%ct "$COMMIT")"
+          tar --sort=name --mtime="@$CTIME" --owner=0 --group=0 --numeric-owner -czf "release-out/credit-atlas-$VER-code.tar.gz" -C release-stage "credit-atlas-$VER"
+          cd release-out
+          sha256sum "credit-atlas-$VER-code.tar.gz" > SHA256SUMS
+          SHA="$(awk '{print $1}' SHA256SUMS)"
+          cat > release.json <<JSON
+          {"schema":1,"name":"credit-atlas","version":"$VER","tag":"v$VER","commit":"$COMMIT","builtAt":"$BUILT_AT","runtimeKey":"$RT_KEY","asset":"credit-atlas-$VER-code.tar.gz","sha256":"$SHA"}
+          JSON
+          cat release.json
+          ls -lh
+
+      - name: 生成 Sigstore 构建来源证明
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release-out/credit-atlas-*-code.tar.gz
+            release-out/SHA256SUMS
+            release-out/release.json
+
+      - name: 草拟 Release 并上传全部资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER="$(cat VERSION | tr -d '[:space:]')"
+          TAG="v$VER"
           node -e "
             const fs=require('fs');
             const v=fs.readFileSync('VERSION','utf8').trim();
             const cl=fs.readFileSync('CHANGELOG.md','utf8');
-            const m=cl.match(new RegExp('## \\\\['+v+'[^\\]]*\\\\][\\\\s\\\\S]*?(?=\\\\n## |$)'));
+            const re=new RegExp('## \\\\['+v.replace(/\\./g,'\\\\.')+'\\\\][\\\\s\\\\S]*?(?=\\\\n## |$)');
+            const m=cl.match(re);
             fs.writeFileSync('release-notes.md', m?m[0]:('Credit Atlas '+v));
           "
+          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes || true
+          gh release create "$TAG" --draft --title "v$VER" --notes-file release-notes.md
+          gh release upload "$TAG" release-out/credit-atlas-*-code.tar.gz release-out/SHA256SUMS release-out/release.json
 
-      - name: 创建 GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: release-notes.md
-          files: credit-atlas-*.tgz
+      - name: 发布不可变 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="$(cat VERSION | tr -d '[:space:]')"
+          gh release edit "v$ver" --draft=false --latest
+          gh release view "v$ver" --json tagName,isDraft,isImmutable,assets --jq '{tag:.tagName,draft:.isDraft,immutable:.isImmutable,assets:[.assets[].name]}'

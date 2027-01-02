@@ -1832,11 +1832,19 @@ function readVersion(): string {
 }
 
 /** 运行中的代码版本：读取部署时写入的提交号（dist/../.atlas-build.json），便于确认线上是否已是最新 */
-function gitInfo(): { commit: string; branch: string; deployedAt: string } {
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(ROOT, '.atlas-build.json'), 'utf8'))
-    return { commit: String(j.commit || ''), branch: String(j.branch || ''), deployedAt: String(j.deployedAt || '') }
-  } catch { return { commit: '', branch: '', deployedAt: '' } }
+function gitInfo(): { commit: string; branch: string; deployedAt: string; tag: string; version: string; builtAt: string; runtimeKey: string } {
+  const empty = { commit: '', branch: '', deployedAt: '', tag: '', version: '', builtAt: '', runtimeKey: '' }
+  let j: any = {}
+  try { j = JSON.parse(fs.readFileSync(path.join(ROOT, '.atlas-build.json'), 'utf8')) || {} } catch { return empty }
+  return {
+    commit: String(j.commit || ''),
+    branch: String(j.branch || j.ref || ''),
+    deployedAt: String(j.deployedAt || process.env.ATLAS_DEPLOYED_AT || ''),
+    tag: String(j.tag || (j.version ? 'v' + j.version : '')),
+    version: String(j.version || ''),
+    builtAt: String(j.builtAt || ''),
+    runtimeKey: String(j.runtimeKey || ''),
+  }
 }
 
 function extractCookie(cookie: string | undefined, name: string): string | null {

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Credit Atlas 容器入口：把「固化目录」（挂载的宿主目录）当作唯一工作区。
+# Credit Atlas 容器入口。
 #
+# 推荐模式（0.4.1+ 不可变 Release）：
+#   ATLAS_RELEASE_DIR=/opt/credit-atlas/releases/<ver>-<sha12>
+#   → 代码是只读挂载的 Release 产物（CI 已编译好 dist/），依赖来自镜像的 /opt/credit-atlas/node_modules，
+#     数据在 /workspace/data（可写卷）。入口只校验后直接启动，不安装依赖、不重新编译。
+#
+# 兼容模式（旧 workspace / 镜像内置副本）：
 #   /workspace  ← 宿主挂载目录（源码 / 依赖 / 编译产物 / 运行数据 全在这里）
 #   /opt/credit-atlas ← 镜像内置副本（未挂载时的回退，自包含可运行）
-#
-# 容器内可直接：
-#   git -C /workspace pull        # 从 GitHub 更新源码（加速源已在镜像内配置）
-#   npm --prefix /workspace install <pkg>   # 更新依赖（淘宝源已在镜像内配置）
-#   容器重建后，源码 / node_modules / dist / data 都还在宿主目录，不丢。
 set -euo pipefail
 
 WORKSPACE="${WORKSPACE:-/workspace}"
@@ -21,6 +22,28 @@ elif [ -f "${FALLBACK}/package.json" ]; then
 else
   echo "[entrypoint] 找不到可运行的工作区" >&2
   exit 1
+fi
+
+# ---------- 不可变 Release 模式 ----------
+if [ -n "${ATLAS_RELEASE_DIR:-}" ]; then
+  if [ ! -f "${ATLAS_RELEASE_DIR}/dist/cli.js" ]; then
+    echo "[entrypoint] ATLAS_RELEASE_DIR=${ATLAS_RELEASE_DIR} 缺少 dist/cli.js（Release 不完整）" >&2
+    exit 1
+  fi
+  if [ ! -d "${ATLAS_RELEASE_DIR}/frontend" ]; then
+    echo "[entrypoint] ATLAS_RELEASE_DIR=${ATLAS_RELEASE_DIR} 缺少 frontend/" >&2
+    exit 1
+  fi
+  # 依赖由运行时镜像提供（/opt/credit-atlas/node_modules）；向上解析要求 release 放在 /opt/credit-atlas/releases/ 下
+  case "${ATLAS_RELEASE_DIR}" in
+    /opt/credit-atlas/releases/*) ;;
+    *) echo "[entrypoint] 警告：ATLAS_RELEASE_DIR 不在 /opt/credit-atlas/releases/ 下，Node 可能解析不到镜像依赖" >&2 ;;
+  esac
+  cd "${ATLAS_RELEASE_DIR}"
+  export ATLAS_RELEASE_MODE=1
+  echo "[entrypoint] Release 模式：${ATLAS_RELEASE_DIR}（只读代码，数据目录=${DATA_DIR:-未设置}）"
+  echo "[entrypoint] 版本：$(cat VERSION 2>/dev/null || echo '?')  commit：$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' .atlas-build.json 2>/dev/null | head -1)"
+  exec "$@"
 fi
 
 cd "${APP_DIR}"

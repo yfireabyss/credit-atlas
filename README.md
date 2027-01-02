@@ -100,3 +100,8 @@ credit-atlas dsh-host list | install <pkg> [--spec ...] | remove <pkg>
 - `VERSION` = `0.3.0`；发布版本号只在此文件。
 - 数据库：`data/atlas.sqlite`；备份直接复制该文件（WAL 下建议先 `PRAGMA wal_checkpoint`）。
 - **旧 0.2.x 的 Python 后端、MySQL 依赖、MCP（`ak_` 管理 Key）与旧前端已于 0.3.0 移除**；旧站未重建功能（账号池 CRUD/轮换/签到等）不在 0.3.0。
+
+## 部署与更新（0.4.1 起：不可变 Release）
+- 发布：`bash scripts/release.sh X.Y.Z`（校验 CHANGELOG/VERSION → build+guard → 推 main/release → 打 tag `vX.Y.Z`）；GitHub Actions 产出不可变 Release：`credit-atlas-X.Y.Z-code.tar.gz`、`SHA256SUMS`、`release.json`，附 Sigstore 构建来源证明。
+- 部署机：`bash deploy.sh --update` 下载并校验 Release → 解压到 `deploys/<实例>/releases/<ver>-<sha12>/`（只读）→ 用运行时镜像 `credit-atlas-runtime:<runtimeKey>` 启动，代码只读挂载、数据在 `deploys/<实例>/data/` → 健康门禁（容器 healthy + `/health` 的 version/commit 匹配）→ 失败自动回滚。
+- 其他：`--check-update`、`--rollback`、`--update --to vX.Y.Z`、`--rebuild-runtime`、`--status`、`--backup`、`--restore`。详见 `docs/UPDATE.md`。
