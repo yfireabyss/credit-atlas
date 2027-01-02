@@ -81,3 +81,12 @@ test('0.4.0 e2e 基线脚本存在', () => {
   const e2e = fs.readFileSync('scripts/e2e-smoke.mjs', 'utf8')
   for (const t of ['登录页密码框可编辑', '服务端分页（vkeys）', 'Trae 能力开关即时渲染', 'Trae 模型上下文分档下拉', 'Trae 识图能力跟随上游']) assert.ok(e2e.includes(t), t)
 })
+
+test('0.4.1 移动端导航壳：底部 Tabbar / 更多抽屉 / 卡片视图', () => {
+  const mobile = fs.readFileSync('frontend/js/mobile.js', 'utf8')
+  for (const t of ['mountMobileShell', 'openMoreDrawer', 'data-mb-more', 'mb-bar', 'cards-view']) assert.ok(mobile.includes(t), t)
+  assert.ok(app.includes("from './js/mobile.js'"))
+  assert.ok(app.includes('decorateTables') && app.includes('refreshMobileShell'))
+  const css = fs.readFileSync('frontend/style.css', 'utf8')
+  for (const t of ['.mb-bar{display:flex', '.mb-drawer-mask{display:flex', 'body.cards-view', 'data-label']) assert.ok(css.includes(t), t)
+})

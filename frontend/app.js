@@ -3,6 +3,7 @@
 import { state, $, el, esc, fmt, api, toast } from './js/api.js'
 import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog } from './js/components.js'
 import { loadPref, savePref, buildQuery, renderServerTable } from './js/table.js'
+import { mountMobileShell, openMoreDrawer, isMobile } from './js/mobile.js'
 
 
 // ---------------- 登录 ----------------
@@ -156,6 +157,7 @@ function buildShell() {
   $('#side-backdrop').onclick = closeSide
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSide() })
   window.addEventListener('resize', () => { if (window.innerWidth > 900) closeSide() })
+  clearTimeout(window.__mbResizeT); window.__mbResizeT = setTimeout(() => { refreshMobileShell() }, 200)
   ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
   $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
   $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
@@ -318,12 +320,58 @@ async function showTab(id, opts = {}) {
   if (location.hash !== '#/' + id) { suppressHash = true; location.hash = '#/' + id; setTimeout(() => { suppressHash = false }, 0) }
   document.title = page.title + ' · Credit Atlas'
   document.body.classList.remove('side-open')
+  decorateTables(pane); observePane(pane)
+  refreshMobileShell()
 }
 function loadView(id) {
   const pid = id || currentTabId()
   const pane = paneStore.get(pid)
   const keep = pane ? ELS.content.scrollTop : 0
   return showTab(pid, { force: true }).then(() => { if (ELS) ELS.content.scrollTop = keep })
+}
+
+
+// ---------------- 移动端：表格卡片视图标注（td[data-label]） ----------------
+function decorateTables(root) {
+  if (!root) return
+  root.querySelectorAll('table').forEach((t) => {
+    const ths = [...t.querySelectorAll('thead th')].map((th) => (th.textContent || '').trim())
+    if (!ths.length) return
+    if (ths.length <= 3) { t.dataset.cards = 'off'; return }
+    t.dataset.cards = 'on'
+    t.querySelectorAll('tbody tr').forEach((tr) => {
+      const tds = [...tr.children].filter((c) => c.tagName === 'TD')
+      if (tds.length === 1 && tds[0].colSpan > 1) { tds[0].dataset.label = ''; return }
+      tds.forEach((td, i) => { td.dataset.label = ths[i] || '' })
+    })
+  })
+}
+let mbCleanup = null
+function refreshMobileShell() {
+  if (mbCleanup) { try { mbCleanup() } catch {} ; mbCleanup = null }
+  if (!isMobile()) return
+  const cur = tabState.active || 'dashboard'
+  const curTop = topOfPage(cur) || NAV_TOPS[0]
+  const items = curTop.items.map(pageOf).filter((p) => p && roleAllowed(p)).map((p) => ({ id: p.id, title: p.title }))
+  mbCleanup = mountMobileShell({
+    top: curTop.title, topItems: items,
+    onTop: (id) => { openTop(id) },
+    onItem: (id) => { openPage(id) },
+    onMore: () => openMoreDrawer({ top: curTop.title, topItems: items, onPick: (id) => openPage(id) }),
+    onOpenSidebar: () => document.body.classList.add('side-open'),
+    onToggleCards: () => {},
+  })
+  // 标注当前激活面板里的表格
+  const activePane = paneStore.get(cur)
+  if (activePane) { decorateTables(activePane); observePane(activePane) }
+}
+const paneObservers = new WeakMap()
+function observePane(pane) {
+  if (!pane || paneObservers.has(pane)) return
+  let t = null
+  const ob = new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => decorateTables(pane), 60) })
+  ob.observe(pane, { childList: true, subtree: true })
+  paneObservers.set(pane, ob)
 }
 
 // ---------------- 监控大屏 ----------------
@@ -1713,6 +1761,11 @@ for (const mod of ['./js/pages/redemptions.js','./js/pages/notifications.js','./
 }
 
 // ---------------- 路由 ----------------
+try {
+  if (!localStorage.getItem('atlas.cardsView')) {
+    if (window.innerWidth <= 520 && localStorage.getItem('atlas.cardsTouched') !== '1') document.body.classList.add('cards-view')
+  } else if (localStorage.getItem('atlas.cardsView') === '1') document.body.classList.add('cards-view')
+} catch {}
 async function boot() {
   try {
     const me = await api('/api/me')

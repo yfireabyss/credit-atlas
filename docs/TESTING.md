@@ -19,3 +19,8 @@ node --test dist/tests/*.test.js
 ## 0.4.0 e2e 回归基线
 运行：`CHROME_BIN=/usr/bin/microsoft-edge node scripts/e2e-smoke.mjs`（可设 `ATLAS_URL`、`ATLAS_PASS`）。
 零额外依赖，CDP 协议驱动，覆盖 12 项：登录页密码框可编辑、登录进入控制台、服务端分页（共 39 条 15/页）、每页 30 条切换、Trae 能力开关即时渲染、Trae 上下文分档下拉、Trae 识图能力跟随上游、渠道页模块化加载、兑换码页模块化加载、系统任务页模块化加载、声明与上游表一致性、请求策略删除。
+
+## 0.4.1 移动端/平板适配（Vant Tabbar + 卡片视图 + pure-admin 响应式结构参考）
+- 参考来源：Vant Grid/Tabbar 语义（youzan/vant）、vue-pure-admin 的 deviceDetection/isMobile 移动端布局切换。
+- ≤1100px 平板收窄侧栏；≤900px 抽屉侧栏+遮罩、底部导航栏（当前顶级下主要页面+更多）、顶部场景条、弹窗全屏、宽表横滚；≤520px 两列 KPI、卡片视图（宽表自动转卡片，td[data-label]）。
+- 契约测试：responsive.test.ts（6 项）+ frontend-contract 新增 1 项，总计 107/107 PASS。
