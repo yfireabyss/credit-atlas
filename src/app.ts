@@ -1789,16 +1789,15 @@ export function buildApp(): FastifyInstance {
     app.addHook('onSend', async (req, reply, payload) => {
       const u = String(req.url || '').split('?')[0]
       if (/\.(html|js|css)$/.test(u)) reply.header('cache-control', 'no-cache, must-revalidate')
+      // index.html 的 ?v= 版本号按当前 app.js 修改时间动态注入（内存替换，不改磁盘文件）
+      if ((u === '/' || u === '/index.html') && buildTag && typeof payload === 'string') {
+        return payload.replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + buildTag)
+      }
       return payload
     })
-    // 动态构建号：启动时把 app.js 的 mtime 写入 index.html，部署后 URL 必变
-    try {
-      const idx = path.join(feDir, 'index.html'), js = path.join(feDir, 'app.js')
-      const build = String(Math.floor(fs.statSync(js).mtimeMs))
-      const raw = fs.readFileSync(idx, 'utf8')
-      const next = raw.replace(/\?v=\d+|\?v=__BUILD__/g, '?v=' + build)
-      if (next !== raw) fs.writeFileSync(idx, next)
-    } catch { /* ignore */ }
+    // 动态构建号：把 app.js 的 mtime 作为版本号在响应时注入 index.html（不写磁盘，避免污染 git 工作区）
+    let buildTag = ''
+    try { buildTag = String(Math.floor(fs.statSync(path.join(feDir, 'app.js')).mtimeMs)) } catch { /* ignore */ }
     app.register(fastifyStatic as any, { root: feDir, prefix: '/', wildcard: false })
   }
 
