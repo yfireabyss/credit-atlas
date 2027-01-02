@@ -131,7 +131,7 @@ function buildShell() {
   const u = state.user || {}
   root.appendChild(el(`<div class="app-shell">
     <aside class="sidebar" id="sidebar">
-      <div class="side-brand"><span class="logo">A</span><b>Atlas Gateway</b></div>
+      <div class="side-brand"><span class="logo">A</span><b>Atlas Gateway</b><button class="btn ghost only-mobile" id="side-close" aria-label="关闭导航">✕</button></div>
       <div class="side-scroll" id="side-scroll"></div>
       <div class="side-foot">
         <div class="side-user"><span class="u-name">${esc(u.username || '')}</span><span class="u-role">${esc(u.role || '')}</span></div>
@@ -139,14 +139,23 @@ function buildShell() {
         <button class="btn ghost" id="side-collapse" title="折叠/展开侧栏">⇤</button>
       </div>
     </aside>
+    <div class="side-backdrop" id="side-backdrop"></div>
     <div class="workspace">
       <div class="tabbar" id="tabbar">
+        <button class="btn ghost only-mobile side-toggle" id="side-open" aria-label="打开导航" title="打开导航">☰</button>
         <div class="tabs" id="tab-list"></div>
       </div>
       <main class="content" id="content"></main>
     </div>
   </div>`))
   ELS = { side: $('#side-scroll'), content: $('#content'), tabList: $('#tab-list') }
+  // 移动端抽屉：汉堡打开 / 遮罩或 ✕ 关闭 / 选完页面自动收起
+  const closeSide = () => document.body.classList.remove('side-open')
+  $('#side-open').onclick = () => document.body.classList.toggle('side-open')
+  $('#side-close').onclick = closeSide
+  $('#side-backdrop').onclick = closeSide
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSide() })
+  window.addEventListener('resize', () => { if (window.innerWidth > 900) closeSide() })
   ELS.content.addEventListener('scroll', () => { if (tabState.active) scrollMem.set(tabState.active, ELS.content.scrollTop) })
   $('#btn-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST' }) } catch {} state.token = ''; localStorage.removeItem('ca_token'); paneStore.clear(); renderedPanes.clear(); ELS = null; renderLogin() }
   $('#side-collapse').onclick = () => document.body.classList.toggle('side-collapsed')
