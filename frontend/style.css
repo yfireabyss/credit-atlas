@@ -330,3 +330,11 @@ input,select,textarea{max-width:100%}
   body.cards-view .tab-pane table[data-cards="on"] tbody td::before{flex:0 0 84px}
   body.cards-view .tab-pane table[data-cards="on"] tbody tr{margin-bottom:8px;border-radius:9px;padding:2px 0 4px}
 }
+/* 卡片视图：首列勾选框放到卡片右上角，不占一行 */
+@media (max-width:900px){
+  body.cards-view .tab-pane table[data-cards="on"] tbody tr{position:relative;padding-top:2px}
+  body.cards-view .tab-pane table[data-cards="on"] tbody td[data-label=""]{position:absolute;top:8px;right:10px;padding:0;border:0;width:auto}
+  body.cards-view .tab-pane table[data-cards="on"] tbody td[data-label=""] input{width:18px;height:18px}
+  body.cards-view .tab-pane table[data-cards="on"] tbody tr > td:first-child:not([data-label=""]){padding-top:8px}
+  body.cards-view .tab-pane table[data-cards="on"] tbody tr > td:first-child[data-label=""] + td{padding-top:10px}
+}
