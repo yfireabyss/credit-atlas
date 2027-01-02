@@ -39,12 +39,12 @@ try {
 
   // 分页：API Key 管理
   await c.evalJs(`location.hash='#/vkeys'`)
-  await waitFor(`/共 39 条/.test(document.querySelector('.pager')?.innerText||'')`)
-  const pg = await c.evalJs(`(() => { const t=document.querySelector('.pager')?.innerText||''; return {total:t.match(/共 [\\d,]+ 条/)?.[0]||'', size:document.querySelector('.pg-size')?.value, rows:document.querySelectorAll('table tbody tr').length} })()`)
+  await waitFor(`(() => { const p=document.querySelector('.tab-pane[data-pane="vkeys"]'); return p && /共 39 条/.test(p.innerText||'') })()`)
+  const pg = await c.evalJs(`(() => { const pane=document.querySelector('.tab-pane[data-pane="vkeys"]'); const t=pane?.querySelector('.pager')?.innerText||''; return {total:t.match(/共 [\\d,]+ 条/)?.[0]||'', size:pane?.querySelector('.pg-size')?.value, rows:pane?.querySelectorAll('table tbody tr').length} })()`)
   check('服务端分页（vkeys）', pg.size === '15' && /共 39 条/.test(pg.total), JSON.stringify(pg))
-  await c.evalJs(`document.querySelector('.pg-size').value='30'; document.querySelector('.pg-size').dispatchEvent(new Event('change'))`)
-  await waitFor(`document.querySelectorAll('table tbody tr').length===30`)
-  check('分页每页 30 条', await c.evalJs(`document.querySelector('.pg-size')?.value==='30' && document.querySelectorAll('table tbody tr').length===30`))
+  await c.evalJs(`(() => { const s=document.querySelector('.tab-pane[data-pane="vkeys"] .pg-size'); s.value='30'; s.dispatchEvent(new Event('change')) })()`)
+  await waitFor(`document.querySelectorAll('.tab-pane[data-pane="vkeys"] table tbody tr').length===30`)
+  check('分页每页 30 条', await c.evalJs(`document.querySelector('.tab-pane[data-pane="vkeys"] .pg-size')?.value==='30' && document.querySelectorAll('.tab-pane[data-pane="vkeys"] table tbody tr').length===30`))
 
   // 插件弹窗 + 能力开关 + 模型分档
   await c.evalJs(`location.hash='#/plugin-center'`); await sleep(1200)

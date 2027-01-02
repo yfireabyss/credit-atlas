@@ -26,7 +26,8 @@ export function register() { globalThis.__ATLAS_ADD_PAGE__('vkeys', 'API Key 管
         <td>${p.rate_limit_rpm || '不限'}</td><td>${esc(p.grp || 'default')}</td>
         <td><button class="btn" data-vk-edit="${esc(k.id)}">策略</button> <button class="btn" data-vk-toggle="${esc(k.id)}" data-en="${k.enabled ? '1' : '0'}">${k.enabled ? '停用' : '启用'}</button> <button class="btn danger" data-vk-del="${esc(k.id)}">删除</button></td></tr>`
     }).join('')}</tbody></table>${pagerHtml({ page: resp.page, size: resp.pageSize }, total)}` : '<div class="muted">暂无 Key</div>'
-    bindPager($('#vk-list'), { page: resp.page, size: resp.pageSize }, draw)
+    st.page = resp.page; st.size = resp.pageSize; savePref('vkeys', st)
+    bindPager($('#vk-list'), st, draw)
     $('#vk-check-all').onchange = (e) => { for (const k of page) e.target.checked ? selected.add(k.id) : selected.delete(k.id); draw() }
     $('#vk-list').querySelectorAll('[data-vk-sel]').forEach((i) => i.onchange = () => { i.checked ? selected.add(i.dataset.vkSel) : selected.delete(i.dataset.vkSel); draw() })
     $('#vk-bulk-del').style.display = selected.size ? '' : 'none'

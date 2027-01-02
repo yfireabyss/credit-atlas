@@ -76,3 +76,8 @@ test('0.4.0 补齐：Passkey/OIDC、钻入式设置、前端页面模块化', ()
   assert.ok(fs.existsSync('frontend/js/pages/notifications.js'))
   assert.ok(fs.existsSync('frontend/js/pages/system-tasks.js'))
 })
+
+test('0.4.0 e2e 基线脚本存在', () => {
+  const e2e = fs.readFileSync('scripts/e2e-smoke.mjs', 'utf8')
+  for (const t of ['登录页密码框可编辑', '服务端分页（vkeys）', 'Trae 能力开关即时渲染', 'Trae 模型上下文分档下拉', 'Trae 识图能力跟随上游']) assert.ok(e2e.includes(t), t)
+})

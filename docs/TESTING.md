@@ -15,3 +15,7 @@ node --test dist/tests/*.test.js
 - `dsh-relay.test.ts`：OpenAI⇄DSH 协议转换、图片 400、`collectDsh` 聚合、非流式走 DSH 且扣费/记录、流式 SSE（含 `[DONE]` 与 include_usage）、封堵 403 / 余额 402、DSH 模型对外声明选择
 - `public-models.test.ts`：自动挡一键声明全部上游模型、同 id 多 provider 合并候选链、自定义对外名与多候选故障转移（首个失败自动下一个）、全失败 503 `model_unavailable`
 - `inhouse-plugins.test.ts`：自研插件市场扫描、安装/启停/更新/卸载、普通用户 403
+
+## 0.4.0 e2e 回归基线
+运行：`CHROME_BIN=/usr/bin/microsoft-edge node scripts/e2e-smoke.mjs`（可设 `ATLAS_URL`、`ATLAS_PASS`）。
+零额外依赖，CDP 协议驱动，覆盖 10 项：登录页密码框可编辑、登录进入控制台、服务端分页（共 39 条 15/页）、每页 30 条切换、Trae 能力开关即时渲染、Trae 上下文分档下拉、Trae 识图能力跟随上游、渠道页模块化加载、兑换码页模块化加载、系统任务页模块化加载。
