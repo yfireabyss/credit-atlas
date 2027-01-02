@@ -32,7 +32,8 @@ function renderLogin() {
   const doLogin = async () => {
     const msg = $('#lg-msg'); msg.textContent = ''
     try {
-      const r = await api('/api/login', { method: 'POST', body: { username: $('#lg-u').value.trim(), password: $('#lg-p').value } })
+      const remember = $('#lg-remember').checked
+      const r = await api('/api/login', { method: 'POST', body: { username: $('#lg-u').value.trim(), password: $('#lg-p').value, rememberDays: remember ? 15 : 1 }, _noRefresh: true })
       state.token = r.token; localStorage.setItem('ca_token', r.token)
       if ($('#lg-remember').checked) {
         localStorage.setItem('ca_remember_until', String(Date.now() + 15 * 86400 * 1000))
@@ -52,14 +53,19 @@ function renderLogin() {
 }
 /** 启动入口：仅在 15 天免密有效且有 token 时先尝试免密，失败由 boot() 清理后停在登录页 */
 async function startApp() {
+  let until = 0
+  try { until = Number(localStorage.getItem('ca_remember_until') || 0) } catch {}
+  if (until && until > Date.now()) return boot()
+  if (until && until <= Date.now()) { try { localStorage.removeItem('ca_remember_until') } catch {} }
+  // 没有免密标记但有访问令牌：先走 boot，过期由 401 自动刷新决定
+  if (state.token) return boot()
+  // 令牌被清但刷新 Cookie 仍在（例如浏览器清理了 localStorage）：尝试用 Cookie 换令牌
   try {
-    const until = Number(localStorage.getItem('ca_remember_until') || 0)
-    if (until <= Date.now() || !state.token) {
-      if (until <= Date.now()) { try { localStorage.removeItem('ca_remember_until') } catch {} }
-      return renderLogin()
-    }
-  } catch { return renderLogin() }
-  await boot()
+    const mod = await import('./js/api.js')
+    const t = await mod.refreshAccessToken()
+    if (t) { try { if (!localStorage.getItem('ca_remember_until')) localStorage.setItem('ca_remember_until', String(Date.now() + 15 * 86400 * 1000)) } catch {} return boot() }
+  } catch {}
+  return renderLogin()
 }
 
 // ---------------- 首次登录强制改密 ----------------

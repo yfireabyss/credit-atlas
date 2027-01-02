@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { derivePublicBaseUrl, settings } from './config.js'
 import { db, initSchema, nowIso } from './db.js'
 import {
-  ACCESS_TTL_SECONDS, REFRESH_COOKIE, createSession, findSessionByRefresh, getUser, hashPassword,
+  ACCESS_TTL_SECONDS, REFRESH_COOKIE, createSession, extendSession, findSessionByRefresh, getUser, hashPassword,
   identify, issueToken, listUsers, refreshCookieHeader, revokeByRefresh, revokeSession, setPassword, verifyPassword,
 } from './security.js'
 import { getPlatform, updatePlatform, findVirtualKey, savePlatform, type PlatformDoc } from './platform-state.js'
@@ -166,8 +166,9 @@ export function buildApp(): FastifyInstance {
     if (!username || !password) { reply.code(401); return { error: '用户名或密码错误' } }
     const u = getUser(username)
     if (!u || Number(u.disabled) || !verifyPassword(password, u as any)) { reply.code(401); return { error: '用户名或密码错误' } }
-    const { session, refreshToken } = createSession(username, String((req as any).ip || ''), String(req.headers['user-agent'] || ''))
-    reply.header('set-cookie', refreshCookieHeader(refreshToken))
+    const rememberDays = Math.min(30, Math.max(1, Number(b.rememberDays || 7)))
+    const { session, refreshToken } = createSession(username, String((req as any).ip || ''), String(req.headers['user-agent'] || ''), rememberDays)
+    reply.header('set-cookie', refreshCookieHeader(refreshToken, rememberDays * 86400))
     const must = Number((u as any).must_change_password ?? 0) === 1
     return { ok: true, token: issueToken(u), access_token: issueToken(u), session: { id: session.id, username }, mustChangePassword: must, bootstrapDone: isBootstrapDone() }
   })
@@ -199,9 +200,11 @@ export function buildApp(): FastifyInstance {
     if (!s) { reply.code(401); return { error: '刷新令牌无效' } }
     const u = getUser(s.username)
     if (!u || Number(u.disabled)) { reply.code(401); return { error: '账号不可用' } }
-    const { refreshToken } = createSession(u.username)
-    reply.header('set-cookie', refreshCookieHeader(refreshToken))
-    return { ok: true, token: issueToken(u), access_token: issueToken(u) }
+    // 滑动续期：同一 refresh 令牌续 15 天，免密窗口随活跃访问顺延
+    const days = 15
+    extendSession(s.id, days)
+    reply.header('set-cookie', refreshCookieHeader(raw, days * 86400))
+    return { ok: true, token: issueToken(u), access_token: issueToken(u), expires_in: ACCESS_TTL_SECONDS, refresh_max_age: days * 86400 }
   })
 
   app.post('/api/auth/logout', async (req, reply) => {

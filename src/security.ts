@@ -129,11 +129,12 @@ export interface Session {
   expires_at: number
 }
 
-export function createSession(username: string, ip = '', ua = ''): { session: Session; refreshToken: string } {
+export function createSession(username: string, ip = '', ua = '', ttlDays = 7): { session: Session; refreshToken: string } {
   const sid = 'sess_' + crypto.randomBytes(12).toString('hex')
   const refresh = crypto.randomBytes(32).toString('hex')
   const now = Date.now()
-  const expiresAt = now + 7 * 86400 * 1000
+  const days = Math.min(30, Math.max(1, Number(ttlDays) || 7))
+  const expiresAt = now + days * 86400 * 1000
   db().prepare(
     `INSERT INTO auth_sessions (id, username, created_at, last_active_at, expires_at, revoked, refresh_hash, ip, user_agent)
      VALUES (?,?,?,?,?,0,?,?,?)`,
@@ -146,6 +147,14 @@ export function findSessionByRefresh(refresh: string): Session | null {
   if (!row) return null
   if (Number(row.expires_at) < Date.now()) return null
   return row as Session
+}
+
+/** 滑动续期：延长已有会话的过期时间（刷新令牌时调用，免密窗口随之滑动） */
+export function extendSession(sid: string, ttlDays = 15): number {
+  const days = Math.min(30, Math.max(1, Number(ttlDays) || 15))
+  const expiresAt = Date.now() + days * 86400 * 1000
+  db().prepare('UPDATE auth_sessions SET expires_at = ?, last_active_at = ? WHERE id = ?').run(expiresAt, nowIso(), sid)
+  return expiresAt
 }
 
 export function revokeSession(sid: string): void {
