@@ -101,6 +101,8 @@ export function buildApp(): FastifyInstance {
       version: readVersion(),
       build: readVersion(),
       git: gitInfo(),
+      pid: process.pid,
+      startedAt: new Date(Date.now() - Math.floor(process.uptime() * 1000)).toISOString(),
       db: 'sqlite',
       users: (db().prepare('SELECT COUNT(*) AS n FROM users').get() as any).n,
       bootstrapDone: isBootstrapDone(),

@@ -308,14 +308,14 @@ EOFJSON
       exit 1
     fi
 
-    # 5) 重启容器（入口脚本不会再重复编译，因为 dist 已最新）
-    compose up -d >/dev/null
-    echo "[deploy] 已重启容器，等待健康检查 …"
+    # 5) 强制重建并启动容器（compose up -d 在 compose 未变时不会重启，会继续跑旧内存代码）
+    compose up -d --force-recreate >/dev/null
+    echo "[deploy] 已重建并启动容器，等待健康检查 …"
     # 6) 健康核对：确认容器 healthy 且 /health 返回的提交号 == 远程提交号
     OK=0
     for i in $(seq 1 40); do
       H="$(curl -fsS -m 5 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)"
-      if [ -n "$H" ] && printf '%s' "$H" | grep -q '"ok":true' && printf '%s' "$H" | grep -q "\"commit\":\"$NEW_SHA\""; then OK=1; break; fi
+      if [ -n "$H" ] && printf '%s' "$H" | grep -q '"ok":true' && printf '%s' "$H" | grep -q "\"commit\":\"$NEW_SHA\"" && docker inspect --format '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null | grep -q healthy; then OK=1; break; fi
       sleep 1
     done
     if [ "$OK" != "1" ]; then
@@ -325,7 +325,7 @@ EOFJSON
       cat > "$WS/.atlas-build.json" <<EOFJSON
 {"commit":"$OLD_SHA","branch":"$REF","deployedAt":"$(date -Iseconds)","ref":"$REF","rolledBackFrom":"$NEW_SHA"}
 EOFJSON
-      compose up -d >/dev/null 2>&1 || true
+      compose up -d --force-recreate >/dev/null 2>&1 || true
       exit 1
     fi
     # 7) 若仓库里的 deploy.sh 更新了：同步到外层并重跑一遍（用新模板重建 compose，避免旧脚本覆盖稳定性配置）
