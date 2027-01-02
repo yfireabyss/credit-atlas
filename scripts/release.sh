@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Credit Atlas 发布：更新版本号 → 本地 build+guard → 推送 main/release → 打 tag 触发 GitHub Release
-# 用法：bash scripts/release.sh X.Y.Z [--no-push]
+# 用法：bash scripts/release.sh X.Y.Z
 set -euo pipefail
 VER="${1:-}"
 [ -n "$VER" ] || { echo "用法：bash scripts/release.sh X.Y.Z" >&2; exit 1; }

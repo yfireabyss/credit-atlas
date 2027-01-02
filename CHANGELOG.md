@@ -1,5 +1,11 @@
 # 变更记录
 
+## [0.4.4] - 2027-01-02
+
+### 更新机制收尾
+- `deploy.sh --status` 版本状态输出修正（jq 语法），展示 current/previous 的 tag、目录、commit、runtimeKey；`scripts/release.sh` 用法说明清理。
+- 验证：v0.4.3 → v0.4.4 增量更新（runtimeKey 未变，秒级切换）、`--rollback` 回退、失败版本（无新格式资产的旧 tag）拒绝且不影响运行容器。
+
 ## [0.4.3] - 2027-01-02
 
 ### 运行时镜像构建修正

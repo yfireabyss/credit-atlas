@@ -322,7 +322,7 @@ snapshot_data() {
   echo "$dir"
 }
 prune_backups() {
-  local list; list="$(ls -1dt "$BACKUPS"/*-preupdate 2>/dev/null || true)"
+  local list; list="$(ls -1dt "$BACKUPS"/*-preupdate "$BACKUPS"/*-preupdate-mot 2>/dev/null || true)"
   local n=0 d
   for d in $list; do
     n=$((n+1))
@@ -510,7 +510,11 @@ case "$ACTION" in
     compose logs -f; exit 0 ;;
   status)
     if [ -f "$COMPOSE_FILE" ]; then compose ps; fi
-    echo "版本状态：$(cat "$STATE_FILE" 2>/dev/null | jq -c '{current:.current|{tag,commit,deployedAt}, previous:.previous|if .==null then null else {tag} end}' 2>/dev/null || echo '无')"
+    if [ -f "$STATE_FILE" ]; then
+      echo "版本状态：$(jq -c '{current:{tag:.current.tag,dir:.current.dir,commit:.current.commit,runtimeKey:.current.runtimeKey},previous:(.previous|if .==null then null else {tag:.tag,dir:.dir} end)}' "$STATE_FILE" 2>/dev/null || echo '无法解析 state.json')"
+    else
+      echo "版本状态：无（尚未通过 Release 部署）"
+    fi
     echo "健康摘要：$(health_summary)"
     exit 0 ;;
   check-update)
