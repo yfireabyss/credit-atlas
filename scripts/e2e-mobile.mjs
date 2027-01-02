@@ -55,6 +55,8 @@ try {
       check('场景条显示当前顶级', await c.evalJs(`/网关运行/.test(document.querySelector('.mb-scene')?.textContent||'')`))
       check('桌面标签条在手机隐藏', await c.evalJs(`getComputedStyle(document.querySelector('.tabbar')).display==='none'`))
       check('仪表盘两栏折叠为单列', await c.evalJs(`(() => { const g=document.querySelector('.cols-2'); return getComputedStyle(g).gridTemplateColumns.split(' ').length===1 })()`))
+      check('底部导航紧凑（≤46px，图标≤15px，无悬浮按钮）', await c.evalJs(`(() => { const b=document.querySelector('.mb-bar'); const it=b.querySelector('.mb-item'); return b.getBoundingClientRect().height<=48 && parseFloat(getComputedStyle(b.querySelector('.mb-ico')).fontSize)<=15 && !document.querySelector('.mb-cards-btn') })()`))
+      check('场景条右侧有卡片/表格视图切换', await c.evalJs(`!!document.querySelector('.mb-scene .mb-view-btn') && /卡片|表格/.test(document.querySelector('.mb-view-btn').textContent)`))
     }
     if (w === 768) check('平板竖屏仍为抽屉导航（无底栏）', await c.evalJs(`getComputedStyle(document.querySelector('.mb-bar')).display==='flex' && getComputedStyle(document.querySelector('.sidebar')).transform !== 'none'`))
     if (w === 1024) check('平板横屏显示桌面侧栏且底栏隐藏', await c.evalJs(`(() => { const mb=document.querySelector('.mb-bar'); const hidden=!mb || getComputedStyle(mb).display==='none'; const sb=document.querySelector('.sidebar'); return hidden && getComputedStyle(sb).position!=='fixed' && sb.getBoundingClientRect().left===0 })()`))
@@ -82,9 +84,11 @@ try {
   await waitFor(`location.hash==='#/vkeys' && !document.querySelector('.mb-drawer')`, 8000)
   check('抽屉点选进入 API Key 管理', await c.evalJs(`location.hash==='#/vkeys'`))
   await waitFor(`!!document.querySelector('.tab-pane[data-pane="vkeys"] table tbody tr')`, 10000)
-  // 卡片视图
-  await c.evalJs(`document.body.classList.add('cards-view')`)
+  // 卡片视图（用场景条右侧的「▤ 卡片/表格」按钮切换；手机默认进入卡片视图）
+  await c.evalJs(`(() => { if (!document.body.classList.contains('cards-view')) document.querySelector('.mb-view-btn').click() })()`)
+  await sleep(300)
   await sleep(400)
+  check('视图切换按钮为卡片视图态（显示「表格」可切回）', await c.evalJs(`document.body.classList.contains('cards-view') && /表格/.test(document.querySelector('.mb-view-btn').textContent)`))
   const cards = await c.evalJs(`(() => { const t=document.querySelector('.tab-pane[data-pane="vkeys"] table'); const tds=[...(t?.querySelectorAll('tbody tr:first-child td')||[])]; const named=tds.filter(td=>td.dataset.label); const first=named[0]; return {on:t?.dataset.cards, labels:named.slice(0,4).map(td=>td.dataset.label), disp:first?getComputedStyle(first).display:'', flex:first?getComputedStyle(first).flexDirection:''} })()`)
   check('卡片视图宽表转卡片（td[data-label]）', cards.on === 'on' && cards.labels.length >= 4 && cards.disp === 'flex', JSON.stringify(cards))
   check('卡片视图无横向溢出', await c.evalJs(`document.documentElement.scrollWidth - window.innerWidth <= 0`))
