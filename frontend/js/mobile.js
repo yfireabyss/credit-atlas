@@ -12,9 +12,12 @@ export function mountMobileShell({ top, topItems, onTop, onItem, onMore, onOpenS
   const bar = document.createElement('nav')
   bar.className = 'mb-bar'
   bar.setAttribute('aria-label', '主导航')
-  const primary = (PRIMARY_SPLIT[top] || topItems.slice(0, 3)).map((id) => {
-    const it = topItems.find((x) => x.id === id) || topItems[0]
-    return it ? `<button class="mb-item" data-mb="${esc(it.id)}" ${it.id === topItems[0].id ? '' : ''}><span class="mb-ico">${NAV_EMOJI[it.id] || '•'}</span><span class="mb-txt">${esc(it.title.replace(/管理|清单|检查|日志|与积分/g, '').slice(0, 4))}</span></button>` : ''
+  // 主位按钮：按当前顶级分组的三到四个高频入口（topItems 为 {id,title} 列表）
+  const split = PRIMARY_SPLIT[top] || topItems.slice(0, 3).map((x) => x.id)
+  const primary = split.map((id) => {
+    const it = topItems.find((x) => x.id === id)
+    if (!it) return ''
+    return `<button class="mb-item" data-mb="${esc(it.id)}"><span class="mb-ico">${NAV_EMOJI[it.id] || '•'}</span><span class="mb-txt">${esc(it.title.replace(/管理|清单|检查|日志|与积分/g, '').slice(0, 4))}</span></button>`
   }).join('')
   bar.innerHTML = primary + `<button class="mb-item" data-mb-more><span class="mb-ico">⋯</span><span class="mb-txt">更多</span></button>`
   document.body.appendChild(bar)
