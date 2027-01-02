@@ -90,6 +90,7 @@ function renderChangePassword() {
 const PAGES = []
 function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { PAGES.push({ id, title, render, roles }) }
 globalThis.__ATLAS_ADD_PAGE__ = addPage
+globalThis.__ATLAS_OPEN_PAGE__ = (id) => showTab(id)
 
 // 顶级菜单（宝塔式）：点开一个顶级 → 标签条把该顶级下的全部功能横排成标签页
 const NAV_TOPS = [
