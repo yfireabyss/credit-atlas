@@ -295,3 +295,38 @@ input,select,textarea{max-width:100%}
 @media (max-width:520px){
   .mb-drawer-b{grid-template-columns:repeat(3,1fr)}
 }
+
+/* ================= 0.4.1 响应式收尾：栅格折叠 / 固定宽输入自适应 / 分页器与标签条 ================= */
+.cols-2{grid-template-columns:1fr 1fr}
+@media (max-width:900px){
+  /* 手机上只保留「场景条 + 底部导航」，隐藏桌面标签条避免双重导航 */
+  .tabbar{display:none}
+  .cols-2{grid-template-columns:1fr!important}
+  /* 卡片/弹窗内的两列栅格折叠为一列 */
+  .tab-pane [style*="grid-template-columns:1fr 1fr"],.modal-body [style*="grid-template-columns:1fr 1fr"]{grid-template-columns:1fr!important}
+  /* 行内固定宽度的输入框/下拉在窄屏铺满，避免溢出 */
+  .row > input[style*="width:"],.row > select[style*="width:"],.row > textarea[style*="width:"]{width:100%!important;flex:1 1 100%;min-width:0}
+  .row > .field[style*="width:"],.row > div[style*="width:"]{max-width:100%}
+  .modal-head .btn{flex:0 0 auto}
+  .modal-body input[style*="width:"],.modal-body select[style*="width:"]{max-width:100%}
+  /* 紧凑分页器：手机隐藏首页/尾页，保留上一页/下一页/页码/跳转 */
+  .pager{gap:5px!important;font-size:11.5px!important}
+  .pager .pg-first,.pager .pg-last{display:none}
+  .pager .btn{padding:5px 9px;min-height:32px}
+  .pager .pg-size{padding:2px 4px}
+  .pager .pg-jump{width:46px!important}
+}
+@media (max-width:520px){
+  .pager > span:first-child{flex:1 1 100%;text-align:center}
+  .pager .pg-next,.pager .pg-prev{padding:5px 8px}
+  .modal-foot{justify-content:space-between}
+  .modal-foot .btn{padding:6px 10px}
+  /* 卡片视图下操作按钮铺开一行 */
+  body.cards-view .tab-pane table[data-cards="on"] tbody td:last-child{flex-wrap:wrap}
+}
+/* 卡片视图下让堆叠更紧凑：短字段成对显示，长字段独占一行 */
+@media (max-width:900px){
+  body.cards-view .tab-pane table[data-cards="on"] tbody td{padding:4px 10px}
+  body.cards-view .tab-pane table[data-cards="on"] tbody td::before{flex:0 0 84px}
+  body.cards-view .tab-pane table[data-cards="on"] tbody tr{margin-bottom:8px;border-radius:9px;padding:2px 0 4px}
+}

@@ -26,7 +26,7 @@ export function mountMobileShell({ top, topItems, onTop, onItem, onMore, onOpenS
   scene.innerHTML = `<span class="mb-scene-t">${esc(top)}</span>`
   scene.onclick = () => onMore()
   const w = document.querySelector('.workspace')
-  if (w) w.before(scene)
+  if (w) w.prepend(scene)
   scene.querySelector('.mb-scene-t').onclick = (e) => { e.stopPropagation(); onOpenSidebar() }
 
   const fabs = document.createElement('button')

@@ -378,7 +378,7 @@ function observePane(pane) {
 addPage('dashboard', '监控大屏', async (main) => {
   main.innerHTML = `<div class="sub">实时流量、并发、用户与模型分布（每 5 秒刷新）</div>
     <div class="grid g4" id="dash-kpi"></div>
-    <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:14px">
+    <div class="grid cols-2" style="margin-top:14px">
       <div class="card"><h2>按用户</h2><div id="dash-users"></div></div>
       <div class="card"><h2>按模型</h2><div id="dash-models"></div></div>
     </div>
