@@ -48,3 +48,13 @@ test('移动端底部导航/更多抽屉/卡片视图脚本就位', () => {
   for (const t of ['.mb-bar{display:flex', '.mb-drawer-mask{display:flex', '.cols-2{grid-template-columns:1fr!important}', 'body.cards-view .tab-pane table[data-cards="on"] thead{display:none}']) assert.ok(css.includes(t), t)
   assert.ok(fs.existsSync('scripts/e2e-mobile.mjs'))
 })
+
+test('手机底部导航紧凑（46px）且无悬浮遮挡按钮', () => {
+  assert.match(css, /\.mb-bar\{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:95;height:calc\(46px \+ env\(safe-area-inset-bottom,0px\)\)/)
+  assert.match(css, /\.mb-item\{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:0;background:none;color:var\(--muted\);font-size:10px;line-height:1\.1;padding:3px 2px/)
+  assert.match(css, /\.mb-cards-btn\{display:none\}/)
+  assert.match(css, /\.mb-view-btn\{/)
+  const mobile = fs.readFileSync('frontend/js/mobile.js', 'utf8')
+  assert.ok(mobile.includes('mb-view-btn') && mobile.includes('decorateVisible'))
+  assert.ok(!mobile.includes("className = 'mb-cards-btn'"))
+})

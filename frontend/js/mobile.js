@@ -26,22 +26,28 @@ export function mountMobileShell({ top, topItems, onTop, onItem, onMore, onOpenS
 
   const scene = document.createElement('div')
   scene.className = 'mb-scene'
-  scene.innerHTML = `<span class="mb-scene-t">${esc(top)}</span>`
-  scene.onclick = () => onMore()
+  scene.innerHTML = `<span class="mb-scene-t">${esc(top)}</span><button class="mb-view-btn" aria-label="切换卡片视图" title="切换卡片/表格视图">▤ 卡片</button>`
   const w = document.querySelector('.workspace')
   if (w) w.prepend(scene)
   scene.querySelector('.mb-scene-t').onclick = (e) => { e.stopPropagation(); onOpenSidebar() }
+  const viewBtn = scene.querySelector('.mb-view-btn')
+  const syncViewBtn = () => { const on = document.body.classList.contains('cards-view'); viewBtn.classList.toggle('on', on); viewBtn.textContent = on ? '▤ 表格' : '▤ 卡片' }
+  viewBtn.onclick = (e) => {
+    e.stopPropagation()
+    const on = !document.body.classList.contains('cards-view')
+    document.body.classList.toggle('cards-view', on)
+    localStorage.setItem('atlas.cardsView', on ? '1' : '0')
+    localStorage.setItem('atlas.cardsTouched', '1')
+    syncViewBtn()
+    if (on) { const pane = document.querySelector('.tab-pane:not([style*="display: none"])'); if (pane) decorateVisible(pane) }
+  }
+  if (localStorage.getItem('atlas.cardsView') === '1') document.body.classList.add('cards-view')
+  syncViewBtn()
 
-  const fabs = document.createElement('button')
-  fabs.className = 'mb-cards-btn'
-  fabs.title = '切换卡片视图'
-  fabs.textContent = '▤'
-  fabs.onclick = () => { document.body.classList.toggle('cards-view'); localStorage.setItem('atlas.cardsView', document.body.classList.contains('cards-view') ? '1' : '0'); fabs.classList.toggle('on', document.body.classList.contains('cards-view')); }
-  if (localStorage.getItem('atlas.cardsView') === '1') { document.body.classList.add('cards-view'); fabs.classList.add('on') }
-  document.body.appendChild(fabs)
-
-  return () => { bar.remove(); scene.remove(); fabs.remove() }
+  return () => { bar.remove(); scene.remove() }
 }
+/** 卡片视图切换后补标注当前可见表格（app.js 的 decorateTables 通过全局钩子暴露） */
+function decorateVisible(root) { try { globalThis.__ATLAS_DECORATE_TABLES__?.(root) } catch {} }
 
 /** 打开「更多」底部抽屉：按顶级菜单分组列出当前顶级下全部页面 */
 export function openMoreDrawer({ top, topItems, onPick, onClose }) {

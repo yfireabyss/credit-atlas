@@ -254,18 +254,18 @@ input,select,textarea{max-width:100%}
 .mb-scene,.mb-bar,.mb-cards-btn,.mb-drawer-mask{display:none}
 @media (max-width:900px){
   /* 底部导航固定，内容区留出安全距离 */
-  .mb-bar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:95;height:calc(56px + env(safe-area-inset-bottom,0px));padding-bottom:env(safe-area-inset-bottom,0px);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line);box-shadow:0 -4px 16px rgba(15,23,42,.06)}
-  .mb-item{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;background:none;color:var(--muted);font-size:11px;line-height:1.2;padding:6px 2px;cursor:pointer;min-width:0}
+  .mb-bar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:95;height:calc(46px + env(safe-area-inset-bottom,0px));padding-bottom:env(safe-area-inset-bottom,0px);background:rgba(255,255,255,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line);box-shadow:0 -2px 10px rgba(15,23,42,.06)}
+  .mb-item{flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:0;background:none;color:var(--muted);font-size:10px;line-height:1.1;padding:3px 2px;cursor:pointer;min-width:0}
   .mb-item.on{color:var(--blue);font-weight:600}
-  .mb-item .mb-ico{font-size:18px;line-height:1}
+  .mb-item .mb-ico{font-size:15px;line-height:1}
   .mb-item .mb-txt{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .content{padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))!important}
+  .content{padding-bottom:calc(62px + env(safe-area-inset-bottom,0px))!important}
   /* 顶部场景条（贴在标签条上方，显示当前顶级 → 可点开侧栏） */
-  .mb-scene{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:linear-gradient(90deg,#f7f9fc,#eef3fb);border-bottom:1px solid var(--line-soft)}
-  .mb-scene-t{font-size:12.5px;font-weight:600;color:var(--ink)}
+  .mb-scene{display:flex;align-items:center;justify-content:space-between;padding:4px 12px;min-height:30px;background:linear-gradient(90deg,#f7f9fc,#eef3fb);border-bottom:1px solid var(--line-soft)}
+  .mb-scene-t{font-size:12px;font-weight:600;color:var(--ink);padding:4px 0}
   .mb-scene-t::after{content:' ▾';color:var(--muted);font-weight:400}
   /* 卡片视图浮钮 */
-  .mb-cards-btn{display:flex;position:fixed;right:14px;bottom:calc(70px + env(safe-area-inset-bottom,0px));z-index:96;width:44px;height:44px;align-items:center;justify-content:center;border-radius:50%;border:1px solid var(--line);background:#fff;box-shadow:0 6px 18px rgba(15,23,42,.14);font-size:18px;color:var(--muted);cursor:pointer}
+  .mb-cards-btn{display:none}
   .mb-cards-btn.on{background:var(--blue);color:#fff;border-color:var(--blue)}
   /* 更多抽屉：底部弹出 + 宫格（Vant Grid 4 列语义） */
   .mb-drawer-mask{display:flex;position:fixed;inset:0;z-index:140;background:rgba(15,23,42,.45);align-items:flex-end}
@@ -337,4 +337,12 @@ input,select,textarea{max-width:100%}
   body.cards-view .tab-pane table[data-cards="on"] tbody td[data-label=""] input{width:18px;height:18px}
   body.cards-view .tab-pane table[data-cards="on"] tbody tr > td:first-child:not([data-label=""]){padding-top:8px}
   body.cards-view .tab-pane table[data-cards="on"] tbody tr > td:first-child[data-label=""] + td{padding-top:10px}
+}
+
+/* 场景条内的视图切换按钮（替代悬浮圆钮，避免遮挡内容） */
+@media (max-width:900px){
+  .mb-scene{gap:8px}
+  .mb-view-btn{flex:0 0 auto;border:1px solid var(--line);background:#fff;color:var(--muted);border-radius:999px;font-size:11px;line-height:1;padding:4px 9px;min-height:24px;cursor:pointer}
+  .mb-view-btn.on{background:var(--blue);border-color:var(--blue);color:#fff}
+  .mb-scene-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }

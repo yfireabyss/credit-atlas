@@ -347,6 +347,7 @@ function decorateTables(root) {
   })
 }
 let mbCleanup = null
+globalThis.__ATLAS_DECORATE_TABLES__ = decorateTables
 function refreshMobileShell() {
   if (mbCleanup) { try { mbCleanup() } catch {} ; mbCleanup = null }
   if (!isMobile()) return
