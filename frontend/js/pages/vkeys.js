@@ -3,7 +3,7 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 // ---------------- API Key 生命周期（独立栏目：过期/额度/允许模型/IP 白名单/限流/分组） ----------------
-export function register() { addPage('vkeys', 'API Key 管理', async (main) => {
+export function register() { globalThis.__ATLAS_ADD_PAGE__('vkeys', 'API Key 管理', async (main) => {
   main.innerHTML = `<div class="sub">虚拟 Key 全生命周期：过期时间、额度、允许模型、IP 白名单、RPM 限流与分组；secret 仅创建时显示一次</div>
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
       <div class="row" style="gap:8px"><input id="vk-q" placeholder="搜索名称 / 前缀 / 归属" style="width:220px">

@@ -3,7 +3,7 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 // ---------------- 安全与运维（IP 黑白名单 / Guardrails / SSRF / Webhook） ----------------
-export function register() { addPage('security', '安全与运维', async (main) => {
+export function register() { globalThis.__ATLAS_ADD_PAGE__('security', '安全与运维', async (main) => {
   main.innerHTML = `<div class="sub">IP 黑白名单、Guardrails（PII 脱敏 / prompt injection 拦截）、SSRF 出站校验、Webhook 订阅与测试；默认全部关闭</div>
     <div class="card" style="margin-bottom:12px"><h2 style="margin:0 0 8px">安全开关</h2><div id="sec-cfg"></div></div>
     <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Webhook 订阅</h2><button class="btn primary" id="wh-add">新增</button><button class="btn" id="wh-test">发送测试事件</button></div><div id="wh-list" style="margin-top:8px"></div></div>`

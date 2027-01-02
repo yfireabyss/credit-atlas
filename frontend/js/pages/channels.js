@@ -3,7 +3,7 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 // ---------------- 渠道管理 ----------------
-export function register() { addPage('channels', '渠道管理', async (main) => {
+export function register() { globalThis.__ATLAS_ADD_PAGE__('channels', '渠道管理', async (main) => {
   main.innerHTML = `<div class="sub">渠道 = 上游怎么连（类型 / 地址 / 凭据引用 / 模型 / 分组 / 优先级 / 权重 / 健康状态）；支持搜索、筛选、排序持久化、批量操作、行内编辑与一键抓模型</div>
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">

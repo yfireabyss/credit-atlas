@@ -3,7 +3,7 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 // ---------------- 可用性清单（模型 × 平台，失败分类/恢复时间/并行恢复线） ----------------
-export function register() { addPage('availability', '可用性清单', async (main) => {
+export function register() { globalThis.__ATLAS_ADD_PAGE__('availability', '可用性清单', async (main) => {
   main.innerHTML = `<div class="sub">模型 × 平台可用性；失败分类、恢复时间与并行恢复线；探测会真实调用上游模型</div>
     <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px">
       <div class="row" style="gap:8px"><button class="btn primary" id="av-probe">立即探测全部</button><button class="btn" id="av-reset">重置清单</button><button class="btn" id="av-refresh">刷新</button></div>

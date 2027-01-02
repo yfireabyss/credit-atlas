@@ -3,7 +3,7 @@ import { pagerHtml, bindPager, slicePage, openModal, confirmDialog, promptDialog
 import { loadPref, savePref, buildQuery, renderServerTable } from '../table.js'
 
 // ---------------- 使用日志 ----------------
-export function register() { addPage('logs', '使用日志', async (main) => {
+export function register() { globalThis.__ATLAS_ADD_PAGE__('logs', '使用日志', async (main) => {
   main.innerHTML = `<div class="sub">请求明细（可按错误码/渠道/用户过滤，支持 CSV 导出）</div>
     <div class="card"><div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
       <input id="lg-q-model" placeholder="模型" style="width:160px"><input id="lg-q-owner" placeholder="用户" style="width:120px"><input id="lg-q-provider" placeholder="渠道" style="width:140px">

@@ -89,6 +89,7 @@ function renderChangePassword() {
 // ---------------- 外壳：左侧导航（可滚动）+ 顶部标题栏 + 固定标签条 + 可滚动内容区 ----------------
 const PAGES = []
 function addPage(id, title, render, roles = ['superadmin', 'admin', 'user']) { PAGES.push({ id, title, render, roles }) }
+globalThis.__ATLAS_ADD_PAGE__ = addPage
 
 // 顶级菜单（宝塔式）：点开一个顶级 → 标签条把该顶级下的全部功能横排成标签页
 const NAV_TOPS = [
